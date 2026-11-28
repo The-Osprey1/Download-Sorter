@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 
 from PySide6.QtWidgets import QApplication
+import pytest
 
 from download_sorter import chrome_bridge, chrome_setup
 from download_sorter.chrome_setup import (
@@ -24,6 +25,12 @@ from download_sorter.chrome_setup import (
     sync_extension_folder,
 )
 from download_sorter.paths import AppPaths
+
+
+@pytest.fixture(autouse=True)
+def _no_real_browser_lookup(monkeypatch) -> None:
+    """Tests use fake folders only; never find the browser really installed on this PC."""
+    monkeypatch.setattr(chrome_setup, "_registry_app_path", lambda _exe: None)
 
 
 def _fake_browser_install(root: Path, browser_key: str) -> Path:
@@ -134,7 +141,6 @@ def test_start_chrome_setup_does_every_allowed_step(tmp_path: Path, monkeypatch)
     launched: list[list[str]] = []
     monkeypatch.setattr(chrome_setup, "_launch", lambda args: (launched.append(args), True)[1])
     monkeypatch.setattr(chrome_setup.sys, "platform", "win32")
-    monkeypatch.setattr(chrome_setup, "_registry_app_path", lambda _exe: None)
     hosts: list[Path] = []
     monkeypatch.setattr(chrome_setup, "install_chrome_native_host", lambda d: hosts.append(d) or {"ok": True})
 
