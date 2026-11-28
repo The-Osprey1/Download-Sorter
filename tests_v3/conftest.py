@@ -132,3 +132,15 @@ def service_instance(app_paths: AppPaths):
         svc.stop(timeout=1.0)
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _isolate_slicer_settings(monkeypatch: pytest.MonkeyPatch):
+    """Never read or write the real Bambu Studio / OrcaSlicer settings from a test."""
+    from download_sorter import slicer_sync
+
+    slicer_sync.reset()
+    monkeypatch.setattr(slicer_sync, "_config_root", lambda: None)
+    monkeypatch.setattr(slicer_sync, "_running_process_names", lambda: set())
+    yield
+    slicer_sync.reset()

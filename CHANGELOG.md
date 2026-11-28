@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Bambu Studio and OrcaSlicer keep finding moved files.** The recent-projects update never worked: the slicers end their settings file with an MD5 checksum line, so the file never read as JSON and was skipped. It now reads and writes that format, with a correct checksum, and checks the new file before it replaces the old one. It covers Bambu Studio, Bambu Studio Beta and OrcaSlicer, and every file type in their recent lists (.3mf, .stl, .step and others), not only .3mf. Undo and duplicate handling update the lists too.
+- **No edits while a slicer is open.** A running slicer would overwrite the change when it saves its settings, so updates wait in a queue (kept across restarts) and are written once the slicer closes.
+- **Files open in a slicer wait.** While Bambu Studio or OrcaSlicer is open, a new file it lists as a recent project stays in Downloads and moves after the slicer closes.
+
 ## [4.0.0-beta.2] - 2026-11-27
 
 A simpler, single-screen way to design your folders, built from feedback that 4.0.0-beta.1 had too many overlapping panels and too much jargon.

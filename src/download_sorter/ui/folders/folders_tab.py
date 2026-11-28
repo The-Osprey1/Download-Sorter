@@ -1380,7 +1380,8 @@ class _WaitingPage(_ListPage):
         self.hold.setChecked(bool(cfg.hold_3mf_enabled))
         self.hold.blockSignals(False)
         self.sub.setText(
-            f"3D print files wait in Downloads for {cfg.hold_3mf_days} days so your slicer can still find them."
+            f"3D print files wait in Downloads for {cfg.hold_3mf_days} days so your slicer can still find them. "
+            "When a file moves, Bambu Studio and OrcaSlicer are told where it went."
         )
         self.paths = list(paths)
         self.list.clear()

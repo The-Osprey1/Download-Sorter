@@ -28,6 +28,7 @@ hidden_imports = [
     'download_sorter.dest',
     'download_sorter.db',
     'download_sorter.fs_ops',
+    'download_sorter.slicer_sync',
     'download_sorter.service',
     'download_sorter.ipc',
     'download_sorter.cli',
