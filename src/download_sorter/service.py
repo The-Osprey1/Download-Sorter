@@ -48,6 +48,7 @@ from download_sorter.fs_ops import (
     undo_batch,
     undo_move,
 )
+from download_sorter import slicer_sync
 from download_sorter.learning import TokenRouteLearner
 from download_sorter.paths import AppPaths
 from download_sorter.router import FileCandidate, RouteDecision, RouteStep, candidate_from_path, evaluate
@@ -1429,6 +1430,8 @@ class SorterService:
             except Exception:
                 logging.exception("Could not clean up orphaned staging directories in %s", root)
             migrate_duplicates_folder(root, self.db)
+        slicer_sync.configure(self.paths.data_dir)
+        slicer_sync.flush()
         try:
             self.db.prune_missing_hashes()
         except Exception:
@@ -1663,6 +1666,9 @@ class SorterService:
             self._wake_event.clear()
             if self._stop_event.is_set():
                 break
+            if slicer_sync.has_pending():
+                # Paths moved while a slicer was open are written once it closes.
+                slicer_sync.flush()
             if self.paused or self._first_run_pending():
                 continue
             queued = self._take_due_paths()
@@ -1740,6 +1746,15 @@ class SorterService:
             if not bypass_3mf_hold and self._is_3mf_held(path, cfg):
                 held += 1
                 continue
+            if not bypass_3mf_hold:
+                slicer = slicer_sync.open_in_running_slicer(path)
+                if slicer:
+                    # The open slicer lists this file as a recent project and would say
+                    # it is missing. It moves once the slicer is closed.
+                    held += 1
+                    if requeue_unsettled:
+                        self._note_busy(path, settle_seconds, f"listed as recent in {slicer}")
+                    continue
 
             try:
                 rec = execute_move(
