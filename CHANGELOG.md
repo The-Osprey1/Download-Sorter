@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Add to Chrome, in one click (`chrome_setup.py`, `ui/chrome_setup_dialog.py`).** Settings › Chrome Extension has an **Add to Chrome** button, and the installer has a "Add the Download Sorter extension to Google Chrome" box. One click connects the app to Chrome, Edge and Brave, copies the extension to a fixed folder that never moves when the app is updated (`%LOCALAPPDATA%\download-sorter\chrome_extension`), opens Chrome on its Extensions page and opens File Explorer with the folder selected. Chrome only lets the person add an extension that is not in the Chrome Web Store, so the window then shows the two steps left (turn on Developer mode, drag the folder in) and turns green by itself once the extension connects. `DownloadSorter.exe --setup-chrome` does the same from the command line.
+- The extension now leaves a small "seen" note when it talks to the app, so Settings can say **Connected** instead of only "host registered".
+
 ## [4.0.0-beta.3] - 2026-11-28
 
 Phase 1 of the v4.0 launch plan: no click lands in an old v3 screen any more, and each feature has one plain name.

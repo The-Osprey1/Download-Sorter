@@ -58,9 +58,9 @@ from download_sorter.about import __version__
 from download_sorter.chrome_bridge import (
     EXTENSION_ID as CHROME_EXTENSION_ID,
     find_extension_dir,
-    install_chrome_native_host,
     is_chrome_host_registered,
 )
+from download_sorter.chrome_setup import is_extension_connected
 from download_sorter.config import (
     STARTER_PACK_LABELS,
     Config,
@@ -85,6 +85,7 @@ from download_sorter import update_check, updater
 from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.folders import FoldersTab
 from download_sorter.ui.text_scale import scaled_px
+from download_sorter.ui.chrome_setup_dialog import ChromeSetupDialog
 from download_sorter.ui.chrome_walkthrough import ChromeExtensionWalkthroughDialog
 from download_sorter.ui.motion import (
     AnimatedBanner,
@@ -3002,9 +3003,9 @@ class MainWindow(QMainWindow):
         card_hud.add_row(qs_sub, with_divider=False)
         lay_notif.addWidget(card_hud)
 
-        self.lbl_chrome_status = _make_badge("READY TO SETUP", "neutral")
+        self.lbl_chrome_status = _make_badge("NOT ADDED YET", "neutral")
         card_chrome = SettingCard(
-            "Browser Source Detection",
+            "Chrome Extension",
             "Lets Chrome save straight into sorted folders so your download bubble stays draggable.",
             header_right_widget=self.lbl_chrome_status,
         )
@@ -3014,25 +3015,28 @@ class MainWindow(QMainWindow):
         chrome_col.setSpacing(8)
         chrome_row = QHBoxLayout()
         chrome_row.setSpacing(6)
-        self.btn_install_chrome_host = InteractiveRibbonBtn("Connect Browser", make_vector_icon("bolt", "#FFFFFF", 13))
-        self.btn_install_chrome_host.clicked.connect(self._on_install_chrome_host)
+        self.btn_add_to_chrome = InteractiveRibbonBtn("Add to Chrome", make_vector_icon("bolt", "#FFFFFF", 13))
+        self.btn_add_to_chrome.setObjectName("PrimaryButton")
+        self.btn_add_to_chrome.setToolTip(
+            "Connects the app, opens Chrome's Extensions page and the extension folder, all in one click"
+        )
+        self.btn_add_to_chrome.clicked.connect(self.open_chrome_setup)
         self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension Folder", make_vector_icon("folder", "#F5F5F7", 13))
         self.btn_open_chrome_ext.setObjectName("GhostButton")
         self.btn_open_chrome_ext.clicked.connect(self._on_open_chrome_extension)
-        self.btn_copy_chrome_path = InteractiveRibbonBtn("Copy Path", make_vector_icon("copy", "#F5F5F7", 13))
-        self.btn_copy_chrome_path.setObjectName("GhostButton")
-        self.btn_copy_chrome_path.clicked.connect(self._on_copy_chrome_extension_path)
-        self.btn_chrome_guide = InteractiveRibbonBtn("Setup Guide", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide = InteractiveRibbonBtn("Picture Guide", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide.setToolTip("Step-by-step pictures of adding the extension by hand")
         self.btn_chrome_guide.clicked.connect(self.open_chrome_walkthrough)
-        chrome_row.addWidget(self.btn_install_chrome_host)
+        chrome_row.addWidget(self.btn_add_to_chrome)
         chrome_row.addWidget(self.btn_open_chrome_ext)
-        chrome_row.addWidget(self.btn_copy_chrome_path)
         chrome_row.addWidget(self.btn_chrome_guide)
         chrome_row.addStretch(1)
         chrome_col.addLayout(chrome_row)
 
         self.lbl_chrome_hint = QLabel(
-            f'<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Follow the step-by-step picture guide →</b></a>  '
+            '<span style="color: #AEAEB2;">One click gets everything ready and opens Chrome. '
+            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
+            f'<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Show me with pictures →</b></a>  '
             f'<span style="color: #636366;">(Extension ID: {CHROME_EXTENSION_ID})</span>'
         )
         self.lbl_chrome_hint.setObjectName("MutedText")
@@ -3755,24 +3759,61 @@ class MainWindow(QMainWindow):
     def _refresh_chrome_status(self) -> None:
         if not hasattr(self, "lbl_chrome_status"):
             return
-        registered = is_chrome_host_registered(self.service.paths.data_dir)
-        ext_dir = find_extension_dir()
-        if registered:
-            self.lbl_chrome_status.setText("HOST REGISTERED")
-            self.lbl_chrome_status.setProperty("variant", "success")
-            self.btn_install_chrome_host.setText("Repair Host")
-        else:
-            self.lbl_chrome_status.setText("HOST NOT SET")
-            self.lbl_chrome_status.setProperty("variant", "warning")
-            self.btn_install_chrome_host.setText("Install Chrome Host")
-        _refresh_style(self.lbl_chrome_status)
-        self.btn_open_chrome_ext.setEnabled(ext_dir is not None)
-        self.btn_copy_chrome_path.setEnabled(ext_dir is not None)
+        self.btn_open_chrome_ext.setEnabled(find_extension_dir() is not None)
+        data_dir = self.service.paths.data_dir
 
-    def _on_install_chrome_host(self) -> None:
-        info = install_chrome_native_host(self.service.paths.data_dir)
+        def _check() -> tuple[bool, bool]:
+            return is_chrome_host_registered(data_dir), is_extension_connected(data_dir)
+
+        run_async(_check, self._apply_chrome_status, lambda _msg: None, parent=self)
+
+    def _apply_chrome_status(self, status: tuple[bool, bool]) -> None:
+        if not hasattr(self, "lbl_chrome_status") or not shiboken6.isValid(self.lbl_chrome_status):
+            return
+        host_ok, ext_ok = status
+        if host_ok and ext_ok:
+            self.lbl_chrome_status.setText("CONNECTED")
+            self.lbl_chrome_status.setProperty("variant", "success")
+            self.btn_add_to_chrome.setText("Set Up Again")
+        elif ext_ok:
+            self.lbl_chrome_status.setText("NEEDS REPAIR")
+            self.lbl_chrome_status.setProperty("variant", "warning")
+            self.btn_add_to_chrome.setText("Repair Chrome")
+        else:
+            self.lbl_chrome_status.setText("NOT ADDED YET")
+            self.lbl_chrome_status.setProperty("variant", "neutral")
+            self.btn_add_to_chrome.setText("Add to Chrome")
+        _refresh_style(self.lbl_chrome_status)
+
+    def open_chrome_setup(self) -> None:
+        """One click: connect the app, open Chrome's Extensions page and the folder to drop in."""
+        if not hasattr(self, "_chrome_setup_dialog_open"):
+            self._chrome_setup_dialog_open = False
+        if self._chrome_setup_dialog_open:
+            return
+        self._chrome_setup_dialog_open = True
+        try:
+            dlg = ChromeSetupDialog(
+                self.service.paths.data_dir,
+                on_connected=self._on_chrome_connected,
+                on_show_pictures=self.open_chrome_walkthrough,
+                parent=self,
+            )
+            dlg.exec()
+        finally:
+            self._chrome_setup_dialog_open = False
+            self._refresh_chrome_status()
+
+    def open_chrome_setup_when_ready(self, attempts: int = 40) -> None:
+        """Open "Add to Chrome" once no other window (like the first-run picker) is in the way."""
+        if QApplication.activeModalWidget() is not None and attempts > 0:
+            QTimer.singleShot(750, lambda: self.open_chrome_setup_when_ready(attempts - 1))
+            return
+        self.open_chrome_setup()
+
+    def _on_chrome_connected(self) -> None:
         self._refresh_chrome_status()
-        msg = f"Chrome extension connected ({Path(info['host_target']).name})."
+        msg = "Chrome is connected. New downloads now save straight into your folders."
         self.banner.show_message(msg, kind="success")
         self.lbl_footer.setText(msg)
 
@@ -3783,18 +3824,6 @@ class MainWindow(QMainWindow):
             return
         if sys.platform == "win32" and hasattr(os, "startfile"):
             os.startfile(str(ext_dir))
-
-    def _on_copy_chrome_extension_path(self) -> None:
-        ext_dir = find_extension_dir()
-        if ext_dir is None:
-            QMessageBox.warning(self, "Chrome Extension", "Could not find the chrome_extension folder.")
-            return
-        cb = QApplication.clipboard()
-        if cb is not None:
-            cb.setText(str(ext_dir))
-        msg = f"Copied extension path to clipboard: {ext_dir}"
-        self.banner.show_message("Copied Chrome extension folder path — paste it in 'Load unpacked'.", kind="info")
-        self.lbl_footer.setText(msg)
 
     def open_chrome_walkthrough(self) -> None:
         """Open the interactive 4-step picture guide for loading the Chrome extension."""

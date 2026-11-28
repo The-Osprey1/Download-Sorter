@@ -29,6 +29,7 @@ from download_sorter.chrome_bridge import (
     install_chrome_native_host,
     is_chrome_host_registered,
 )
+from download_sorter.chrome_setup import installed_extension_dir
 from download_sorter.ui.motion import (
     InteractiveRibbonBtn,
     SortyMascotWidget,
@@ -247,6 +248,14 @@ class ChromeExtensionWalkthroughDialog(QDialog):
 
         self.go_to_step(0)
 
+    def _extension_dir(self) -> Path | None:
+        """The folder to load: the app's fixed copy once "Add to Chrome" made it, else the bundled one."""
+        if self._data_dir is not None:
+            fixed = installed_extension_dir(self._data_dir)
+            if (fixed / "manifest.json").is_file():
+                return fixed
+        return find_extension_dir()
+
     def _build_step1_actions(self) -> QWidget:
         bar = QWidget()
         row = QHBoxLayout(bar)
@@ -272,7 +281,7 @@ class ChromeExtensionWalkthroughDialog(QDialog):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
 
-        ext_dir = find_extension_dir()
+        ext_dir = self._extension_dir()
         btn_copy = InteractiveRibbonBtn(
             "Copy Extension Path",
             make_vector_icon("copy", "#FFFFFF", 14),
@@ -344,7 +353,7 @@ class ChromeExtensionWalkthroughDialog(QDialog):
         refresh_style(self.lbl_url_status)
 
     def _on_copy_extension_path(self, button: InteractiveRibbonBtn, badge: QLabel) -> None:
-        ext_dir = find_extension_dir()
+        ext_dir = self._extension_dir()
         if ext_dir is None:
             QMessageBox.warning(self, "Chrome Extension", "Could not find the chrome_extension folder.")
             return
@@ -358,7 +367,7 @@ class ChromeExtensionWalkthroughDialog(QDialog):
         refresh_style(badge)
 
     def _on_open_extension_folder(self) -> None:
-        ext_dir = find_extension_dir()
+        ext_dir = self._extension_dir()
         if ext_dir is None:
             QMessageBox.warning(self, "Chrome Extension", "Could not find the chrome_extension folder.")
             return

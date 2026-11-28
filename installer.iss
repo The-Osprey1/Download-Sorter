@@ -36,6 +36,7 @@ FinishedLabel=[name] is installed. When it opens, Sorty shows you around in thre
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "chromeext"; Description: "Add the Download Sorter extension to Google Chrome (opens Chrome when setup finishes)"; GroupDescription: "Browser:"
 
 [Files]
 Source: "dist\DownloadSorter\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
@@ -46,7 +47,9 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--home"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--home"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent; Tasks: not chromeext
+; With the Chrome task ticked, the app opens and goes straight to "Add to Chrome".
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--home --setup-chrome"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}} and add it to Chrome"; Flags: nowait postinstall skipifsilent; Tasks: chromeext
 
 [UninstallRun]
 ; Stop the tray app and remove the startup entries and Explorer right-click menus
