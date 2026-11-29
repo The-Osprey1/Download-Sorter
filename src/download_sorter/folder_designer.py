@@ -99,8 +99,9 @@ def _under(path: str, prefix: str) -> bool:
 def working_architecture(cfg: Config) -> FolderArchitecture:
     """Return the folder tree for ``cfg``, with a folder for every rule destination."""
     arch = architecture_from_config(cfg)
-    for rule in cfg.rules:
-        dest = norm_path(rule.destination)
+    dests = [rule.destination for rule in cfg.rules] + [p.folder for p in getattr(cfg, "projects", [])]
+    for raw in dests:
+        dest = norm_path(raw)
         if dest and find_node(arch, dest) is None:
             arch.ensure_path_chain(dest, is_custom=True)
     return arch
@@ -545,6 +546,7 @@ def remove_folder(cfg: Config, path: str) -> Change:
     work.rules = [
         r for r in work.rules if str(r.id).startswith(GENERATED_PREFIX) or not _under(r.destination, old_path)
     ]
+    work.projects = [p for p in work.projects if not _under(p.folder, old_path)]
     out = _compile(arch, work)
     out.category_map = {e: d for e, d in out.category_map.items() if not _under(d, old_path)}
     where = parent_path.split("\\")[-1] if parent_path else "Downloads"
@@ -613,6 +615,8 @@ def _retarget(cfg: Config, old_path: str, new_path: str) -> Config:
     out = copy.deepcopy(cfg)
     for rule in out.rules:
         rule.destination = _rewrite(rule.destination, old_path, new_path)
+    for project in out.projects:
+        project.folder = _rewrite(project.folder, old_path, new_path)
     out.category_map = {e: _rewrite(d, old_path, new_path) for e, d in out.category_map.items()}
     return out
 

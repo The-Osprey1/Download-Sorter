@@ -167,9 +167,11 @@ def test_tidy_review_dialog_groups_by_folder(v3_qapp) -> None:  # noqa: ANN001
     from download_sorter.ui.folders import TidyReviewDialog
 
     dlg = TidyReviewDialog([("a.pdf", "Documents"), ("b.pdf", "Documents"), ("c.png", "Images")])
-    texts = [dlg.list.item(i).text() for i in range(dlg.list.count())]
-    assert any(t.startswith("Downloads › Documents") and "(2)" in t for t in texts)
-    assert any("c.png" in t for t in texts)
+    heads = [dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())]
+    docs = next(h for h in heads if h.text(0) == "Documents")
+    assert docs.childCount() == 2 and docs.text(1) == "2"
+    assert any("c.png" in h.child(j).text(0) for h in heads for j in range(h.childCount()))
+    assert dlg.go.text() == "Tidy 3 files"
     dlg.close()
 
 

@@ -2059,6 +2059,8 @@ class MainWindow(QMainWindow):
         self.folders_tab.disk_change_requested.connect(self._run_folder_disk_change)
         self.folders_tab.notice.connect(self._on_folders_notice)
         self.folders_tab.tidy_requested.connect(self._on_sort_now)
+        self.folders_tab.tidy_plan_requested.connect(self._on_tidy_plan)
+        self.folders_tab.refile_requested.connect(self._on_refile)
         self._folder_disk_batches: list[str] = []
 
         self._home_tab = self._build_home_tab()
@@ -2421,7 +2423,7 @@ class MainWindow(QMainWindow):
         )
 
         self.tbl_activity = QTableWidget(0, 5)
-        self.tbl_activity.setHorizontalHeaderLabels(["When", "File", "Moved Into Folder", "Why It Moved", "Undo"])
+        self.tbl_activity.setHorizontalHeaderLabels(["When", "File", "Moved Into Folder", "Why It Moved", "Fix"])
         self.tbl_activity.setToolTip("Double-click a move to see why it went there")
         self.tbl_activity.doubleClicked.connect(self._on_activity_trace_row)
         _style_table(self.tbl_activity)
@@ -2616,9 +2618,10 @@ class MainWindow(QMainWindow):
         )
         sb_layout.addWidget(lbl_nav)
 
-        self._prefs_nav_keys = ("general", "sorting", "notifications", "advanced")
+        self._prefs_nav_keys = ("general", "rules", "sorting", "notifications", "advanced")
         nav_items = [
             ("general", "General", "folder"),
+            ("rules", "Rules && Projects", "bolt"),
             ("sorting", "Sorting && Holds", "layers"),
             ("notifications", "Alerts && Browser", "bolt"),
             ("advanced", "Advanced", "settings"),
@@ -3087,7 +3090,23 @@ class MainWindow(QMainWindow):
         lay_adv.addWidget(card_adv)
         lay_adv.addStretch(1)
 
-        for pg in (page_general, page_sorting, page_notif, page_adv):
+        page_rules, lay_rules = _make_scroll_page(
+            "Rules & Projects",
+            "Projects are checked first, then your rules, then the built-in sorting by file type.",
+        )
+        from download_sorter.ui.rules_page import RulesPage
+
+        self.rules_page = RulesPage(
+            lambda: self.service.config,
+            lambda cfg, msg: self.folders_tab.commit(cfg, msg),
+            folders=lambda: self.folders_tab.move_targets(),
+            loose_names=lambda: [c.filename for c in getattr(self.folders_tab, "_loose", [])],
+            open_editor=lambda rid: self._on_flow_action("open_full_rule_editor", rid),
+        )
+        lay_rules.addWidget(self.rules_page)
+        lay_rules.addStretch(1)
+
+        for pg in (page_general, page_rules, page_sorting, page_notif, page_adv):
             self._prefs_stack.addWidget(pg)
 
         for idx, (key, label, icon_name) in enumerate(nav_items):
@@ -3569,13 +3588,29 @@ class MainWindow(QMainWindow):
             self.tbl_activity.setItem(r_idx, 2, QTableWidgetItem(dest_rel.replace("\\", " › ")))
             self.tbl_activity.setItem(r_idx, 3, QTableWidgetItem(str(rec["reason"]).replace("\\", " › ")))
 
+            cell = QWidget()
+            cell_row = QHBoxLayout(cell)
+            cell_row.setContentsMargins(2, 0, 2, 0)
+            cell_row.setSpacing(4)
+            moved_to = Path(str(rec["dest_path"]))
+            from_rel = str(Path(dest_rel).parent).replace("/", "\\")
+            from_rel = "" if from_rel == "." else from_rel
+            btn_move = QPushButton("Move to…")
+            btn_move.setToolTip(f"Put {rec['filename']} in another folder")
+            btn_move.clicked.connect(
+                lambda _=False, p=moved_to, f=from_rel, b=btn_move: self._activity_move_menu(p, f, b)
+            )
             btn = QPushButton("Undo")
             btn.setToolTip("Restore this file back to Downloads")
             move_id = int(rec["id"])
             btn.clicked.connect(lambda _=False, mid=move_id: self._on_undo_single(mid))
-            self.tbl_activity.setCellWidget(r_idx, 4, btn)
+            cell_row.addWidget(btn_move)
+            cell_row.addWidget(btn)
+            self.tbl_activity.setCellWidget(r_idx, 4, cell)
 
     def _refresh_rules(self) -> None:
+        if hasattr(self, "rules_page"):
+            self.rules_page.refresh()
         rules = self.service.config.rules
         self.tbl_rules.setRowCount(len(rules))
         for idx, rule in enumerate(rules):
@@ -3960,6 +3995,16 @@ class MainWindow(QMainWindow):
             busy_text="Sorting Downloads...",
             pass_progress=True,
             finish_text="Sorting Complete",
+        )
+
+    def _on_tidy_plan(self, plan: dict[str, str]) -> None:
+        """Move exactly what the person checked in the Tidy review."""
+        self._run_service_action(
+            lambda report: self.service.tidy_planned(dict(plan), on_progress=report),
+            lambda res: self.refresh_all(then=lambda: self._after_sort_now(res)),
+            busy_text="Tidying Downloads...",
+            pass_progress=True,
+            finish_text="Tidy Complete",
         )
 
     def _after_sort_now(self, res: dict[str, Any]) -> None:
@@ -4641,6 +4686,42 @@ class MainWindow(QMainWindow):
             and not os.environ.get("PYTEST_CURRENT_TEST")
         ):
             QTimer.singleShot(250, self._maybe_show_first_run_walkthrough)
+        if not getattr(self, "_repairs_started", False) and not os.environ.get("PYTEST_CURRENT_TEST"):
+            self._repairs_started = True
+            QTimer.singleShot(1200, self.run_startup_repairs)
+
+    def run_startup_repairs(self) -> None:
+        """Run one-time repairs (missing type subfolders) and say what changed, with Undo."""
+        from download_sorter import repairs
+
+        if not repairs.needs_type_subfolder_repair(self.service.config):
+            return
+
+        def _done(res: dict[str, Any]) -> None:
+            restored = list(res.get("restored") or [])
+            if not restored:
+                return
+            self.refresh_all()
+            if hasattr(self, "folders_tab"):
+                QTimer.singleShot(0, self.folders_tab.refresh)
+                QTimer.singleShot(0, self.folders_tab.scan_disk)
+            names = ", ".join(r.replace("\\", " › ") for r in restored[:3])
+            more = f" and {len(restored) - 3} more" if len(restored) > 3 else ""
+            n = int(res.get("moved_count", 0) or 0)
+            text = f"Put back type folders an earlier version dropped ({names}{more})"
+            if n:
+                self._folder_disk_batches = [str(res["batch_id"])]
+                text += f" and moved {n} loose file{'s' if n != 1 else ''} into them"
+                self._on_folders_notice(text, self._undo_folder_disk_change)
+            else:
+                self._on_folders_notice(text, None)
+
+        self._run_service_action(
+            lambda: self.service.run_startup_repairs(),
+            _done,
+            busy_text="Checking your folders…",
+            finish_text="Folders checked",
+        )
 
     # Narrow window: below the first width the header drops its status badge and
     # Undo / Open Folder / Guide show only their icons; below the second, Auto-Sort
@@ -4784,25 +4865,99 @@ class MainWindow(QMainWindow):
     def _on_flow_teach_move(self, src_path: Path, dest_relpath: str) -> None:
         if not src_path.is_file():
             return
-        from download_sorter.fs_ops import move_file_safely
+        self._on_refile([src_path], dest_relpath, "", ask=False)
 
-        watch_root = self.service.watch_root
-        dest_dir = watch_root / dest_relpath.replace("/", "\\").strip("\\")
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            move_file_safely(
-                src_path,
-                dest_dir / src_path.name,
-                db=self.service.db,
-                watch_root=watch_root,
-                reason=f"Teach by Example -> {dest_relpath}",
-                matched_rule="Teach by Example",
-                match_type="rule",
-            )
-            self.banner.show_message(f"Moved {src_path.name} into {dest_relpath}", "success")
+    def _on_refile(self, paths: list, dest: str, from_dest: str = "", *, ask: bool = True) -> None:
+        """Move files (loose or already sorted) to ``dest`` as one batch with Undo.
+
+        After one file moves, ask whether to remember the fix as a rule.
+        """
+        files = [Path(p) for p in paths if p]
+        if not files or not dest:
+            return
+        leaf = dest.replace("/", "\\").strip("\\").split("\\")[-1]
+        url = ""
+        if len(files) == 1:
+            for rec in self.service.db.list_active_moves(limit=400):
+                if str(rec.get("dest_path")) == str(files[0]):
+                    url = str(rec.get("source_url") or "")
+                    break
+
+        def _done(res: dict[str, Any]) -> None:
+            n = int(res.get("moved_count", 0) or 0)
             self.refresh_all()
-        except Exception as exc:
-            QMessageBox.warning(self, "Move Failed", str(exc))
+            if hasattr(self, "folders_tab"):
+                QTimer.singleShot(0, self.folders_tab.scan_disk)
+            if not n:
+                self.banner.show_message(
+                    "That file could not be moved. It may be open in another app, or already there.", kind="warning"
+                )
+                return
+            self._folder_disk_batches = [str(res["batch_id"])]
+            what = files[0].name if n == 1 and len(files) == 1 else f"{n} files"
+            self._on_folders_notice(f"Moved {what} to {leaf}", self._undo_folder_disk_change)
+            if ask and len(files) == 1 and not os.environ.get("PYTEST_CURRENT_TEST"):
+                QTimer.singleShot(0, lambda: self.ask_to_remember_fix(files[0].name, from_dest, dest, url))
+
+        self._run_service_action(
+            lambda report: self.service.refile(files, dest, on_progress=report),
+            _done,
+            busy_text="Moving…",
+            pass_progress=True,
+            finish_text="Moved",
+        )
+
+    def similar_recent_moves(self, opt: object, dest: str) -> list[Path]:
+        """Recently sorted files the new rule matches that sit somewhere other than ``dest``."""
+        from download_sorter import fixes
+
+        root = self.service.watch_root
+        parts = [x for x in dest.replace("\\", "/").split("/") if x]
+        want = root.joinpath(*parts).resolve() if parts else None
+        out: list[Path] = []
+        seen: set[str] = set()
+        for rec in self.service.db.list_active_moves(limit=400):
+            path = Path(str(rec.get("dest_path") or ""))
+            key = str(path).lower()
+            if key in seen or not path.is_file():
+                continue
+            seen.add(key)
+            try:
+                if want is not None and path.resolve().parent == want:
+                    continue
+            except OSError:
+                continue
+            if fixes.option_matches(opt, path.name, str(rec.get("source_url") or "")):
+                out.append(path)
+        return out
+
+    def ask_to_remember_fix(self, filename: str, from_dest: str, dest: str, source_url: str = "") -> None:
+        from download_sorter.ui.folders.tidy_review import FixAskDialog
+
+        found: dict[str, list[Path]] = {}
+
+        def _similar(opt: object, d: str) -> list[str]:
+            found["paths"] = [p for p in self.similar_recent_moves(opt, d) if p.name != filename]
+            return [p.name for p in found["paths"]]
+
+        dlg = FixAskDialog(
+            filename,
+            from_dest,
+            dest,
+            source_url=source_url,
+            save_rule=self.folders_tab.save_fix_rule,
+            find_similar=_similar,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.similar_accepted and found.get("paths"):
+            QTimer.singleShot(0, lambda: self._on_refile(found["paths"], dest, ask=False))
+
+    def _activity_move_menu(self, path: Path, from_dest: str, button: QWidget) -> None:
+        from download_sorter.ui.folders.tidy_review import folder_menu
+
+        menu = folder_menu(self, self.folders_tab.move_targets(), from_dest, lambda d: self._on_refile([path], d, from_dest))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _on_folders_notice(self, text: str, undo: object) -> None:
         if callable(undo):

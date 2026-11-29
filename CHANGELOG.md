@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.4] - 2026-11-29
+
+Fixing a wrong sort is now part of Tidy. The review shows where every file goes before anything moves, the files the app is unsure about come first, and every fix can become a rule you can read and change later. Projects group files by a word in their names, and a folder can learn a file type straight from Other.
+
+### Added
+- **Tidy review you can change (`ui/folders/tidy_review.py`, `fixes.py`).** Tidy opens a list of every loose file under the folder it will go to. Nothing moves until you press Tidy. Files the app is unsure about sit at the top under **Check these first**, each with the reason (for example ".nc files can be CNC toolpaths or 3D printer files", or a name that has a word another folder looks for). An unclear type asks once, not once per file. Drag any file onto another folder, or right-click it (or use **Move to…**), to change where it goes. **Looks right** keeps the guess.
+- **Just this file, or always?** After you move a file, the review asks whether to always put files like it there, offering ".nc files", ".nc files from sienci.com" or "files named “statement”". **Always** saves a rule that goes ahead of the built-in sorting, and then offers to move the other files in this tidy that match it.
+- **Move to… in Activity.** Every moved file in Activity has **Move to…** next to Undo. It moves the file (with Undo) and asks the same "Just this file, or always?" question, then offers to move other recent files the new rule matches. The Still in Downloads list uses the same Move to… menu.
+- **Projects (`Config.projects`).** Name a project and give it a word or two, like lamp. Files whose names have one of the words go to `Projects\<name>`, whatever type they are, ahead of every rule. Start one from **Move to… › Add to a new project…** in the Tidy review (it suggests the word most files share and shows which files will go in), or from **Settings › Rules & Projects**. Renaming or removing the project's folder on the Folders screen updates or removes the project.
+- **Settings › Rules & Projects (`ui/rules_page.py`).** Every project and rule as one plain sentence, such as "Put .nc files in CNC", with Change folder (or Change words), Edit… and Delete. Each change shows a message with Undo. Deleting never moves files back.
+- **Teach a folder from Other.** Adding a file type to a folder now also moves the files of that type waiting in Other into it, with Undo. The Everything else page says which type is waiting in Other ("4 .crv files are waiting") and has a button to pick the folder that should get it.
+- **One-time folder repair (`repairs.py`).** Setups edited before the 4.0.0-beta.3 fix lost most type subfolders (Images\PNG, 3D Models\CNC and others), so those files landed loose in the main folder. On the first start of this version the missing subfolders come back and the loose files of those types move into them, with Undo. A type you had moved to another folder on purpose is left alone. It runs once; new installs skip it.
+
+### Fixed
+- **Put it in, from the Still in Downloads list, failed.** It called a file-move helper that no longer exists. It now uses the same recorded, undoable move as Move to….
+
 ## [4.0.0-beta.3] - 2026-11-28
 
 Phase 1 of the v4.0 launch plan: no click lands in an old v3 screen any more, and each feature has one plain name. This beta also adds one-click Add to Chrome and fixes Bambu Studio and OrcaSlicer recent lists after a move.
