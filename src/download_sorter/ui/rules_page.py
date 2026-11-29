@@ -163,6 +163,7 @@ class RulesPage(QWidget):
         foot.setObjectName("RulesSub")
         foot.setWordWrap(True)
         lay.addWidget(foot)
+        lay.addStretch(1)
         self.refresh()
 
     def _card(self) -> tuple[QFrame, QVBoxLayout]:

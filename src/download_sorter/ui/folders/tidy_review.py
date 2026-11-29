@@ -191,8 +191,8 @@ class AskCard(QFrame):
                 chips.addWidget(chip)
             chips.addStretch(1)
             self.lay.addLayout(chips)
-        moved_from = f"from {fixes.leaf(from_dest)} " if from_dest and from_dest.lower() != dest.lower() else ""
-        self._note(f"You moved {filename} {moved_from}to {fixes.leaf(dest)}. Rules you make come before the built-in sorting.")
+        moved_from = f"from {fixes.crumb(from_dest)} " if from_dest and from_dest.lower() != dest.lower() else ""
+        self._note(f"You moved {filename} {moved_from}to {fixes.crumb(dest)}. Rules you make come before the built-in sorting.")
         once = _button("Just this file", "Move only this file and don't make a rule", self)
         once.clicked.connect(lambda: self._answer("once", None))
         always = _button("Always", "Make a rule so files like this always go here", self, "Primary")
@@ -281,6 +281,7 @@ class AskCard(QFrame):
         self.problem_label = QLabel("", self)
         self.problem_label.setStyleSheet("color: #FF453A; font-size: 12px;")
         self.problem_label.setWordWrap(True)
+        self.problem_label.hide()
         self.lay.addWidget(self.problem_label)
         self._note("Projects come first, before your rules and the built-in sorting. New downloads that match go there too.")
         cancel = _button("Cancel", "Don't make a project", self)
@@ -318,6 +319,7 @@ class AskCard(QFrame):
     def show_problem(self, text: str) -> None:
         if self.kind == "project" and hasattr(self, "problem_label"):
             self.problem_label.setText(text)
+            self.problem_label.setVisible(bool(text))
 
     def _answer(self, kind: str, payload: object) -> None:
         self.answered.emit(kind, payload)
@@ -470,7 +472,7 @@ class TidyReviewDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Tidy Downloads")
-        self.resize(720, 620)
+        self.resize(740, 700)
         self.setStyleSheet(STYLE)
         self.items: list[PlanItem] = [
             it if isinstance(it, PlanItem) else PlanItem(path=str(it[0]), filename=str(it[0]), dest=str(it[1]))
@@ -571,6 +573,8 @@ class TidyReviewDialog(QDialog):
         self.unsure_head.setText(f"●  Check these first   {len(unsure)}")
         for it in unsure:
             self.unsure_rows.addWidget(self._unsure_row(it))
+        # Keep each row readable even when a question card takes room above.
+        self.unsure_scroll.setMinimumHeight(min(len(unsure), 2) * 58)
         self.tree.clear()
         groups: dict[str, list[int]] = {}
         names: dict[str, str] = {}
@@ -605,7 +609,8 @@ class TidyReviewDialog(QDialog):
             head.setExpanded(True)
         todo = len(unsure)
         lead = f"{todo} to check · " if todo else "All checked · "
-        self.foot.setText(lead + "drag a file onto a folder, or right-click it, to change where it goes")
+        self.foot.setText(lead + "drag a file onto a folder to change it")
+        self.foot.setToolTip("Drag a file onto a folder, or right-click it, to change where it goes")
 
     @staticmethod
     def _tag(it: PlanItem) -> tuple[str, str]:
@@ -634,10 +639,11 @@ class TidyReviewDialog(QDialog):
         col.addWidget(name)
         col.addWidget(why)
         h.addLayout(col, 1)
+        row.setMinimumHeight(50)
         pill = QLabel(fixes.leaf(it.dest), row)
         pill.setObjectName("DestPill")
         pill.setToolTip(fixes.crumb(it.dest))
-        h.addWidget(pill)
+        h.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
         i = self.items.index(it)
         ok = _button("Looks right", f"Keep {it.filename} in {fixes.leaf(it.dest)}", row, "Ok")
         ok.clicked.connect(lambda _c=False, n=i: self._looks_right(n))
