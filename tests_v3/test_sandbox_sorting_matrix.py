@@ -156,7 +156,7 @@ def test_a_very_long_name_is_sorted_or_left_safely(app_paths: AppPaths, svc: Sor
 
     found = _where(root, name)
     assert found in ([name], [f"Documents/PDF/{name}"])
-    assert root.joinpath(*found[0].split("/")).read_bytes() == PDF
+    assert next(root.rglob(name)).read_bytes() == PDF
 
 
 def test_files_still_downloading_and_system_files_are_left_alone(app_paths: AppPaths, svc: SorterService) -> None:
