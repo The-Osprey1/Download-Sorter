@@ -447,3 +447,34 @@ def test_the_live_watcher_sorts_a_burst_of_downloads(app_paths: AppPaths) -> Non
     finally:
         service.stop(timeout=2.0)
     assert [n for n in names if (root / n).exists()] == []
+
+
+@pytest.mark.shipped_defaults
+def test_editing_one_folder_never_changes_where_other_kinds_of_file_go() -> None:
+    """Adding a folder used to drop Images\\PNG, 3D Models\\CNC and the like.
+
+    The Folders screen only showed eight of the type subfolders, so the first edit
+    saved a tree without the rest and those files began landing loose in Images,
+    3D Models and CAD.
+    """
+    from download_sorter.config import DEFAULT_CATEGORY_MAP
+    from download_sorter.router import FileCandidate, evaluate
+
+    before = Config.new_install()
+    after = add_folder(before, "Receipts").config
+
+    changed = [
+        (ext, str(evaluate(FileCandidate(f"f{ext}"), before).relative_dest), str(evaluate(FileCandidate(f"f{ext}"), after).relative_dest))
+        for ext in DEFAULT_CATEGORY_MAP
+        if evaluate(FileCandidate(f"f{ext}"), before).relative_dest != evaluate(FileCandidate(f"f{ext}"), after).relative_dest
+    ]
+    assert changed == []
+
+    cnc = add_folder(before, "CNC Files", parent_path="3D Models", cues=FolderCues(extensions=[".nc"])).config
+
+    def dest(name: str) -> str:
+        return str(evaluate(FileCandidate(name), cnc).relative_dest).replace("\\", "/")
+
+    assert dest("job.nc") == "3D Models/CNC Files/job.nc"
+    assert dest("job.ngc") == "3D Models/CNC/job.ngc"
+    assert dest("shot.png") == "Images/PNG/shot.png"
