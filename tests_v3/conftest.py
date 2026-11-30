@@ -178,6 +178,26 @@ def _redirect_registry_keys() -> tuple[str, ...]:
 _REAL_REGISTRY_KEYS = _redirect_registry_keys()
 
 
+def _block_opening_other_programs() -> None:
+    """Tests must never open Chrome, Explorer or any other program on the PC running them.
+
+    The Chrome setup dialog starts on a timer and opened a real Chrome window during test
+    runs. Swapped once for the whole run, like the registry keys above; tests that check
+    what would be opened patch these themselves.
+    """
+    from PySide6.QtGui import QDesktopServices
+
+    from download_sorter import chrome_setup
+
+    chrome_setup._launch = lambda args: True
+    if hasattr(os, "startfile"):
+        os.startfile = lambda *a, **k: None  # type: ignore[attr-defined]
+    QDesktopServices.openUrl = staticmethod(lambda *a, **k: True)  # type: ignore[method-assign]
+
+
+_block_opening_other_programs()
+
+
 def _registry_snapshot(keys: tuple[str, ...]) -> dict[str, list[tuple[str, object]]] | None:
     try:
         import winreg
