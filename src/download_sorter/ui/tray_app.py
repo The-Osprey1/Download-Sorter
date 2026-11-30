@@ -24,7 +24,7 @@ from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
 from download_sorter.ui.accessibility import install_screen_reader_names
 from download_sorter.ui.text_scale import install_text_scaling, read_windows_text_scale
-from download_sorter.ui.main_window import MainWindow
+from download_sorter.ui.main_window import MainWindow, _reveal_in_explorer
 from download_sorter.ui.toasts import ToastManager
 from download_sorter.ui.workers import run_async
 
@@ -295,6 +295,7 @@ def run_app(
         on_replace_old=window._on_toast_replace_old,
         on_delete_locate_old=window._on_toast_delete_locate_old,
         on_keep_both=window._on_toast_keep_both,
+        on_show_file=_reveal_in_explorer,
     )
 
     window.moves_received.connect(make_moves_ribbon_handler(service, toasts))

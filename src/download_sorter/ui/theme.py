@@ -284,6 +284,31 @@ QCheckBox::indicator:checked {
     background-color: #0A84FF;
     border-color: #0A84FF;
 }
+/* Choice circles: a bright ring that shows on the dark cards, and a blue
+   ring with a white dot when chosen (the default style was nearly invisible). */
+QRadioButton {
+    spacing: 8px;
+    color: #F5F5F7;
+}
+QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 9px;
+    border: 2px solid #8E8E93;
+    background-color: #1C1C1E;
+}
+QRadioButton::indicator:hover {
+    border-color: #C7C7CC;
+}
+QRadioButton::indicator:checked {
+    border-color: #0A84FF;
+    background-color: qradialgradient(cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+        stop: 0 #FFFFFF, stop: 0.42 #FFFFFF, stop: 0.5 #0A84FF, stop: 1 #0A84FF);
+}
+QRadioButton::indicator:disabled {
+    border-color: #48484A;
+    background-color: #141416;
+}
 
 /* === BORDERLESS-INTERIOR TABLES & LISTS === */
 QTableWidget, QListWidget {

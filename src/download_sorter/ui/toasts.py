@@ -363,6 +363,7 @@ class ToastNotification(QFrame):
         on_replace_old: Callable[[Path, Path | None], None] | None = None,
         on_delete_locate_old: Callable[[Path, Path | None], None] | None = None,
         on_keep_both: Callable[[Path, Path | None], None] | None = None,
+        on_show_file: Callable[[Path], None] | None = None,
         duration_ms: int = 6000,
         kind: str = "default",
         accent_hex: str = "#0A84FF",
@@ -383,6 +384,7 @@ class ToastNotification(QFrame):
         self._on_replace_old = on_replace_old
         self._on_delete_locate_old = on_delete_locate_old
         self._on_keep_both = on_keep_both
+        self._on_show_file = on_show_file
         self._duration_ms = max(250, int(duration_ms))
         self._elapsed_ms = 0.0
         self._remaining_fraction = 1.0
@@ -487,7 +489,8 @@ class ToastNotification(QFrame):
             "color: #98989D; font-size: 11px; background: transparent;"
         )
         fm_sub = QFontMetrics(QFont("Segoe UI", 11))
-        sub_max_w = 320 if self.is_duplicate else 148
+        # A duplicate's subtitle shares its row with "Show in Folder".
+        sub_max_w = 230 if self.is_duplicate else 148
         self.subtitle_lbl.setText(fm_sub.elidedText(subtitle, Qt.TextElideMode.ElideRight, sub_max_w))
         self.subtitle_lbl.setToolTip(subtitle)
 
@@ -500,7 +503,14 @@ class ToastNotification(QFrame):
             "font-size: 11px; font-weight: 600; padding: 2px 4px; }"
             "QPushButton:hover { text-decoration: underline; }"
         )
-        if self._folder_to_open is None or self.is_duplicate:
+        if self.is_duplicate:
+            # Show where the copy you already have lives, selected in File Explorer.
+            if self._existing_path is None:
+                self.open_btn.setVisible(False)
+            else:
+                self.open_btn.setToolTip("Show the copy you already have in File Explorer")
+                self.open_btn.clicked.connect(self._handle_show_existing)
+        elif self._folder_to_open is None:
             self.open_btn.setVisible(False)
         else:
             self.open_btn.clicked.connect(self._handle_open)
@@ -536,11 +546,13 @@ class ToastNotification(QFrame):
                 "Recycle the older sorted file and replace it with this newly downloaded duplicate."
             )
 
-        self.delete_locate_btn = QPushButton("Delete & Locate Old", self)
+        # Plain text with no "&": Qt reads "&" as a shortcut marker and drops it,
+        # which made the old "Delete & Locate Old" label read "Delete  Locate Old".
+        self.delete_locate_btn = QPushButton("Delete New", self)
         self.delete_locate_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.delete_locate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_locate_btn.setToolTip(
-            "Move the new duplicate to the Recycle Bin and highlight the older file in File Explorer."
+            "Move the new copy to the Recycle Bin and show the copy you already have in File Explorer."
         )
         self.delete_locate_btn.setStyleSheet(
             "QPushButton { background: #2C2C2E; color: #F5F5F7; border: 1px solid #48484A; "
@@ -563,7 +575,12 @@ class ToastNotification(QFrame):
         self.keep_both_btn.clicked.connect(self._handle_keep_both)
 
         if self.is_duplicate:
-            right_col.addWidget(self.subtitle_lbl)
+            sub_row = QHBoxLayout()
+            sub_row.setContentsMargins(0, 0, 0, 0)
+            sub_row.setSpacing(6)
+            sub_row.addWidget(self.subtitle_lbl, 1)
+            sub_row.addWidget(self.open_btn, 0)
+            right_col.addLayout(sub_row)
             dup_actions_row = QHBoxLayout()
             dup_actions_row.setContentsMargins(0, 4, 0, 0)
             dup_actions_row.setSpacing(6)
@@ -760,6 +777,17 @@ class ToastNotification(QFrame):
             self._on_open_folder(self._folder_to_open)
         self.dismiss(immediate=True)
 
+    def _handle_show_existing(self) -> None:
+        self._tick_timer.stop()
+        self._hard_timeout_timer.stop()
+        existing = self._existing_path
+        if existing is not None:
+            if self._on_show_file is not None:
+                self._on_show_file(existing)
+            elif self._on_open_folder is not None:
+                self._on_open_folder(existing.parent)
+        self.dismiss(immediate=True)
+
     def _handle_replace_old(self) -> None:
         self._tick_timer.stop()
         self._hard_timeout_timer.stop()
@@ -827,6 +855,7 @@ class ToastManager(QObject):
         on_replace_old: Callable[[Path, Path | None], None] | None = None,
         on_delete_locate_old: Callable[[Path, Path | None], None] | None = None,
         on_keep_both: Callable[[Path, Path | None], None] | None = None,
+        on_show_file: Callable[[Path], None] | None = None,
         default_duration_ms: int = 6000,
         parent: QObject | None = None,
     ) -> None:
@@ -836,6 +865,7 @@ class ToastManager(QObject):
         self._on_replace_old = on_replace_old
         self._on_delete_locate_old = on_delete_locate_old
         self._on_keep_both = on_keep_both
+        self._on_show_file = on_show_file
         self.default_duration_ms = max(500, int(default_duration_ms))
         self._active: list[ToastNotification] = []
         self._current: ToastNotification | None = None
@@ -890,6 +920,7 @@ class ToastManager(QObject):
             on_replace_old=self._on_replace_old,
             on_delete_locate_old=self._on_delete_locate_old,
             on_keep_both=self._on_keep_both,
+            on_show_file=self._on_show_file,
             duration_ms=use_ms,
             kind=kind,
             accent_hex="#FF9F0A",

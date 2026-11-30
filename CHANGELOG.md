@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Show in Folder on the duplicate popup (`ui/toasts.py`).** The popup that says a download is already in a folder now has **Show in Folder ›**, which opens File Explorer with the copy you already have selected, like the popup after a normal sort.
+
+### Fixed
+- **The duplicate popup's middle button read "Delete  Locate Old".** Qt treats a single `&` in a button as a shortcut marker and hid it, so the label looked like two buttons jammed together. It is now **Delete New** (it still shows the copy you already have afterwards).
+- **The choice circles on Everything else were nearly invisible (`ui/theme.py`).** Choice circles now have a bright ring on dark cards and a blue ring with a white dot when chosen.
+
 ## [4.0.0-beta.5] - 2026-11-30
 
 Two kinds of top folders. **Type folders** catch files by kind, like Images or CNC. **Projects** catch every file with one of their words in the name, whatever the type, and all of them live in one Projects folder. Projects win over type folders, and inside a project files go into the same type folders as the rest of Downloads.

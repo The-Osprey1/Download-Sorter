@@ -1333,7 +1333,7 @@ class DuplicateManagerDialog(QDialog):
         self.lbl_title.setObjectName("CardTitle")
         dup_sub_text = (
             "Duplicate or browser-numbered downloads isolated inside Duplicates\\. "
-            "Your sorted originals stay untouched until you choose Replace Old, Delete & Locate Old, or Keep Both."
+            "Your sorted originals stay untouched until you choose Replace Old, Delete New, or Keep Both."
         )
         lbl_sub = QLabel(dup_sub_text, self)
         lbl_sub.setVisible(False)
@@ -1799,6 +1799,7 @@ class MainWindow(QMainWindow):
             on_replace_old=self._on_toast_replace_old,
             on_delete_locate_old=self._on_toast_delete_locate_old,
             on_keep_both=self._on_toast_keep_both,
+            on_show_file=_reveal_in_explorer,
             default_duration_ms=int(self.service.config.ribbon_timeout_seconds * 1000),
             parent=self,
         )
