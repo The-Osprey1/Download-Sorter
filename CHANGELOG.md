@@ -30,6 +30,7 @@ Fixing a wrong sort is now part of Tidy. The review shows where every file goes 
 - **The Picture Guide in Settings uses the same four steps and pictures.** The pictures are now drawn by the app instead of four large screenshots, so they match Chrome's layout and stay sharp at any size.
 
 ### Fixed
+- **The Chrome extension could lose its link to the app after the tests ran on the same PC.** A test registered the Chrome, Edge and Brave host keys against its own temporary folder. Tests now write every registry key (browser hosts, start with Windows, right-click menus) under a throwaway test branch that is removed afterwards.
 - **Put it in, from the Still in Downloads list, failed.** It called a file-move helper that no longer exists. It now uses the same recorded, undoable move as Move to….
 
 ## [4.0.0-beta.3] - 2026-11-28

@@ -144,3 +144,33 @@ def _isolate_slicer_settings(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(slicer_sync, "_running_process_names", lambda: set())
     yield
     slicer_sync.reset()
+
+
+_TEST_REGISTRY_ROOT = r"Software\DownloadSorterTests"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_windows_registry(monkeypatch: pytest.MonkeyPatch):
+    """Never write the real Chrome/Edge/Brave host keys, Run key or right-click menus.
+
+    A test once registered the Chrome host against its temp folder, which left the
+    installed app's extension talking to a folder that no longer existed. Every key the
+    app writes is pointed at a throwaway branch that is deleted after each test.
+    """
+    from download_sorter import chrome_bridge, windows_integration
+
+    root = _TEST_REGISTRY_ROOT
+    monkeypatch.setattr(
+        chrome_bridge,
+        "_REGISTRY_HOST_KEYS",
+        tuple(rf"{root}\{browser}\{chrome_bridge.NATIVE_HOST_NAME}" for browser in ("Chrome", "Edge", "Brave")),
+    )
+    monkeypatch.setattr(windows_integration, "RUN_KEY", rf"{root}\Run")
+    monkeypatch.setattr(windows_integration, "SORT_MENU_KEY", rf"{root}\Directory\shell\DownloadSorter")
+    monkeypatch.setattr(windows_integration, "UNDO_MENU_KEY", rf"{root}\Directory\Background\shell\DownloadSorterUndo")
+    yield
+    try:
+        import winreg
+    except ImportError:  # not Windows (some tests pretend to be)
+        return
+    windows_integration._delete_tree(winreg, root)
