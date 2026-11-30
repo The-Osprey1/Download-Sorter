@@ -49,9 +49,8 @@ from download_sorter.fs_ops import (
     undo_move,
 )
 from download_sorter import slicer_sync
-from download_sorter.learning import TokenRouteLearner
 from download_sorter.paths import AppPaths
-from download_sorter.router import FileCandidate, RouteDecision, RouteStep, candidate_from_path, evaluate
+from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate
 
 
 class _TopLevelEventHandler(FileSystemEventHandler):
@@ -155,32 +154,6 @@ class SorterService:
         self._observer: Observer | None = None
         self._worker_thread: threading.Thread | None = None
         self._config_undo_stack: list[tuple[str, Config]] = []
-        self._cached_learner: TokenRouteLearner | None = None
-        self._cached_learner_key: tuple[tuple[int, int], tuple[int, int], tuple[int, int]] | None = None
-
-    def get_route_learner(self) -> TokenRouteLearner:
-        """Return a cached ``TokenRouteLearner`` invalidated when learned_routes or state.db changes."""
-        def _sig(p: Path) -> tuple[int, int]:
-            try:
-                st = p.stat()
-                return (int(st.st_mtime_ns), int(st.st_size))
-            except OSError:
-                return (0, 0)
-
-        key = (
-            _sig(self.paths.data_dir / "learned_routes.json"),
-            _sig(self.paths.db_file),
-            _sig(Path(f"{self.paths.db_file}-wal")),
-        )
-        with self._lock:
-            if self._cached_learner is not None and self._cached_learner_key == key:
-                return self._cached_learner
-        learner = TokenRouteLearner()
-        learner.train_from_db_and_store(self.db, self.paths.data_dir)
-        with self._lock:
-            self._cached_learner = learner
-            self._cached_learner_key = key
-        return learner
 
     @property
     def watch_root(self) -> Path:
@@ -242,71 +215,11 @@ class SorterService:
         self.update_config(loaded)
         return loaded
 
-    def _append_ml_hint(
-        self,
-        cand: FileCandidate,
-        decision: RouteDecision,
-        *,
-        learner: TokenRouteLearner | None = None,
-        cfg: Config | None = None,
-    ) -> RouteDecision:
-        if decision.match_type != "fallback":
-            return decision
-        active_cfg = cfg or self.config
-        if not active_cfg.ai_smart_hints_enabled and not active_cfg.ai_auto_route_fallback:
-            return decision
-        try:
-            model = learner or self.get_route_learner()
-            min_conf = max(0.50, min(0.95, float(active_cfg.ai_min_confidence) / 100.0))
-            pred = model.predict_folder(
-                cand.filename,
-                source_url=cand.source_url,
-                ext=cand.extension,
-                min_confidence=min_conf,
-            )
-        except Exception:
-            logging.debug("Smart hint evaluation skipped", exc_info=True)
-            return decision
-        if pred is None:
-            return decision
-        pct = int(round(pred.confidence * 100))
-        dest_display = pred.destination.replace(chr(92), "/")
-        reasons = ", ".join(pred.top_reasons)
-        if active_cfg.ai_auto_route_fallback:
-            detail = f"Auto-routing to '{dest_display}' ({pct}% match · {reasons})"
-            return RouteDecision(
-                action="move",
-                relative_dest=Path(pred.destination) / cand.filename,
-                reason=f"AI Smart Route ({pct}% match · {reasons})",
-                matched_rule="AI Smart Route",
-                match_type="ai_smart_route",
-                trace=list(decision.trace)
-                + [
-                    RouteStep(
-                        stage="Experimental AI",
-                        label="Auto-Route",
-                        matched=True,
-                        detail=detail,
-                    )
-                ],
-            )
-        detail = f"Likely '{dest_display}' ({pct}% match · {reasons})"
-        new_trace = list(decision.trace) + [
-            RouteStep(
-                stage="Smart Hint",
-                label="Learned pattern",
-                matched=False,
-                detail=detail,
-            )
-        ]
-        return dataclasses.replace(decision, trace=new_trace)
-
     def explain(self, filename: str, source_url: str = "") -> RouteDecision:
         cand = FileCandidate(filename=filename, source_url=source_url)
         with self._lock:
             cfg = self.config
-            decision = evaluate(cand, cfg)
-        return self._append_ml_hint(cand, decision, cfg=cfg)
+            return evaluate(cand, cfg)
 
     @staticmethod
     def _is_3mf_held(path: Path, cfg: Config, now: float | None = None) -> bool:
@@ -354,7 +267,6 @@ class SorterService:
         if not target.is_dir():
             return []
         results: list[tuple[Path, RouteDecision]] = []
-        learner: TokenRouteLearner | None = None
         for entry in sorted(target.iterdir(), key=lambda p: p.name.lower()):
             if entry.is_file():
                 cand = candidate_from_path(entry)
@@ -369,10 +281,6 @@ class SorterService:
                         match_type="hold",
                         trace=decision.trace,
                     )
-                elif decision.match_type == "fallback" and (cfg.ai_smart_hints_enabled or cfg.ai_auto_route_fallback):
-                    if learner is None:
-                        learner = self.get_route_learner()
-                    decision = self._append_ml_hint(cand, decision, learner=learner, cfg=cfg)
                 results.append((entry, decision))
         return results
 
@@ -1874,7 +1782,6 @@ class SorterService:
         left = 0
         held = 0
         skipped_busy = 0
-        ai_learner: TokenRouteLearner | None = None
 
         total = len(paths_list)
         for index, path in enumerate(paths_list, start=1):
@@ -1919,10 +1826,6 @@ class SorterService:
                     if nested
                     else evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
                 )
-            if decision.match_type == "fallback" and root == primary and cfg.ai_auto_route_fallback:
-                if ai_learner is None:
-                    ai_learner = self.get_route_learner()
-                decision = self._append_ml_hint(cand, decision, learner=ai_learner, cfg=cfg)
             if decision.action == "ignore":
                 ignored += 1
                 continue

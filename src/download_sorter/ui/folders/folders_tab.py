@@ -720,7 +720,8 @@ class _FolderPage(QWidget):
         head.addLayout(title_col, 1)
         lay.addLayout(head)
 
-        # Smart hint
+        # "You moved N files here. Make that automatic?" for this folder only
+        self._hint_key = ""
         self.hint, hint_lay = _card(body, "HintNote")
         self.hint_text = QLabel("", self.hint)
         self.hint_text.setWordWrap(True)
@@ -728,9 +729,9 @@ class _FolderPage(QWidget):
         hint_row = QHBoxLayout()
         hint_row.addStretch(1)
         self.hint_no = _quiet_button("Not now", "Hide this suggestion", self.hint)
-        self.hint_no.clicked.connect(lambda: self.tab.action_requested.emit("dismiss_suggestion", ""))
+        self.hint_no.clicked.connect(lambda: self.tab.action_requested.emit("dismiss_suggestion", self._hint_key))
         self.hint_yes = _quiet_button("Make it automatic", "Add this as a rule", self.hint, "Primary")
-        self.hint_yes.clicked.connect(lambda: self.tab.action_requested.emit("accept_suggestion", ""))
+        self.hint_yes.clicked.connect(lambda: self.tab.action_requested.emit("accept_suggestion", self._hint_key))
         hint_row.addWidget(self.hint_no)
         hint_row.addWidget(self.hint_yes)
         hint_lay.addLayout(hint_row)
@@ -1230,9 +1231,16 @@ class _FolderPage(QWidget):
         else:
             self.stray.hide()
 
-    def set_hint(self, suggestion: dict | None) -> None:
-        if suggestion:
-            self.hint_text.setText(f"{suggestion.get('summary', '')}. Make that automatic?")
+    def set_hints(self, suggestions: list[dict]) -> None:
+        """Show the first learned suggestion that moves files into this folder."""
+        here = fd.norm_path(self.path).lower()
+        mine = next(
+            (s for s in suggestions if here and fd.norm_path(str(s.get("destination") or "")).lower() == here),
+            None,
+        )
+        self._hint_key = str(mine.get("key") or "") if mine else ""
+        if mine:
+            self.hint_text.setText(f"{mine.get('summary', '')}. Make that automatic?")
             self.hint.show()
         else:
             self.hint.hide()
@@ -1263,16 +1271,6 @@ class _OtherPage(QWidget):
         cl.addWidget(self.r_leave)
         self.r_other.toggled.connect(lambda on: on and self._set_mode("other"))
         self.r_leave.toggled.connect(lambda on: on and self._set_mode("leave"))
-        guess_row = QHBoxLayout()
-        guess_lbl = QLabel("Guess from where you moved similar files before", card)
-        guess_lbl.setWordWrap(True)
-        guess_row.addWidget(guess_lbl, 1)
-        self.guess = MacToggle("", card)
-        self.guess.setAccessibleName("Guess from where you moved similar files before")
-        self.guess.setToolTip("Uses only what you did on this computer")
-        self.guess.clicked.connect(self._set_guess)
-        guess_row.addWidget(self.guess)
-        cl.addLayout(guess_row)
         lay.addWidget(card)
         self.count = QLabel("", self)
         self.count.setObjectName("Muted")
@@ -1324,12 +1322,11 @@ class _OtherPage(QWidget):
     def refresh(self) -> None:
         self._refresh_teach()
         cfg = self.tab.config()
-        for b in (self.r_other, self.r_leave, self.guess):
+        for b in (self.r_other, self.r_leave):
             b.blockSignals(True)
         self.r_other.setChecked(cfg.fallback_mode == "other")
         self.r_leave.setChecked(cfg.fallback_mode == "leave")
-        self.guess.setChecked(bool(cfg.ai_auto_route_fallback))
-        for b in (self.r_other, self.r_leave, self.guess):
+        for b in (self.r_other, self.r_leave):
             b.blockSignals(False)
         n = self.tab.fallback_count()
         self.count.setText(f"{n} file{'s' if n != 1 else ''} in Downloads would go here right now." if n else "")
@@ -1340,11 +1337,6 @@ class _OtherPage(QWidget):
             return
         cfg.fallback_mode = mode
         self.tab.commit(cfg, "Everything else: " + ("put in “Other”" if mode == "other" else "left in Downloads"))
-
-    def _set_guess(self, on: bool) -> None:
-        cfg = copy.deepcopy(self.tab.config())
-        cfg.ai_auto_route_fallback = bool(on)
-        self.tab.commit(cfg, "Guessing is on" if on else "Guessing is off")
 
 
 class _ListPage(QWidget):
@@ -1561,7 +1553,7 @@ class FoldersTab(QWidget):
         self._page = PAGE_EMPTY
         self._scan_running = False
         self._scan_again = False
-        self._suggestion: dict | None = None
+        self._suggestions: list[dict] = []
         self.last_undo: Callable[[], None] | None = None
         self.setStyleSheet(_STYLE)
 
@@ -2121,7 +2113,7 @@ class FoldersTab(QWidget):
     def _refresh_page(self) -> None:
         if self._page == PAGE_FOLDER and self._selected:
             self.page_folder.show_folder(self._selected)
-            self.page_folder.set_hint(self._suggestion)
+            self.page_folder.set_hints(self._suggestions)
             key = fd.norm_path(self._selected).lower()
             self.page_folder.set_strays(
                 int(self._strays.get(key, 0)), self._scanned and key in self._missing
@@ -2169,10 +2161,10 @@ class FoldersTab(QWidget):
         self._selected = str(current.data(0, ROLE_PATH) or "")
         self.show_page(PAGE_FOLDER)
 
-    def set_suggestion(self, suggestion: dict | None) -> None:
-        self._suggestion = suggestion
+    def set_suggestions(self, suggestions: list[dict]) -> None:
+        self._suggestions = list(suggestions)
         if self._page == PAGE_FOLDER:
-            self.page_folder.set_hint(suggestion)
+            self.page_folder.set_hints(self._suggestions)
 
     def set_watch_label(self, _label: str) -> None:  # kept for parity with the Sorting Flow tab
         self.scan_disk()

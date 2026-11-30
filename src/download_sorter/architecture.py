@@ -2165,7 +2165,6 @@ def scan_folder_architecture(
     *,
     max_depth: int = 2,
     max_files_per_dir: int = 300,
-    use_tfidf: bool = True,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Scan ``watch_root`` on disk and build an interactive ``FolderArchitecture`` root map."""
@@ -2320,12 +2319,9 @@ def scan_folder_architecture(
         scored_kws: list[tuple[float, int, str]] = []
         for tok, cnt in rec["token_counts"].items():
             if cnt >= 2 and (cnt / max(1, global_token_counts[tok])) >= 0.5:
-                if use_tfidf:
-                    tf = cnt / fc
-                    idf = math.log((1.0 + non_empty_dirs) / (1.0 + doc_freq[tok])) + 1.0
-                    score = tf * idf
-                else:
-                    score = float(cnt)
+                tf = cnt / fc
+                idf = math.log((1.0 + non_empty_dirs) / (1.0 + doc_freq[tok])) + 1.0
+                score = tf * idf
                 scored_kws.append((score, cnt, tok))
         scored_kws.sort(key=lambda item: (-item[0], -item[1], item[2]))
         inferred_kws = [tok for _score, _cnt, tok in scored_kws[:5]]
