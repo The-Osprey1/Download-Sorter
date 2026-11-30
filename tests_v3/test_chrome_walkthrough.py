@@ -9,17 +9,22 @@ from PySide6.QtWidgets import QApplication, QDialog
 from download_sorter.paths import AppPaths
 
 
-def test_chrome_guide_assets_exist_and_load(v3_qapp) -> None:
-    from PySide6.QtGui import QPixmap
-    from download_sorter.ui.chrome_walkthrough import CHROME_GUIDE_STEPS, guide_asset_path
+def test_chrome_guide_pictures_draw(v3_qapp) -> None:
+    from PySide6.QtGui import QColor
+    from download_sorter.ui.chrome_pictures import PICTURE_KEYS, render_picture
+    from download_sorter.ui.chrome_walkthrough import CHROME_GUIDE_STEPS
 
     assert len(CHROME_GUIDE_STEPS) == 4
-    for step in CHROME_GUIDE_STEPS:
-        path = guide_asset_path(step.image_name)
-        assert path is not None and path.is_file(), f"Missing asset: {step.image_name}"
-        px = QPixmap(str(path))
-        assert not px.isNull(), f"Invalid pixmap: {step.image_name}"
-        assert px.width() >= 1000 and px.height() >= 500
+    assert {s.picture for s in CHROME_GUIDE_STEPS} <= set(PICTURE_KEYS)
+    for key in PICTURE_KEYS:
+        px = render_picture(key, 640, 360)
+        assert not px.isNull()
+        img = px.toImage()
+        # Every picture rings something in the green highlight colour.
+        green = QColor("#69E6AD").rgb()
+        assert any(
+            img.pixel(x, y) == green for x in range(0, 640, 2) for y in range(0, 360, 2)
+        ), f"No highlight drawn in {key}"
 
 
 def test_chrome_walkthrough_navigation_and_actions(
@@ -65,17 +70,18 @@ def test_chrome_walkthrough_navigation_and_actions(
     assert dlg._dots[0].property("done") == "true"
     assert dlg._dots[1].property("active") == "true"
 
-    dlg.btn_step2_copy.click()
-    copied_path = Path(QApplication.clipboard().text())
-    assert copied_path.name == "chrome_extension"
-    assert (copied_path / "manifest.json").is_file()
-    assert dlg.lbl_step2_status.text() == "READY TO PASTE (CTRL+V)"
+    assert "Developer mode" in dlg.lbl_title.text()
 
     # Step 3
     dlg.btn_next.click()
     assert dlg.current_step == 2
     assert dlg.lbl_step_badge.text() == "STEP 3 OF 4"
-    assert "Select Folder" in dlg.lbl_title.text()
+    assert "chrome_extension" in dlg.lbl_title.text()
+    dlg.btn_step3_copy.click()
+    copied_path = Path(QApplication.clipboard().text())
+    assert copied_path.name == "chrome_extension"
+    assert (copied_path / "manifest.json").is_file()
+    assert dlg.lbl_step3_status.text() == "READY TO PASTE (CTRL+V)"
 
     # Back works cleanly
     dlg.btn_back.click()

@@ -279,6 +279,33 @@ def browser_has_extension(env: dict[str, str] | None = None, extension_id: str =
     return None
 
 
+def _prefs_developer_mode(prefs_file: Path) -> bool:
+    try:
+        payload = json.loads(prefs_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    ext = payload.get("extensions") if isinstance(payload, dict) else None
+    ui = ext.get("ui") if isinstance(ext, dict) else None
+    return bool(isinstance(ui, dict) and ui.get("developer_mode") is True)
+
+
+def browser_developer_mode_on(env: dict[str, str] | None = None) -> bool:
+    """True when any browser profile has Developer mode switched on.
+
+    The browser saves this to its profile a few seconds after the switch is clicked,
+    so the "Add to Chrome" window can tick that step off by itself.
+    """
+    environ = env if env is not None else os.environ
+    local = environ.get("LOCALAPPDATA")
+    if not local:
+        return False
+    for browser in BROWSERS:
+        for profile in _profile_dirs(Path(local) / browser.user_data_subpath):
+            if any(_prefs_developer_mode(profile / n) for n in ("Preferences", "Secure Preferences")):
+                return True
+    return False
+
+
 def is_extension_connected(
     data_dir: Path,
     *,

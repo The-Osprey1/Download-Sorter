@@ -1,4 +1,4 @@
-"""Interactive 4-step picture guide modal for loading the Download Sorter Chrome extension."""
+"""The Picture Guide: the same four steps as "Add to Chrome", one at a time, for doing it by hand."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QKeyEvent, QPixmap
+from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -30,6 +30,7 @@ from download_sorter.chrome_bridge import (
     is_chrome_host_registered,
 )
 from download_sorter.chrome_setup import installed_extension_dir
+from download_sorter.ui.chrome_pictures import render_picture
 from download_sorter.ui.motion import (
     InteractiveRibbonBtn,
     SortyMascotWidget,
@@ -48,77 +49,56 @@ class ChromeGuideStep:
     badge: str
     title: str
     description: str
-    image_name: str
+    picture: str  # a key from chrome_pictures
     footnote: str
 
 
 CHROME_GUIDE_STEPS: tuple[ChromeGuideStep, ...] = (
     ChromeGuideStep(
         badge="STEP 1 OF 4",
-        title="Open Extensions & Turn ON Developer Mode",
+        title="Open Chrome's Extensions page",
         description=(
-            "Open Google Chrome (or Edge / Brave), paste chrome://extensions into the address bar, "
-            "and flip Developer mode ON in the top-right corner."
+            "Press Copy chrome://extensions below. In Chrome, click the address bar at the top, "
+            "press Ctrl+V, then press Enter."
         ),
-        image_name="step1_dev_mode.png",
-        footnote="Tip: Browsers block external chrome:// links — click 'Copy' below and paste with Ctrl+V.",
+        picture="page",
+        footnote="Edge and Brave work too. Chrome blocks links to this page, so it has to be pasted.",
     ),
     ChromeGuideStep(
         badge="STEP 2 OF 4",
-        title="Copy Extension Path & Click 'Load unpacked'",
+        title="Click the Developer mode switch",
         description=(
-            "Click 'Copy Extension Path' below first so the path is on your clipboard, "
-            "then click 'Load unpacked' in Chrome's top-left toolbar."
+            "It's in the top-right corner of the Extensions page. Click it so it turns blue. "
+            "Three new buttons appear on the left."
         ),
-        image_name="step2_load_unpacked.png",
-        footnote="The extension lives inside your Download Sorter installation under chrome_extension.",
+        picture="devmode",
+        footnote="Developer mode only lets you add extensions from a folder. You can turn it off later.",
     ),
     ChromeGuideStep(
         badge="STEP 3 OF 4",
-        title="Paste Path into Windows 'Select Folder'",
+        title="Drag the chrome_extension folder onto Chrome",
         description=(
-            "Method A: Click blank top bar (or Ctrl+L) → Ctrl+V → Enter.  "
-            "Method B: Click bottom 'Folder:' box → Ctrl+V.  Then click Select Folder."
+            "Press Show the folder below. File Explorer opens with the folder selected. "
+            "Drag it and drop it anywhere on the Extensions page."
         ),
-        image_name="step3_select_folder.png",
-        footnote="Both methods navigate to the exact chrome_extension folder — use whichever feels easiest!",
+        picture="drag",
+        footnote="Can't drag? Press Copy the folder's address, click Load unpacked in Chrome, "
+        "press Ctrl+V, then Enter.",
     ),
     ChromeGuideStep(
         badge="STEP 4 OF 4",
-        title="Connected & Ready for Direct Sorting",
+        title="Check that Download Sorter is on the page",
         description=(
-            "The Download Sorter icon is now active in Chrome! New downloads save straight into "
-            "sorted subfolders while keeping Chrome's download bubble draggable."
+            "A Download Sorter card appears on the Extensions page with its switch on. "
+            "New downloads now save straight into your folders."
         ),
-        image_name="step4_connected.png",
+        picture="done",
         footnote=f"Extension ID: {CHROME_EXTENSION_ID} · The connection updates itself.",
     ),
 )
 
 _PICTURE_WIDTH = 640
-_PICTURE_HEIGHT = 357
-
-
-def guide_asset_path(filename: str) -> Path | None:
-    """Resolve a bundled Chrome setup graphic in both source and PyInstaller builds."""
-    candidates: list[Path] = []
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        candidates.append(Path(meipass) / "download_sorter" / "ui" / "assets" / "chrome_guide" / filename)
-    if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        candidates.extend(
-            [
-                exe_dir / "_internal" / "download_sorter" / "ui" / "assets" / "chrome_guide" / filename,
-                exe_dir / "assets" / "chrome_guide" / filename,
-            ]
-        )
-    candidates.append(Path(__file__).resolve().parent / "assets" / "chrome_guide" / filename)
-
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return None
+_PICTURE_HEIGHT = 360
 
 
 class ChromeExtensionWalkthroughDialog(QDialog):
@@ -207,7 +187,7 @@ class ChromeExtensionWalkthroughDialog(QDialog):
         self.action_stack = QStackedWidget()
         self.action_stack.setFixedHeight(38)
         self.action_stack.addWidget(self._build_step1_actions())
-        self.action_stack.addWidget(self._build_copy_open_actions("step2"))
+        self.action_stack.addWidget(QWidget())
         self.action_stack.addWidget(self._build_copy_open_actions("step3"))
         self.action_stack.addWidget(self._build_step4_actions())
         layout.addWidget(self.action_stack)
@@ -283,7 +263,7 @@ class ChromeExtensionWalkthroughDialog(QDialog):
 
         ext_dir = self._extension_dir()
         btn_copy = InteractiveRibbonBtn(
-            "Copy Extension Path",
+            "Copy the folder's address",
             make_vector_icon("copy", "#FFFFFF", 14),
         )
         btn_copy.setObjectName("PrimaryButton")
@@ -291,7 +271,7 @@ class ChromeExtensionWalkthroughDialog(QDialog):
         row.addWidget(btn_copy)
 
         btn_open = InteractiveRibbonBtn(
-            "Reveal in File Explorer",
+            "Show the folder",
             make_vector_icon("folder", "#F5F5F7", 14),
         )
         btn_open.setEnabled(ext_dir is not None)
@@ -380,29 +360,10 @@ class ChromeExtensionWalkthroughDialog(QDialog):
         if self._on_host_updated is not None:
             self._on_host_updated()
 
-    def _render_step_picture(self, image_name: str) -> None:
-        asset = guide_asset_path(image_name)
-        if asset is None:
-            self.lbl_picture.setPixmap(QPixmap())
-            self.lbl_picture.setText(f"Guide preview image unavailable ({image_name}).")
-            return
-        px = QPixmap(str(asset))
-        if px.isNull():
-            self.lbl_picture.setPixmap(QPixmap())
-            self.lbl_picture.setText(f"Could not render preview image ({image_name}).")
-            return
+    def _render_step_picture(self, picture: str) -> None:
         dpr = max(1.0, float(self.devicePixelRatioF() or 1.0))
-        target_w = int((_PICTURE_WIDTH - 4) * dpr)
-        target_h = int((_PICTURE_HEIGHT - 4) * dpr)
-        scaled = px.scaled(
-            target_w,
-            target_h,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        scaled.setDevicePixelRatio(dpr)
         self.lbl_picture.setText("")
-        self.lbl_picture.setPixmap(scaled)
+        self.lbl_picture.setPixmap(render_picture(picture, _PICTURE_WIDTH - 4, _PICTURE_HEIGHT - 4, dpr))
 
     @property
     def current_step(self) -> int:
@@ -419,7 +380,7 @@ class ChromeExtensionWalkthroughDialog(QDialog):
         self.lbl_description.setText(step.description)
         self.lbl_footnote.setText(step.footnote)
         self.action_stack.setCurrentIndex(idx)
-        self._render_step_picture(step.image_name)
+        self._render_step_picture(step.picture)
 
         # Keep Sorty pose in sync (Step 4 shows celebration/smart pose)
         self.mascot_widget.set_step(min(2, idx))

@@ -22,6 +22,10 @@ Fixing a wrong sort is now part of Tidy. The review shows where every file goes 
 - **Teach a folder from Other.** Adding a file type to a folder now also moves the files of that type waiting in Other into it, with Undo. The Everything else page says which type is waiting in Other ("4 .crv files are waiting") and has a button to pick the folder that should get it.
 - **One-time folder repair (`repairs.py`).** Setups edited before the 4.0.0-beta.3 fix lost most type subfolders (Images\PNG, 3D Models\CNC and others), so those files landed loose in the main folder. On the first start of this version the missing subfolders come back and the loose files of those types move into them, with Undo. A type you had moved to another folder on purpose is left alone. It runs once; new installs skip it.
 
+### Changed
+- **Clearer Add to Chrome steps (`ui/chrome_setup_dialog.py`, `ui/chrome_pictures.py`).** The window now shows four numbered steps, one action each, and each names the exact button or switch: go to the Chrome window we opened, click the **Developer mode** switch in the top-right corner, drag the **chrome_extension** folder from File Explorer onto the page, wait for the green check. Next to the steps is a picture of Chrome with that one spot ringed in green. Steps tick themselves off: the first when Chrome opens, Developer mode once Chrome saves it (`chrome_setup.browser_developer_mode_on`), and the last when the extension connects. Buttons on the steps open the Extensions page or the folder again, and **Can't drag it?** shows where Load unpacked is.
+- **The Picture Guide in Settings uses the same four steps and pictures.** The pictures are now drawn by the app instead of four large screenshots, so they match Chrome's layout and stay sharp at any size.
+
 ### Fixed
 - **Put it in, from the Still in Downloads list, failed.** It called a file-move helper that no longer exists. It now uses the same recorded, undoable move as Move to….
 

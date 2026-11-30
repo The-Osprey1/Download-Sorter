@@ -3831,7 +3831,6 @@ class MainWindow(QMainWindow):
             dlg = ChromeSetupDialog(
                 self.service.paths.data_dir,
                 on_connected=self._on_chrome_connected,
-                on_show_pictures=self.open_chrome_walkthrough,
                 parent=self,
             )
             dlg.exec()
