@@ -340,7 +340,10 @@ class Rule:
 PROJECTS_FOLDER = "Projects"
 # Marks for one-time repairs that already ran on this setup (see repairs.py).
 REPAIR_TYPE_SUBFOLDERS = "type-subfolders-1"
-KNOWN_REPAIRS: tuple[str, ...] = (REPAIR_TYPE_SUBFOLDERS,)
+# A type the person has their own folder for (like Code\\G-Code) stops being listed
+# under the built-in folder (3D Models) too.
+REPAIR_OWN_TYPE_FOLDERS = "own-type-folders-1"
+KNOWN_REPAIRS: tuple[str, ...] = (REPAIR_TYPE_SUBFOLDERS, REPAIR_OWN_TYPE_FOLDERS)
 
 
 @dataclass

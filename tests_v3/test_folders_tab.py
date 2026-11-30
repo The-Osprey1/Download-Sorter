@@ -372,3 +372,33 @@ def test_use_existing_folders_adds_the_ticked_folders_without_moving_files(app_p
     finally:
         win.close()
         svc.stop(timeout=1.0)
+
+
+def test_folder_page_shows_recent_sorts_when_nothing_is_waiting(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    import time
+
+    win, svc = _window(app_paths, v3_qapp)
+    tab = win.folders_tab
+    try:
+        tab._recent = {"documents": ["Lease_2026.pdf"]}
+        tab.select_path("Documents")
+        v3_qapp.processEvents()
+        page = tab.page_folder
+        assert page.land_title.text() == "Recently sorted here"
+        assert not page.tiles_host.isHidden() and page.land_empty.isHidden()
+
+        tab._recent = {}
+        page.refresh_preview()
+        assert page.land_title.text() == "Recently sorted here"
+        assert "as soon as they finish" in page.land_empty.text()
+
+        (app_paths.downloads_dir / "Bill_2026.pdf").write_bytes(b"x")
+        tab.scan_disk()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not tab.preview_for("Documents")[0]:
+            v3_qapp.processEvents()
+        page.refresh_preview()
+        assert page.land_title.text().startswith("Waiting in Downloads to go here")
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)

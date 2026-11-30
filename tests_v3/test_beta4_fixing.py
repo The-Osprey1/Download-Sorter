@@ -342,3 +342,86 @@ def test_folders_tab_review_saves_rules_and_projects_into_settings(app_paths: Ap
 
 def test_project_dataclass_defaults_its_folder() -> None:
     assert Project(name="Desk lamp", keywords=["lamp"]).folder == "Projects\\Desk lamp"
+
+
+def _own_gcode_setup() -> Config:
+    """Like the owner's PC: Code\\G-Code of their own, plus 3D Models still listing G-code."""
+    from download_sorter.architecture import ArchNode
+
+    cfg = Config.new_install()
+    cfg.repairs_done = [r for r in cfg.repairs_done if r != "own-type-folders-1"]
+    arch = architecture_from_config(cfg)
+    tops = {n.name: n for n in arch.nodes_in_tier(1)}
+    models = tops["3D Models"]
+    gexts = [".gcode", ".bgcode", ".gco", ".g"]
+    models.extensions = list(dict.fromkeys([*models.extensions, *gexts]))
+    if not any(n.parent_id == models.id and n.name == "G-Code" for n in arch.nodes):
+        arch.nodes.append(ArchNode(id="t2-m-gc", name="G-Code", tier=2, parent_id=models.id, extensions=list(gexts)))
+    code = tops.get("Code")
+    if code is None:
+        code = ArchNode(id="t1-code", name="Code", tier=1, extensions=[".py"])
+        arch.nodes.append(code)
+    arch.nodes.append(ArchNode(id="t2-c-gc", name="G-Code", tier=2, parent_id=code.id, extensions=list(gexts)))
+    arch.tier_count = max(arch.tier_count, 2)
+    return apply_architecture_to_config(arch, cfg)
+
+
+def test_own_type_folder_becomes_the_only_home_for_its_types() -> None:
+    from download_sorter import repairs
+
+    cfg = _own_gcode_setup()
+    assert repairs.needs_own_type_folder_repair(cfg)
+    fixed, moved = repairs.use_own_type_folders(cfg, can_drop=lambda _p: True)
+    assert ".gcode" in moved
+    assert _dest(fixed, "benchy.gcode") == "Code\\G-Code"
+    assert not fixed.category_map.get(".gcode", "").startswith("3D Models")
+    arch = architecture_from_config(fixed)
+    paths = {arch.node_relative_path(n.id): n for n in arch.nodes}
+    assert ".gcode" not in paths["3D Models"].extensions
+    assert "3D Models\\G-Code" not in paths, "the empty built-in copy is dropped when it is not on disk"
+    assert ".stl" in paths["3D Models"].extensions, "other types stay"
+    assert not repairs.needs_own_type_folder_repair(fixed)
+
+
+def test_own_type_folder_keeps_a_built_in_folder_that_is_on_disk() -> None:
+    from download_sorter import repairs
+
+    fixed, _moved = repairs.use_own_type_folders(_own_gcode_setup(), can_drop=lambda _p: False)
+    arch = architecture_from_config(fixed)
+    paths = {arch.node_relative_path(n.id): n for n in arch.nodes}
+    assert paths["3D Models\\G-Code"].extensions == []
+    assert _dest(fixed, "benchy.gcode") == "Code\\G-Code"
+
+
+def test_type_subfolder_repair_does_not_bring_back_a_folder_the_person_has_elsewhere() -> None:
+    from download_sorter import repairs
+    from download_sorter.architecture import ArchNode
+
+    cfg = _broken_setup()
+    arch = architecture_from_config(cfg)
+    images = next(n for n in arch.nodes_in_tier(1) if n.name == "Images")
+    other = next(n for n in arch.nodes_in_tier(1) if n.name != "Images")
+    arch.nodes.append(ArchNode(id="t2-own-png", name="PNG", tier=2, parent_id=other.id))
+    cfg = apply_architecture_to_config(arch, cfg)
+    assert images is not None
+    _fixed, restored = repairs.restore_type_subfolders(cfg)
+    assert "Images\\PNG" not in {r.path for r in restored}
+
+
+def test_using_an_existing_gcode_folder_takes_gcode_off_3d_models() -> None:
+    from download_sorter.architecture import ArchNode, FolderArchitecture
+
+    cfg = Config.new_install()
+    assert _dest(cfg, "benchy.gcode").startswith("3D Models")
+    scanned = FolderArchitecture(
+        tier_count=2,
+        nodes=[
+            ArchNode(id="s-code", name="Code", tier=1, extensions=[".py"]),
+            ArchNode(id="s-gc", name="G-Code", tier=2, parent_id="s-code", extensions=[".gcode"]),
+        ],
+    )
+    change = fd.adopt_existing_folders(cfg, scanned, ["Code\\G-Code"])
+    assert _dest(change.config, "benchy.gcode") == "Code\\G-Code"
+    arch = architecture_from_config(change.config)
+    models = next(n for n in arch.nodes_in_tier(1) if n.name == "3D Models")
+    assert ".gcode" not in models.extensions

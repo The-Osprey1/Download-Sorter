@@ -607,6 +607,11 @@ def adopt_existing_folders(cfg: Config, scanned: FolderArchitecture, chosen: lis
     if not count:
         return Change(cfg, "No change")
     merged = merge_architectures(working_architecture(cfg), picked)
+    # A type folder of the person's own (Code\\G-Code) becomes the only home for its
+    # types, so the built-in place (3D Models) stops offering them.
+    from download_sorter.repairs import prefer_own_type_folders
+
+    prefer_own_type_folders(merged)
     noun = "folder" if count == 1 else "folders"
     return Change(_compile(merged, cfg), f"Added {count} {noun} from your Downloads")
 

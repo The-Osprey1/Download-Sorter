@@ -515,7 +515,19 @@ class SorterService:
 
         with self._lock:
             cfg = self.config
-        out: dict[str, Any] = {"restored": [], "batch_id": "", "moved_count": 0}
+        out: dict[str, Any] = {"restored": [], "batch_id": "", "moved_count": 0, "own_types": []}
+        if repairs.needs_own_type_folder_repair(cfg):
+            root = self.watch_root
+
+            def _not_on_disk(rel: str) -> bool:
+                parts = [p for p in rel.split("\\") if p]
+                return bool(parts) and not root.joinpath(*parts).exists()
+
+            # Settings only: files already sorted stay where they are.
+            fixed_own, own_types = repairs.use_own_type_folders(cfg, can_drop=_not_on_disk)
+            self.update_config(fixed_own)
+            out["own_types"] = own_types
+            cfg = fixed_own
         if not repairs.needs_type_subfolder_repair(cfg):
             return out
         fixed, restored = repairs.restore_type_subfolders(cfg)

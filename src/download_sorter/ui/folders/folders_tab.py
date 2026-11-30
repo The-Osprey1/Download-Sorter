@@ -269,7 +269,7 @@ _TYPE_GLYPH = {
 
 
 class _Tile(QFrame):
-    """A small file card used in "Will land here"."""
+    """A small file card used in "Recently sorted here"."""
 
     def __init__(self, name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -780,7 +780,7 @@ class _FolderPage(QWidget):
         # Will land here
         self.land_card, land_lay = _card(body)
         land_head = QHBoxLayout()
-        self.land_title = QLabel("Will land here", self.land_card)
+        self.land_title = QLabel("Recently sorted here", self.land_card)
         self.land_title.setObjectName("CardTitle")
         land_head.addWidget(self.land_title)
         land_head.addStretch(1)
@@ -791,7 +791,8 @@ class _FolderPage(QWidget):
         self.tiles_host = QWidget(self.land_card)
         self.tiles = FlowLayout(self.tiles_host, spacing=8)
         land_lay.addWidget(self.tiles_host)
-        self.land_empty = QLabel("Nothing in Downloads matches yet.", self.land_card)
+        self.land_empty = QLabel("Nothing sorted here yet.", self.land_card)
+        self.land_empty.setWordWrap(True)
         self.land_empty.setObjectName("Muted")
         land_lay.addWidget(self.land_empty)
         lay.addWidget(self.land_card)
@@ -1174,19 +1175,31 @@ class _FolderPage(QWidget):
         if not self.path:
             return
         landing, clash = self.tab.preview_for(self.path)
+        # Files waiting in Downloads come first. With nothing waiting, show what was
+        # sorted here lately, since new downloads are moved the moment they arrive.
+        recent = self.tab.recently_sorted(self.path)
+        shown = landing if landing else recent
         _clear_layout(self.tiles)
-        for name in landing[:12]:
+        for name in shown[:12]:
             self.tiles.addWidget(_Tile(name, self.tiles_host))
-        more = len(landing) - 12
+        more = len(shown) - 12
         if more > 0:
             lbl = QLabel(f"+{more} more", self.tiles_host)
             lbl.setObjectName("Muted")
             lbl.setMinimumHeight(74)
             self.tiles.addWidget(lbl)
         n = len(landing)
-        self.land_title.setText(f"Will land here  ·  {n}" if n else "Will land here")
-        self.land_empty.setVisible(n == 0)
-        self.tiles_host.setVisible(n > 0)
+        auto = self.tab.sorts_on_its_own()
+        if n:
+            self.land_title.setText(f"Waiting in Downloads to go here  ·  {n}")
+        else:
+            self.land_title.setText("Recently sorted here")
+        if auto:
+            self.land_empty.setText("Nothing sorted here yet. New downloads that fit go here as soon as they finish.")
+        else:
+            self.land_empty.setText("Nothing sorted here yet. Sorting is paused, so new downloads wait for Tidy.")
+        self.land_empty.setVisible(not shown)
+        self.tiles_host.setVisible(bool(shown))
         inside = self.tab.files_inside(self.path)
         self.inside_label.setText(f"{inside} file{'s' if inside != 1 else ''} already inside" if inside else "")
         if clash:
@@ -1535,6 +1548,7 @@ class FoldersTab(QWidget):
         self._run_service_action = run_service_action
         self._loose: list[FileCandidate] = []
         self._inside_counts: dict[str, int] = {}
+        self._recent: dict[str, list[str]] = {}
         self._strays: dict[str, int] = {}
         self._other_types: dict[str, int] = {}
         self._missing: set[str] = set()
@@ -1884,7 +1898,22 @@ class FoldersTab(QWidget):
                 waiting = svc.list_held_3mf()
             except Exception:  # noqa: BLE001
                 waiting = []
+            recent: dict[str, list[str]] = {}
+            try:
+                root_r = root.resolve()
+                for rec in svc.db.list_active_moves(limit=400):
+                    dest = Path(str(rec.get("dest_path") or ""))
+                    try:
+                        rel = str(dest.parent.resolve().relative_to(root_r)).replace("/", "\\").lower()
+                    except (OSError, ValueError):
+                        continue
+                    names = recent.setdefault(rel, [])
+                    if dest.name not in names and len(names) < 24:
+                        names.append(dest.name)
+            except Exception:  # noqa: BLE001 - history is a nice-to-have here
+                recent = {}
             return {
+                "recent": recent,
                 "loose": loose,
                 "counts": counts,
                 "dupes": dupes,
@@ -1903,6 +1932,7 @@ class FoldersTab(QWidget):
         self._scan_running = False
         self._loose = list(state.get("loose", []))
         self._inside_counts = dict(state.get("counts", {}))
+        self._recent = {k: list(v) for k, v in dict(state.get("recent", {})).items()}
         self._strays = dict(state.get("strays", {}))
         self._other_types = dict(state.get("other_types", {}))
         self._missing = set(state.get("missing", set()))
@@ -1990,6 +2020,14 @@ class FoldersTab(QWidget):
             if dec.match_type == "fallback":
                 out[ext] = n
         return out
+
+    def recently_sorted(self, path: str) -> list[str]:
+        """Names of files the app recently moved into ``path`` (newest first)."""
+        return list(self._recent.get(fd.norm_path(path).lower(), []))
+
+    def sorts_on_its_own(self) -> bool:
+        """True when new downloads are sorted as they arrive, so nothing waits for Tidy."""
+        return not self.config().paused
 
     def files_inside(self, path: str) -> int:
         return int(self._inside_counts.get(fd.norm_path(path).lower(), 0))
