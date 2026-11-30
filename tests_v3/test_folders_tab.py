@@ -347,8 +347,11 @@ def test_use_existing_folders_adds_the_ticked_folders_without_moving_files(app_p
     tab = win.folders_tab
     offered: list[list[str]] = []
 
+    buttons: list[str] = []
+
     def _exec(self) -> int:  # noqa: ANN001
         offered.append(self.chosen())
+        buttons.append(self.go.text())
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ft.PickListDialog, "exec", _exec)
@@ -361,6 +364,8 @@ def test_use_existing_folders_adds_the_ticked_folders_without_moving_files(app_p
         v3_qapp.processEvents()
         assert offered and "School" in offered[0] and "School\\Math" in offered[0]
         assert not any("_dupes" in p for p in offered[0])
+        # Nothing is made or moved, so the button says "Use", not "Add".
+        assert buttons == [f"Use these {len(offered[0])} folders"]
         paths = [fd.path_of(a, n) for a in [fd.working_architecture(svc.config)] for n in a.nodes]
         assert "School" in paths and "School\\Math" in paths
         assert (app_paths.downloads_dir / "School" / "Math" / "hw1.pdf").exists()

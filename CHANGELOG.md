@@ -24,6 +24,7 @@ Fixing a wrong sort is now part of Tidy. The review shows where every file goes 
 
 ### Changed
 - **Clearer Add to Chrome steps (`ui/chrome_setup_dialog.py`, `ui/chrome_pictures.py`).** The window now shows four numbered steps, one action each, and each names the exact button or switch: go to the Chrome window we opened, click the **Developer mode** switch in the top-right corner, drag the **chrome_extension** folder from File Explorer onto the page, wait for the green check. Next to the steps is a picture of Chrome with that one spot ringed in green. Steps tick themselves off: the first when Chrome opens, Developer mode once Chrome saves it (`chrome_setup.browser_developer_mode_on`), and the last when the extension connects. Buttons on the steps open the Extensions page or the folder again, and **Can't drag it?** shows where Load unpacked is.
+- **Use my existing folders says what it does.** Its button read "Add folders (16)" though nothing is made or moved. It now reads "Use these 16 folders", and the note says new files will be sorted into the ticked folders and that no folders are made and no files move.
 - **The Picture Guide in Settings uses the same four steps and pictures.** The pictures are now drawn by the app instead of four large screenshots, so they match Chrome's layout and stay sharp at any size.
 
 ### Fixed

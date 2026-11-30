@@ -611,12 +611,16 @@ class PickListDialog(QDialog):
         items: list[tuple[str, str]],
         verb: str,
         parent: QWidget | None = None,
+        *,
+        tip: str = "Add the ticked folders",
+        count_text: Callable[[int], str] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(520, 460)
         self.setStyleSheet(_STYLE)
         self._verb = verb
+        self._count_text = count_text
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 16)
         lay.setSpacing(10)
@@ -641,7 +645,7 @@ class PickListDialog(QDialog):
         row.addStretch(1)
         cancel = _quiet_button("Not now", "Close without changing anything", self)
         cancel.clicked.connect(self.reject)
-        self.go = _quiet_button(verb, "Add the ticked folders", self, "Primary")
+        self.go = _quiet_button(verb, tip, self, "Primary")
         self.go.setDefault(True)
         self.go.clicked.connect(self.accept)
         row.addWidget(cancel)
@@ -652,7 +656,10 @@ class PickListDialog(QDialog):
     def _sync(self) -> None:
         n = len(self.chosen())
         self.go.setEnabled(n > 0)
-        self.go.setText(f"{self._verb} ({n})" if n else self._verb)
+        if self._count_text is not None:
+            self.go.setText(self._count_text(n) if n else self._verb)
+        else:
+            self.go.setText(f"{self._verb} ({n})" if n else self._verb)
 
     def chosen(self) -> list[str]:
         out: list[str] = []
@@ -1480,7 +1487,7 @@ class _EmptyPage(QWidget):
         row = QHBoxLayout()
         row.addStretch(1)
         self.b_start = _quiet_button(
-            "Use my existing folders", "Add the folders already in your Downloads to this list", self, "Primary"
+            "Use my existing folders", "Sort into the folders already in your Downloads", self, "Primary"
         )
         self.b_start.clicked.connect(lambda: tab.use_existing_folders())
         self.b_new = _quiet_button("New folder", "Make an empty folder", self)
@@ -2242,10 +2249,13 @@ class FoldersTab(QWidget):
                 return
             dlg = PickListDialog(
                 "Use my existing folders",
-                "These folders are already in your Downloads. Tick the ones to keep sorted. Nothing moves.",
+                "These folders are already in your Downloads. New files will be sorted into the ticked ones. "
+                "No folders are made and no files move.",
                 [(_crumb(p), p) for p in new],
-                "Add folders",
+                "Use these folders",
                 parent=self,
+                tip="Sort new files into the ticked folders you already have",
+                count_text=lambda n: "Use this folder" if n == 1 else f"Use these {n} folders",
             )
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
