@@ -272,7 +272,7 @@ def _draw_devmode(p: QPainter) -> None:
         _ext_card(p, QRectF(body.left() + 24 + i * 200, body.top() + 22, 184, 76), ("Translate", "Dark Reader")[i])
     _ring(p, hdr["devmode"], 8)
     tip = QPointF(hdr["toggle"].center().x(), hdr["devmode"].bottom() + 8)
-    _callout(p, QRectF(300, 222, 300, 40), "Click this switch (top-right)", tip, n="2")
+    _callout(p, QRectF(300, 250, 300, 40), "Click this switch (top-right)", tip, n="2")
 
 
 def _draw_drag(p: QPainter) -> None:
