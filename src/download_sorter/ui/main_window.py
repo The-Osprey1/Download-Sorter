@@ -4698,8 +4698,9 @@ class MainWindow(QMainWindow):
                 moved += int(res.get("moved_count", 0))
                 if res.get("batch_id"):
                     batches.append(str(res["batch_id"]))
+            fill_from = list(getattr(change, "fill_from", []) or [])
             for one in fills:
-                res = svc.fill_folder_on_disk(one, on_progress=report)
+                res = svc.fill_folder_on_disk(one, on_progress=report, also_from=fill_from)
                 filled += int(res.get("moved_count", 0))
                 if res.get("batch_id"):
                     batches.append(str(res["batch_id"]))

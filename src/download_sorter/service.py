@@ -1220,8 +1220,12 @@ class SorterService:
         *,
         root: Path | None = None,
         on_progress: ProgressCallback | None = None,
+        also_from: list[str] | None = None,
     ) -> dict[str, Any]:
         """Create ``folder_rel`` in Downloads and move in the loose files that now belong there.
+
+        ``also_from`` names more folders inside Downloads to take matching files from
+        (for example the folder "Find projects inside" looked in).
 
         Looks at files sitting loose at the top of Downloads and, for a folder inside
         another, the files sitting directly in its parent. A file moves only when the
@@ -1250,6 +1254,13 @@ class SorterService:
         parent_dir = folder_dir.parent
         if parent_dir != watch_dir and is_under_watch_root(parent_dir, watch_dir):
             look_in.append(parent_dir)
+        for extra in also_from or []:
+            extra_rel = to_relative_dest(extra, fallback="")
+            if not extra_rel:
+                continue
+            extra_dir = watch_dir.joinpath(*[p for p in str(extra_rel).replace("\\", "/").split("/") if p]).resolve()
+            if extra_dir.is_dir() and is_under_watch_root(extra_dir, watch_dir) and extra_dir not in look_in:
+                look_in.append(extra_dir)
         # Files waiting in Other because no folder took their type yet: once this
         # folder takes that type, they move here too.
         default_rel = to_relative_dest(cfg.default_folder, fallback="")

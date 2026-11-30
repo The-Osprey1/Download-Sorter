@@ -338,6 +338,8 @@ class Rule:
 
 
 PROJECTS_FOLDER = "Projects"
+# Finished projects are put away here, inside the Projects folder.
+DONE_FOLDER = "Done"
 # Marks for one-time repairs that already ran on this setup (see repairs.py).
 REPAIR_TYPE_SUBFOLDERS = "type-subfolders-1"
 # A type the person has their own folder for (like Code\\G-Code) stops being listed
@@ -351,12 +353,19 @@ class Project:
     """A named project: files whose names hold one of its words go to its folder, whatever their type.
 
     Projects are checked before every rule and before the file-type folders.
+    Inside a project, files go into the same type folders as the rest of Downloads
+    (``by_type``). A project marked ``done`` is put away in ``Projects\\Done`` and
+    stops catching new files.
     """
 
     name: str
     keywords: list[str] = field(default_factory=list)
     folder: str = ""
     enabled: bool = True
+    done: bool = False
+    # New projects sort their files into type folders inside. Projects saved by
+    # 4.0.0-beta.4 load with this off, so nothing about them changes on its own.
+    by_type: bool = True
 
     def __post_init__(self) -> None:
         self.name = str(self.name or "").strip()
@@ -364,6 +373,13 @@ class Project:
         raw = str(self.folder or "").strip() or f"{PROJECTS_FOLDER}\\{self.name}"
         self.folder = to_relative_dest(raw, fallback=f"{PROJECTS_FOLDER}\\{self.name or 'Project'}")
         self.enabled = bool(self.enabled)
+        self.done = bool(self.done)
+        self.by_type = bool(self.by_type)
+
+    @property
+    def catches_files(self) -> bool:
+        """True when new downloads with its words go to this project."""
+        return self.enabled and not self.done
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -375,6 +391,8 @@ class Project:
             keywords=list(data.get("keywords") or []),
             folder=str(data.get("folder", "")),
             enabled=bool(data.get("enabled", True)),
+            done=bool(data.get("done", False)),
+            by_type=bool(data.get("by_type", False)),
         )
 
 

@@ -299,6 +299,11 @@ def test_saved_folder_missing_on_disk_offers_to_move_its_files_in(app_paths: App
         svc.stop(timeout=1.0)
 
 
+def _find_file(root, name):  # noqa: ANN001, ANN202
+    hits = [p for p in root.rglob(name) if p.is_file()]
+    return hits[0] if hits else None
+
+
 def test_find_projects_adds_a_folder_per_project_and_moves_its_files(app_paths: AppPaths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
     import os
     import time
@@ -324,9 +329,11 @@ def test_find_projects_adds_a_folder_per_project_and_moves_its_files(app_paths: 
             v3_qapp.processEvents()
             time.sleep(0.02)
         assert picked and picked[0], "a project was offered"
-        new_path = "3D Models\\" + picked[0][0]
-        assert new_path in [fd.path_of(a, n) for a in [fd.working_architecture(svc.config)] for n in a.nodes]
+        # beta.5: found projects go in the one Projects folder, sorted by type inside.
+        assert [p.name for p in svc.config.projects] == [picked[0][0]]
+        assert fd.project_at(svc.config, "Projects\\" + picked[0][0]) is not None
         assert not (models / "WolfBracket_top.stl").exists()
+        assert _find_file(app_paths.downloads_dir, "WolfBracket_top.stl") is not None
         assert (models / "random.stl").exists()
     finally:
         win.close()

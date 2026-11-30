@@ -19,7 +19,7 @@ from download_sorter.architecture import (
     apply_architecture_to_config,
     architecture_from_config,
 )
-from download_sorter.config import Config, Rule
+from download_sorter.config import DONE_FOLDER, PROJECTS_FOLDER, Config, Project, Rule
 from download_sorter.pipeline import TYPE_BUCKETS
 
 MANUAL_KEY = "__manual__"
@@ -73,6 +73,8 @@ class Change:
     fill_path: str = ""
     # More folders to create and fill the same way (for example new project folders).
     fill_paths: list[str] = field(default_factory=list)
+    # Folders (besides the top of Downloads) to pull matching files from when filling.
+    fill_from: list[str] = field(default_factory=list)
 
     def all_fill_paths(self) -> list[str]:
         out = [self.fill_path] if self.fill_path else []
@@ -292,6 +294,8 @@ def check_folder_name(
         return name, f"Windows keeps “{name}” for itself. Try another name."
     if name.startswith("_") or name.startswith("."):
         return name, "Names that start with _ or . are kept for the app. Try another name."
+    if not parent_path and name.lower() == PROJECTS_FOLDER.lower():
+        return name, "Projects is kept for your projects. Pick another name."
     parent = find_node(arch, parent_path) if parent_path else None
     parent_id = parent.id if parent else None
     for sib in arch.children_of(parent_id) if parent_id else arch.nodes_in_tier(1):
@@ -406,16 +410,29 @@ def rename_folder(cfg: Config, path: str, new_name: str) -> Change:
     if node is None:
         raise DesignerError("That folder no longer exists.")
     old_path = path_of(arch, node)
+    if is_fixed_projects_folder(old_path):
+        raise DesignerError(_FIXED_NAME)
     parent_path = path_of(arch, arch.get_node(node.parent_id)) if node.parent_id else ""
     clean, problem = check_folder_name(arch, new_name, parent_path, ignore_path=old_path)
     if problem:
         raise DesignerError(problem)
     if clean == node.name:
         return Change(copy.deepcopy(cfg), "No change", selected_path=old_path)
+    project = project_at(cfg, old_path)
+    if project is not None:
+        from download_sorter.fixes import check_project
+
+        problem = check_project(cfg, clean, project.keywords, ignore=project.name)
+        if problem:
+            raise DesignerError(problem)
     old_name = node.name
     node.name = clean
     new_path = path_of(arch, node)
     work = _retarget(cfg, old_path, new_path)
+    if project is not None:
+        for p in work.projects:
+            if _same(p.folder, new_path):
+                p.name = clean
     return Change(
         _compile(arch, work),
         f"Renamed “{old_name}” to “{clean}”",
@@ -452,6 +469,12 @@ def why_cannot_move(cfg: Config, path: str, target_path: str) -> str:
     node = find_node(arch, path)
     if node is None:
         return "That folder no longer exists."
+    if in_projects_area(path):
+        if is_fixed_projects_folder(path):
+            return "The Projects folder stays at the top, so every project is in one place."
+        return "Projects stay in the Projects folder. Use Mark done to put one away."
+    if target_path and in_projects_area(target_path):
+        return "Only projects go in the Projects folder. Make one with New folder."
     target = find_node(arch, target_path) if target_path else None
     if target_path and target is None:
         return "That folder no longer exists."
@@ -491,10 +514,14 @@ def move_folder(cfg: Config, path: str, target_path: str) -> Change:
 def merge_targets(cfg: Config, path: str) -> list[str]:
     arch = working_architecture(cfg)
     node = find_node(arch, path)
-    if node is None:
+    if node is None or in_projects_area(path):
         return []
     return sorted(
-        (path_of(arch, n) for n in arch.nodes if n.id != node.id and arch.can_merge(node.id, n.id)),
+        (
+            path_of(arch, n)
+            for n in arch.nodes
+            if n.id != node.id and arch.can_merge(node.id, n.id) and not in_projects_area(path_of(arch, n))
+        ),
         key=str.lower,
     )
 
@@ -505,6 +532,8 @@ def merge_folder(cfg: Config, path: str, target_path: str) -> Change:
     target = find_node(arch, target_path)
     if node is None or target is None:
         raise DesignerError("That folder no longer exists.")
+    if in_projects_area(path) or in_projects_area(target_path):
+        raise DesignerError("Projects can't be combined with other folders.")
     if not arch.can_merge(node.id, target.id):
         raise DesignerError("Those two folders can't be combined: one is inside the other.")
     old_path = path_of(arch, node)
@@ -539,6 +568,8 @@ def remove_folder(cfg: Config, path: str) -> Change:
     if node is None:
         raise DesignerError("That folder no longer exists.")
     old_path = path_of(arch, node)
+    if is_fixed_projects_folder(old_path) and _same(old_path, DONE_PATH):
+        raise DesignerError("Done holds your finished projects. Bring a project back or remove it instead.")
     parent_path = path_of(arch, arch.get_node(node.parent_id)) if node.parent_id else ""
     name = node.name
     arch.remove_node(node.id)
@@ -584,6 +615,9 @@ def new_folders_in(cfg: Config, scanned: FolderArchitecture) -> list[str]:
     out: list[str] = []
     for node in sorted(scanned.nodes, key=lambda n: (n.tier, scanned.node_relative_path(n.id).lower())):
         path = norm_path(scanned.node_relative_path(node.id))
+        # Folders inside Projects belong to the projects (their type folders), not the list.
+        if path and _under(path, PROJECTS_FOLDER):
+            continue
         if path and path.lower() not in have:
             out.append(path)
     return out
@@ -616,6 +650,199 @@ def adopt_existing_folders(cfg: Config, scanned: FolderArchitecture, chosen: lis
     return Change(_compile(merged, cfg), f"Added {count} {noun} from your Downloads")
 
 
+# ---------------------------------------------------------------------------
+# Type folders and project folders
+# ---------------------------------------------------------------------------
+# Two kinds of top folders: type folders catch files by kind (Images, CNC), and
+# projects catch every file with one of their words in the name, whatever the
+# type. All projects live in one Projects folder; finished ones in Projects\\Done.
+DONE_PATH = f"{PROJECTS_FOLDER}\\{DONE_FOLDER}"
+_FIXED_NAME = "Projects and Done keep their names, so every project stays in one place."
+
+
+def in_projects_area(path: str) -> bool:
+    """True for the Projects folder and everything inside it."""
+    return _under(path, PROJECTS_FOLDER)
+
+
+def is_fixed_projects_folder(path: str) -> bool:
+    return _same(path, PROJECTS_FOLDER) or _same(path, DONE_PATH)
+
+
+def project_at(cfg: Config, path: str) -> Project | None:
+    """The project whose folder is ``path``, if any."""
+    return next((p for p in getattr(cfg, "projects", []) if _same(p.folder, path)), None)
+
+
+def folder_kind(cfg: Config, path: str) -> str:
+    """``"project"``, ``"projects"`` (the Projects or Done folder, or a loose folder in it) or ``"type"``."""
+    if project_at(cfg, path) is not None:
+        return "project"
+    if in_projects_area(path):
+        return "projects"
+    return "type"
+
+
+def active_projects(cfg: Config) -> list[Project]:
+    return sorted((p for p in cfg.projects if not p.done), key=lambda p: p.name.lower())
+
+
+def done_projects(cfg: Config) -> list[Project]:
+    return sorted((p for p in cfg.projects if p.done), key=lambda p: p.name.lower())
+
+
+def add_project(cfg: Config, name: str, words: list[str] | str) -> Change:
+    """Make a project in the Projects folder and move in the loose files that have its words."""
+    from download_sorter.fixes import FixError
+    from download_sorter.fixes import add_project as _add
+
+    clean = clean_name(name)
+    try:
+        out, project = _add(copy.deepcopy(cfg), clean or str(name or ""), words)
+    except FixError as exc:
+        raise DesignerError(str(exc)) from exc
+    arch = working_architecture(cfg)
+    taken = find_node(arch, project.folder)
+    if taken is not None:
+        raise DesignerError(f"Projects already has a folder called “{taken.name}”.")
+    path = norm_path(project.folder)
+    return Change(out, f"Made the {project.name} project", selected_path=path, fill_path=path)
+
+
+def add_projects_from(cfg: Config, folder_path: str, found: list[tuple[str, list[str]]]) -> Change:
+    """Make a project for each ``(name, words)`` found in ``folder_path`` and move its files in.
+
+    The files move out of ``folder_path`` into ``Projects\\<name>``, sorted by type
+    inside, as one step that can be undone. A name already used is skipped.
+    """
+    added: list[str] = []
+    work = cfg
+    for name, words in found:
+        try:
+            step = add_project(work, name, [w for w in words if len(w) >= 3])
+        except DesignerError:
+            continue
+        work = step.config
+        added.append(step.selected_path)
+    if not added:
+        return Change(copy.deepcopy(cfg), "No change")
+    noun = "project" if len(added) == 1 else "projects"
+    return Change(
+        work,
+        f"Made {len(added)} {noun} in Projects",
+        selected_path=added[0],
+        fill_paths=added,
+        fill_from=[norm_path(folder_path)] if folder_path else [],
+    )
+
+
+def set_project_words(cfg: Config, path: str, words: list[str]) -> Change:
+    from download_sorter.fixes import FixError, update_project
+
+    project = project_at(cfg, path)
+    if project is None:
+        raise DesignerError("That project no longer exists.")
+    try:
+        out = update_project(cfg, project.name, words)
+    except FixError as exc:
+        raise DesignerError(str(exc)) from exc
+    return Change(out, f"Updated “{project.name}”", selected_path=norm_path(path), fill_path=norm_path(path))
+
+
+def set_project_by_type(cfg: Config, path: str, on: bool) -> Change:
+    out = copy.deepcopy(cfg)
+    project = project_at(out, path)
+    if project is None:
+        raise DesignerError("That project no longer exists.")
+    project.by_type = bool(on)
+    how = "into type folders inside" if on else "loose inside"
+    return Change(out, f"New files for “{project.name}” now go {how}", selected_path=norm_path(path))
+
+
+def set_project_done(cfg: Config, path: str, done: bool) -> Change:
+    """Put a finished project away in Projects\\Done, or bring it back.
+
+    A done project stops catching new files. Its folder moves with it on disk, and
+    the move can be undone.
+    """
+    project = project_at(cfg, path)
+    if project is None:
+        raise DesignerError("That project no longer exists.")
+    if bool(project.done) == bool(done):
+        return Change(copy.deepcopy(cfg), "No change", selected_path=norm_path(path))
+    arch = working_architecture(cfg)
+    node = find_node(arch, path)
+    if node is None:
+        raise DesignerError("That project no longer exists.")
+    parent_path = DONE_PATH if done else PROJECTS_FOLDER
+    parent = arch.ensure_path_chain(parent_path, is_custom=True)
+    if parent is None:
+        raise DesignerError("That project can't be moved right now.")
+    if any(c.id != node.id and c.name.lower() == node.name.lower() for c in arch.children_of(parent.id)):
+        where = DONE_FOLDER if done else PROJECTS_FOLDER
+        raise DesignerError(f"{where} already has a folder called “{node.name}”. Rename one first.")
+    old_path = path_of(arch, node)
+    if not arch.reparent_node(node.id, parent.id):
+        raise DesignerError("That project can't be moved right now.")
+    new_path = path_of(arch, node)
+    work = _retarget(cfg, old_path, new_path)
+    for p in work.projects:
+        if _same(p.folder, new_path):
+            p.done = bool(done)
+    if done:
+        msg = f"{project.name} moved to Projects › Done. It stops catching new files."
+    else:
+        msg = f"{project.name} is active again."
+    return Change(_compile(arch, work), msg, disk_moves=[(old_path, new_path)], selected_path=new_path)
+
+
+def can_become_project(cfg: Config, path: str) -> bool:
+    """True for a folder outside Projects that catches files by words in their names."""
+    if in_projects_area(path):
+        return False
+    arch = working_architecture(cfg)
+    node = find_node(arch, path)
+    return node is not None and bool(node.keywords) and not arch.children_of(node.id)
+
+
+def make_project(cfg: Config, path: str) -> Change:
+    """Turn a folder that catches files by name into a project in the Projects folder.
+
+    Its files move along to ``Projects\\<name>``, and the move can be undone.
+    """
+    from download_sorter.fixes import FixError
+    from download_sorter.fixes import add_project as _add
+
+    if not can_become_project(cfg, path):
+        raise DesignerError("Only a folder that catches files by words in their names can become a project.")
+    arch = working_architecture(cfg)
+    node = find_node(arch, path)
+    assert node is not None
+    old_path = path_of(arch, node)
+    words = [w for w in node.keywords if len(w.strip()) >= 3]
+    try:
+        work, project = _add(copy.deepcopy(cfg), node.name, words)
+    except FixError as exc:
+        raise DesignerError(str(exc)) from exc
+    # Files already inside keep their place in the project, without type folders.
+    work.projects[-1].by_type = False
+    if find_node(arch, project.folder) is not None:
+        raise DesignerError(f"Projects already has a folder called “{node.name}”.")
+    work = _drop_covered_rules(work, arch, node)
+    work.rules = [
+        r for r in work.rules if str(r.id).startswith(GENERATED_PREFIX) or not _same(r.destination, old_path)
+    ]
+    arch.remove_node(node.id)
+    arch.ensure_path_chain(project.folder, is_custom=True)
+    new_path = norm_path(project.folder)
+    return Change(
+        _compile(arch, work),
+        f"“{project.name}” is now a project",
+        disk_moves=[(old_path, new_path)],
+        selected_path=new_path,
+    )
+
+
 def _retarget(cfg: Config, old_path: str, new_path: str) -> Config:
     out = copy.deepcopy(cfg)
     for rule in out.rules:
@@ -632,6 +859,20 @@ def apply_layout(cfg: Config, arch: FolderArchitecture) -> Config:
 
 
 __all__ = [
+    "DONE_PATH",
+    "active_projects",
+    "add_project",
+    "add_projects_from",
+    "can_become_project",
+    "done_projects",
+    "folder_kind",
+    "in_projects_area",
+    "is_fixed_projects_folder",
+    "make_project",
+    "project_at",
+    "set_project_by_type",
+    "set_project_done",
+    "set_project_words",
     "Change",
     "DesignerError",
     "FolderCues",

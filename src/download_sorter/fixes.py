@@ -19,7 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from download_sorter.config import PROJECTS_FOLDER, Config, Project, Rule
+from download_sorter.config import DONE_FOLDER, PROJECTS_FOLDER, Config, Project, Rule
 from download_sorter.router import FileCandidate, RouteDecision, extract_host, name_has_word, rule_matches_file
 from download_sorter.rule_text import describe_rule_plain_english
 
@@ -356,6 +356,8 @@ def check_project(cfg: Config, name: str, words: list[str], *, ignore: str = "")
         return "Give the project a name."
     if _BAD_NAME.search(clean) or clean.endswith(".") or len(clean) > 60:
         return 'A project name can\'t use \\ / : * ? " < > | or end with a dot.'
+    if clean.lower() == DONE_FOLDER.lower():
+        return f"“{DONE_FOLDER}” is where finished projects go. Pick another name."
     if any(p.name.lower() == clean.lower() and p.name.lower() != ignore.lower() for p in cfg.projects):
         return f"There is already a project called {clean}."
     if not clean_words(words):

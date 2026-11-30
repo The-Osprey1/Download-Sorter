@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.5] - 2026-11-30
+
+Two kinds of top folders. **Type folders** catch files by kind, like Images or CNC. **Projects** catch every file with one of their words in the name, whatever the type, and all of them live in one Projects folder. Projects win over type folders, and inside a project files go into the same type folders as the rest of Downloads.
+
+### Added
+- **The sidebar is grouped By type, Projects and Done (`ui/folders/folders_tab.py`).** Type folders nest as before and can still be dragged into each other. Projects are listed on their own, and finished ones fold away under Done.
+- **New folder asks what goes in it first (`ui/folders/new_folder_sheet.py`).** **Kinds of files** asks for a name and the file types (a type another folder has says "now Images", and picking it moves it here). **Everything for one project** asks for a name and a word, filling in the last word of the name until you type one. Both show which files in Downloads would move in right now, using the same sorting the app uses, and the button says "Make it and move 3 files". A word another project already uses says which project gets those files first.
+- **A project page (`_ProjectPage`).** "Gets every file with “lamp” in its name, whatever the type", with the words as chips you can remove or add to, the files waiting in Downloads grouped by the type folder they will land in, and **Move them in**.
+- **Mark done.** Moves a finished project's folder to `Projects\Done` (with Undo) and stops it catching new files. **Bring back** puts it back. Both are on the project page and its right-click menu.
+- **Make it a project.** A folder that catches files by a word (for example one made by Find projects inside in beta.4) can become a project from its right-click menu. Its folder and files move to `Projects\<name>` with Undo, and nothing else changes on its own.
+- **The tester says when a project wins:** "Its name has “lamp”, so the project wins over 3D Models." A type folder's page says how many files of its type went to a project instead.
+
+### Changed
+- **Files inside a project are sorted by type (`router.project_type_folder`).** `lamp_base.stl` goes to `Projects\Desk Lamp\3D Models`, named after the folder the type goes to everywhere else. A type no folder takes lands loose in the project.
+- **Find projects inside makes real projects.** The found groups become projects in the Projects folder, and their files move there from the folder you looked in, sorted by type, as one step with Undo (`Change.fill_from`, `fill_folder_on_disk(also_from=...)`).
+- **Projects stay in the Projects folder.** A project can't be dragged or combined with other folders, only renamed (which renames the project too), marked done or removed. Type folders can't be moved into Projects, and "Projects" and "Done" are kept names. Use my existing folders skips the folders inside Projects.
+- **A rule suggestion shows on the folder it is about.** "You moved 3 files with 'receipt' to Finance\Receipts. Make that automatic?" used to appear on whichever folder page was open. It now shows only on the page of the folder the files went to, and Make it automatic or Not now act on that suggestion.
+
+### Migration
+- Projects saved by beta.4 keep landing their files loose in the project folder, so nothing changes on its own. Their page offers **Sort by type inside** for new files; files already there stay put.
+- Folders that catch files by words stay type folders until you choose Make it a project. No files move when you update.
+
+### Removed
+- **Folder guessing ("Experimental AI").** The app no longer guesses a folder for files that no rule or file type covers. That removes the "Guess from where you moved similar files before" switch on the Everything else page, the Smart Sorting card in Settings (hints, auto-sort, confidence, Smart Scan, Insights and Reset Learned Data), the hint in the Chrome extension, and the filename samples kept for it in `learned_routes.json` (dropped the next time that file is saved). A review found it rarely ran, could be certain from the file type alone (two tax PDFs were enough for it to send every PDF it saw to Taxes), and learned from its own guesses. Unmatched files now always go to Other or stay in Downloads, as you chose. Rule suggestions from files you move by hand, and the keyword picking when scanning your folders, stay. Old settings files that still carry the switches load without them.
+
 ## [4.0.0-beta.4] - 2026-11-29
 
 Fixing a wrong sort is now part of Tidy. The review shows where every file goes before anything moves, the files the app is unsure about come first, and every fix can become a rule you can read and change later. Projects group files by a word in their names, and a folder can learn a file type straight from Other.
@@ -33,11 +58,6 @@ Fixing a wrong sort is now part of Tidy. The review shows where every file goes 
 - **Running the tests opened real Chrome windows.** The Add to Chrome dialog started on a timer during tests and opened Chrome's Extensions page. Tests now never open Chrome, Explorer or other programs.
 - **The Chrome extension could lose its link to the app after the tests ran on the same PC.** A test registered the Chrome, Edge and Brave host keys against its own temporary folder. The write came from the setup dialog's start-up timer firing after that test ended. Tests now write every registry key (browser hosts, start with Windows, right-click menus) under a throwaway test branch for the whole run, and the run fails if a real key changed.
 - **Put it in, from the Still in Downloads list, failed.** It called a file-move helper that no longer exists. It now uses the same recorded, undoable move as Move to….
-
-- **A rule suggestion shows on the folder it is about.** "You moved 3 files with 'receipt' to Finance\Receipts. Make that automatic?" used to appear on whichever folder page was open. It now shows only on the page of the folder the files went to, and Make it automatic or Not now act on that suggestion.
-
-### Removed
-- **Folder guessing ("Experimental AI").** The app no longer guesses a folder for files that no rule or file type covers. That removes the "Guess from where you moved similar files before" switch on the Everything else page, the Smart Sorting card in Settings (hints, auto-sort, confidence, Smart Scan, Insights and Reset Learned Data), the hint in the Chrome extension, and the filename samples kept for it in `learned_routes.json` (dropped the next time that file is saved). A review found it rarely ran, could be certain from the file type alone (two tax PDFs were enough for it to send every PDF it saw to Taxes), and learned from its own guesses. Unmatched files now always go to Other or stay in Downloads, as you chose. Rule suggestions from files you move by hand, and the keyword picking when scanning your folders, stay. Old settings files that still carry the switches load without them.
 
 ## [4.0.0-beta.3] - 2026-11-28
 
