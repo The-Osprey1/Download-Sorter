@@ -297,6 +297,8 @@ def test_settings_add_to_chrome_button_opens_setup(v3_qapp, app_paths: AppPaths,
     monkeypatch.setattr(mw, "is_chrome_host_registered", lambda *a, **k: True)
     monkeypatch.setattr(mw, "is_extension_connected", lambda *a, **k: False)
     opened: list[Path] = []
+    # The dialog starts setup on a zero-delay timer; that would register the browser host.
+    monkeypatch.setattr(mw.ChromeSetupDialog, "start", lambda self: None)
     monkeypatch.setattr(
         mw.ChromeSetupDialog,
         "exec",
@@ -324,3 +326,15 @@ def test_cli_setup_chrome_flag_opens_app_with_setup(monkeypatch) -> None:
     monkeypatch.setattr(tray_app, "run_app", lambda paths, **kw: calls.append(kw) or 0)
     assert cli.main(["--setup-chrome"]) == 0
     assert calls == [{"show_window": True, "setup_chrome": True}]
+
+
+def test_tests_never_touch_the_real_browser_host_keys() -> None:
+    from download_sorter import chrome_bridge, windows_integration
+
+    keys = (
+        *chrome_bridge._REGISTRY_HOST_KEYS,
+        windows_integration.RUN_KEY,
+        windows_integration.SORT_MENU_KEY,
+        windows_integration.UNDO_MENU_KEY,
+    )
+    assert all(k.startswith("Software\\DownloadSorterTests\\") for k in keys)
