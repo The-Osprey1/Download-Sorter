@@ -297,6 +297,8 @@ def test_settings_add_to_chrome_button_opens_setup(v3_qapp, app_paths: AppPaths,
     monkeypatch.setattr(mw, "is_chrome_host_registered", lambda *a, **k: True)
     monkeypatch.setattr(mw, "is_extension_connected", lambda *a, **k: False)
     opened: list[Path] = []
+    # The dialog starts setup on a zero-delay timer; that would register the browser host.
+    monkeypatch.setattr(mw.ChromeSetupDialog, "start", lambda self: None)
     monkeypatch.setattr(
         mw.ChromeSetupDialog,
         "exec",

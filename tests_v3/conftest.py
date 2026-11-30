@@ -149,28 +149,71 @@ def _isolate_slicer_settings(monkeypatch: pytest.MonkeyPatch):
 _TEST_REGISTRY_ROOT = r"Software\DownloadSorterTests"
 
 
-@pytest.fixture(autouse=True)
-def _isolate_windows_registry(monkeypatch: pytest.MonkeyPatch):
-    """Never write the real Chrome/Edge/Brave host keys, Run key or right-click menus.
+def _redirect_registry_keys() -> tuple[str, ...]:
+    """Point every registry key the app writes at a throwaway test branch, for the whole run.
 
-    A test once registered the Chrome host against its temp folder, which left the
-    installed app's extension talking to a folder that no longer existed. Every key the
-    app writes is pointed at a throwaway branch that is deleted after each test.
+    A test once registered the Chrome host against its temp folder, which left the installed
+    app's extension talking to a folder that no longer existed. The write came from a Qt timer
+    that fired after the test had ended, so a per-test patch can't catch it: the keys are
+    swapped here, once, and never put back while tests run. Returns the real keys.
     """
     from download_sorter import chrome_bridge, windows_integration
 
-    root = _TEST_REGISTRY_ROOT
-    monkeypatch.setattr(
-        chrome_bridge,
-        "_REGISTRY_HOST_KEYS",
-        tuple(rf"{root}\{browser}\{chrome_bridge.NATIVE_HOST_NAME}" for browser in ("Chrome", "Edge", "Brave")),
+    real = (
+        *chrome_bridge._REGISTRY_HOST_KEYS,
+        windows_integration.RUN_KEY,
+        windows_integration.SORT_MENU_KEY,
+        windows_integration.UNDO_MENU_KEY,
     )
-    monkeypatch.setattr(windows_integration, "RUN_KEY", rf"{root}\Run")
-    monkeypatch.setattr(windows_integration, "SORT_MENU_KEY", rf"{root}\Directory\shell\DownloadSorter")
-    monkeypatch.setattr(windows_integration, "UNDO_MENU_KEY", rf"{root}\Directory\Background\shell\DownloadSorterUndo")
+    root = _TEST_REGISTRY_ROOT
+    chrome_bridge._REGISTRY_HOST_KEYS = tuple(
+        rf"{root}\{browser}\{chrome_bridge.NATIVE_HOST_NAME}" for browser in ("Chrome", "Edge", "Brave")
+    )
+    windows_integration.RUN_KEY = rf"{root}\Run"
+    windows_integration.SORT_MENU_KEY = rf"{root}\Directory\shell\DownloadSorter"
+    windows_integration.UNDO_MENU_KEY = rf"{root}\Directory\Background\shell\DownloadSorterUndo"
+    return real
+
+
+_REAL_REGISTRY_KEYS = _redirect_registry_keys()
+
+
+def _registry_snapshot(keys: tuple[str, ...]) -> dict[str, list[tuple[str, object]]] | None:
+    try:
+        import winreg
+    except ImportError:
+        return None
+    snap: dict[str, list[tuple[str, object]]] = {}
+    for sub_key in keys:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key, 0, winreg.KEY_READ) as key:
+                values = []
+                idx = 0
+                while True:
+                    try:
+                        name, value, _kind = winreg.EnumValue(key, idx)
+                    except OSError:
+                        break
+                    values.append((name, value))
+                    idx += 1
+                snap[sub_key] = sorted(values, key=lambda v: v[0])
+        except OSError:
+            snap[sub_key] = []
+    return snap
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_registry_is_untouched():
+    """Fail the run if any real Download Sorter registry key changed while tests ran."""
+    before = _registry_snapshot(_REAL_REGISTRY_KEYS)
     yield
     try:
         import winreg
-    except ImportError:  # not Windows (some tests pretend to be)
-        return
-    windows_integration._delete_tree(winreg, root)
+
+        from download_sorter import windows_integration
+
+        windows_integration._delete_tree(winreg, _TEST_REGISTRY_ROOT)
+    except ImportError:
+        pass
+    after = _registry_snapshot(_REAL_REGISTRY_KEYS)
+    assert after == before, "A test changed the real Download Sorter registry keys"
