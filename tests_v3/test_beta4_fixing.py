@@ -425,3 +425,26 @@ def test_using_an_existing_gcode_folder_takes_gcode_off_3d_models() -> None:
     arch = architecture_from_config(change.config)
     models = next(n for n in arch.nodes_in_tier(1) if n.name == "3D Models")
     assert ".gcode" not in models.extensions
+
+
+def test_window_runs_the_own_type_folder_repair_even_when_the_first_repair_is_done(
+    app_paths: AppPaths, v3_qapp  # noqa: ANN001
+) -> None:
+    from download_sorter.ui.main_window import MainWindow
+
+    cfg = _own_gcode_setup()
+    assert "type-subfolders-1" in cfg.repairs_done
+    svc = _service(app_paths, cfg)
+    win = MainWindow(svc)
+    try:
+        ran: list[dict] = []
+        win._run_service_action = lambda fn, done, **_k: (ran.append(fn()), done(ran[-1]))  # type: ignore[assignment]
+        win.run_startup_repairs()
+        assert ran and ".gcode" in ran[0]["own_types"]
+        assert _dest(svc.config, "benchy.gcode") == "Code\\G-Code"
+        ran.clear()
+        win.run_startup_repairs()
+        assert ran == [], "it runs once"
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)

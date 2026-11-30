@@ -4685,25 +4685,35 @@ class MainWindow(QMainWindow):
             and not os.environ.get("PYTEST_CURRENT_TEST")
         ):
             QTimer.singleShot(250, self._maybe_show_first_run_walkthrough)
+        self.schedule_startup_repairs()
+
+    def schedule_startup_repairs(self, delay_ms: int = 1200) -> None:
+        """Run the one-time repairs once, shortly after start (also when started in the tray)."""
         if not getattr(self, "_repairs_started", False) and not os.environ.get("PYTEST_CURRENT_TEST"):
             self._repairs_started = True
-            QTimer.singleShot(1200, self.run_startup_repairs)
+            QTimer.singleShot(delay_ms, self.run_startup_repairs)
 
     def run_startup_repairs(self) -> None:
-        """Run one-time repairs (missing type subfolders) and say what changed, with Undo."""
+        """Run one-time repairs (missing type subfolders, own type folders) and say what changed."""
         from download_sorter import repairs
 
-        if not repairs.needs_type_subfolder_repair(self.service.config):
+        cfg = self.service.config
+        if not (repairs.needs_type_subfolder_repair(cfg) or repairs.needs_own_type_folder_repair(cfg)):
             return
 
         def _done(res: dict[str, Any]) -> None:
             restored = list(res.get("restored") or [])
-            if not restored:
+            own_types = list(res.get("own_types") or [])
+            if not restored and not own_types:
                 return
             self.refresh_all()
             if hasattr(self, "folders_tab"):
                 QTimer.singleShot(0, self.folders_tab.refresh)
                 QTimer.singleShot(0, self.folders_tab.scan_disk)
+            if not restored:
+                shown = " ".join(own_types[:4])
+                self._on_folders_notice(f"{shown} files now go only to your own folder for them", None)
+                return
             names = ", ".join(r.replace("\\", " › ") for r in restored[:3])
             more = f" and {len(restored) - 3} more" if len(restored) > 3 else ""
             n = int(res.get("moved_count", 0) or 0)

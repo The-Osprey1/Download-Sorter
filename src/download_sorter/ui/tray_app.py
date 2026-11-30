@@ -281,6 +281,8 @@ def run_app(
 
     service = SorterService(app_paths)
     window = MainWindow(service)
+    # One-time repairs also run when the app starts hidden in the tray.
+    window.schedule_startup_repairs(3000)
     if not service.config.tutorial_completed:
         # First run: nothing is sorted until the welcome steps have been seen, so
         # show them even when started in the background (--tray, start with Windows).
