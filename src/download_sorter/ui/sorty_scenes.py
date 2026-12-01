@@ -1,0 +1,662 @@
+"""Sorty's bigger moments: the opening animation and two hidden Easter eggs.
+
+``StartupSplash`` covers the main window for about two seconds when the app is
+opened by hand: the logo's arrow drops into its folder, Sorty hops up and
+catches three files, and "Download Sorter" slides in before it all fades away.
+A click or any key skips it. It never plays when animations are off.
+
+``SortyStageOverlay`` plays the Easter eggs on top of the window:
+
+* ``"benchy"``: Sorty wears a nozzle hat and prints the little test boat.
+* ``"flip"``: Sorty does a backflip while little files rain down.
+
+Both widgets draw everything themselves with ``QPainter`` and are never
+translucent windows. Each frame is a pure function of the time, so tests can
+render any moment with ``render_frame(ms)`` without running timers.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import random
+
+from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtWidgets import QApplication, QWidget
+
+from download_sorter.ui.motion import SortyMascotWidget, animations_enabled
+
+LOGO_INK = "#171B24"
+LOGO_MINT = "#69E6AD"
+CARD_COLORS = (("#5AC8FA", "PDF"), ("#30D158", "PNG"), ("#FFD60A", "3MF"))
+RAIN_COLORS = ("#0A84FF", "#30D158", "#FFD60A", "#FF9F0A", "#BF5AF2", "#64D2FF")
+KONAMI: tuple[int, ...] = tuple(
+    int(k.value) if hasattr(k, "value") else int(k)
+    for k in (
+        Qt.Key.Key_Up,
+        Qt.Key.Key_Up,
+        Qt.Key.Key_Down,
+        Qt.Key.Key_Down,
+        Qt.Key.Key_Left,
+        Qt.Key.Key_Right,
+        Qt.Key.Key_Left,
+        Qt.Key.Key_Right,
+        Qt.Key.Key_B,
+        Qt.Key.Key_A,
+    )
+)
+
+
+def _clamp(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    return max(lo, min(hi, v))
+
+
+def _seg(t: float, a: float, b: float) -> float:
+    """Progress of ``t`` through the span ``a``..``b``, clamped to 0..1."""
+    return _clamp((t - a) / (b - a))
+
+
+def _out_cubic(x: float) -> float:
+    return 1.0 - (1.0 - x) ** 3
+
+
+def _out_back(x: float) -> float:
+    c = 1.70158
+    return 1.0 + (c + 1.0) * (x - 1.0) ** 3 + c * (x - 1.0) ** 2
+
+
+def _in_out(x: float) -> float:
+    return 4.0 * x**3 if x < 0.5 else 1.0 - (-2.0 * x + 2.0) ** 3 / 2.0
+
+
+def _quiet() -> bool:
+    """True when nothing should move: reduced motion, or running under pytest."""
+    return not animations_enabled() or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
+def _ui_font(pixel_size: int, bold: bool = False) -> QFont:
+    font = QFont()
+    font.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Inter", "Helvetica Neue", "Arial"])
+    font.setPixelSize(pixel_size)
+    font.setBold(bold)
+    return font
+
+
+class _SortyPuppet:
+    """Draws Sorty in any pose without a visible widget of its own."""
+
+    def __init__(self, owner: QWidget) -> None:
+        self._sorty = SortyMascotWidget(size=64, parent=owner)
+        self._sorty.hide()
+
+    def draw(self, p: QPainter, size: float, *, happy: bool = False, blink: bool = False) -> None:
+        s = self._sorty
+        s._pose = "happy" if happy else "smart"
+        s._blinking = blink and not happy
+        s._cute_prog = 0.0
+        s._party_mode = False
+        s._working = False
+        s._pose_prog = 1.0
+        p.save()
+        try:
+            s._draw(p, int(round(size)), int(round(size)))
+        finally:
+            p.restore()
+
+
+def _draw_card(p: QPainter, color: str, label: str) -> None:
+    p.setPen(QPen(QColor(255, 255, 255, 180), 1.0))
+    p.setBrush(QColor(color))
+    p.drawRoundedRect(QRectF(-13, -16, 26, 32), 4, 4)
+    p.setPen(QColor("#0B0F14"))
+    p.setFont(_ui_font(8, bold=True))
+    p.drawText(QRectF(-13, -8, 26, 16), Qt.AlignmentFlag.AlignCenter, label)
+
+
+def _draw_sparkles(p: QPainter, points: list[tuple[float, float]], r: float) -> None:
+    if r <= 0.2:
+        return
+    p.setPen(QPen(QColor("#FFD60A"), 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    for x, y in points:
+        p.drawLine(QPointF(x - r, y), QPointF(x + r, y))
+        p.drawLine(QPointF(x, y - r), QPointF(x, y + r))
+
+
+class StartupSplash(QWidget):
+    """About two seconds of Sorty and the logo over the window. Click or any key skips."""
+
+    finished = Signal()
+
+    DURATION_MS = 2100
+    SKIP_FADE_MS = 160
+    DESIGN_W = 800.0
+    DESIGN_H = 500.0
+    WORDMARK = "Download Sorter"
+    TAGLINE = "Getting your folders ready"
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("Opening animation. Click or press any key to skip.")
+        self.setToolTip("Click or press any key to skip")
+        self._puppet = _SortyPuppet(self)
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+        self._ms = 0.0
+        self._skip_at: float | None = None
+        self._playing = False
+        self._done = False
+        self.skipped = False
+        self.hide()
+
+    # -- lifecycle -------------------------------------------------------
+    @property
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def play(self) -> bool:
+        """Start the animation. Returns False (and finishes at once) when motion is off."""
+        if self._playing or self._done:
+            return self._playing
+        if _quiet():
+            self._finish()
+            return False
+        parent = self.parentWidget()
+        if parent is not None:
+            self.setGeometry(parent.rect())
+            parent.installEventFilter(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+        self._playing = True
+        self._ms = 0.0
+        # Draw one tiny frame first so fonts are loaded before anything is on screen,
+        # and start the clock at the first real paint, so no frame is lost to setup.
+        self.render_frame(1300, 80, 50)
+        self.show()
+        self.raise_()
+        self._timer.start()
+        return True
+
+    def skip(self) -> None:
+        if self._playing and self._skip_at is None:
+            self._skip_at = self._ms
+            self.skipped = True
+
+    def _tick(self) -> None:
+        if not self._clock.isValid():
+            self.update()
+            return
+        self._ms = float(self._clock.elapsed())
+        ended = self._ms >= self.DURATION_MS or (
+            self._skip_at is not None and self._ms >= self._skip_at + self.SKIP_FADE_MS
+        )
+        if ended:
+            self._finish()
+            return
+        self.update()
+
+    def _finish(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self._playing = False
+        self._timer.stop()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.removeEventFilter(self)
+        self.hide()
+        self.finished.emit()
+        self.deleteLater()
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if not self._playing:
+            return False
+        et = event.type()
+        if obj is self.parentWidget() and et == QEvent.Type.Resize:
+            self.setGeometry(self.parentWidget().rect())
+            return False
+        if et == QEvent.Type.KeyPress:
+            # Any key skips. Swallow it so it does not also type into the window.
+            self.skip()
+            return True
+        return False
+
+    def mousePressEvent(self, event) -> None:  # noqa: ANN001
+        self.skip()
+        event.accept()
+
+    # -- drawing ---------------------------------------------------------
+    def render_frame(self, ms: float, width: int = 800, height: int = 500) -> QPixmap:
+        """Draw the frame at ``ms`` into a pixmap (for tests and previews)."""
+        px = QPixmap(width, height)
+        px.fill(QColor("#FFFFFF"))
+        p = QPainter(px)
+        try:
+            self._draw(p, width, height, ms, None)
+        finally:
+            p.end()
+        return px
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        if self._playing and not self._clock.isValid():
+            self._clock.start()
+        p = QPainter(self)
+        try:
+            self._draw(p, self.width(), self.height(), self._ms, self._skip_at)
+        finally:
+            p.end()
+
+    def _draw(self, p: QPainter, width: int, height: int, ms: float, skip_at: float | None) -> None:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        if ms >= self.DURATION_MS:
+            return
+        # A skip fades everything out quickly.
+        skip_fade = 1.0 if skip_at is None else 1.0 - _seg(ms, skip_at, skip_at + self.SKIP_FADE_MS)
+        if skip_fade <= 0.0:
+            return
+        # At the end the content fades and lifts, then a circle opens from the
+        # middle to show the app, so the window never turns a flat grey.
+        content = 1.0 - _out_cubic(_seg(ms, 1550, 1750))
+        fade = skip_fade * content
+        radius = _out_cubic(_seg(ms, 1700, self.DURATION_MS)) * math.hypot(width, height) / 2.0 * 1.04
+        ground = QPainterPath()
+        ground.addRect(QRectF(0, 0, width, height))
+        if radius > 0.5:
+            ground.addEllipse(QPointF(width / 2.0, height / 2.0), radius, radius)
+        ground.setFillRule(Qt.FillRule.OddEvenFill)
+        p.setOpacity(skip_fade)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.fillPath(ground, QColor(LOGO_INK))
+        if fade <= 0.0:
+            return
+        p.setClipPath(ground)
+        p.setOpacity(fade)
+
+        # Scale the 800x500 design to fit, centred, and lift it a little as it fades.
+        scale = min(width / self.DESIGN_W, height / self.DESIGN_H)
+        scale = max(0.45, min(1.35, scale))
+        lift = 1.0 + 0.04 * (1.0 - content)
+        p.save()
+        p.translate(width / 2.0, height / 2.0)
+        p.scale(scale * lift, scale * lift)
+        p.translate(-self.DESIGN_W / 2.0, -self.DESIGN_H / 2.0)
+
+        glow_a = _out_cubic(_seg(ms, 0, 500))
+        grad = QRadialGradient(QPointF(400, 225), 440)
+        c0 = QColor(LOGO_MINT)
+        c0.setAlphaF(0.22 * glow_a)
+        c1 = QColor(LOGO_MINT)
+        c1.setAlphaF(0.0)
+        grad.setColorAt(0.0, c0)
+        grad.setColorAt(1.0, c1)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(grad)
+        p.drawRect(QRectF(-400, -300, 1600, 1100))
+
+        self._draw_logo(p, ms, fade)
+        sx, sy = self._draw_sorty_and_cards(p, ms, fade)
+        k = _seg(ms, 1150, 1500)
+        _draw_sparkles(
+            p,
+            [(sx - 4, sy + 6), (sx + 104, sy + 8), (sx + 112, sy + 60)],
+            10.0 * math.sin(k * math.pi) if 0.0 < k < 1.0 else 0.0,
+        )
+        self._draw_words(p, ms, fade)
+        p.restore()
+
+    def _draw_logo(self, p: QPainter, ms: float, fade: float) -> None:
+        lp = _out_back(_seg(ms, 60, 460))
+        p.save()
+        p.setOpacity(fade * _seg(ms, 60, 260))
+        p.translate(330, 205)
+        p.scale(0.6 + 0.4 * lp, 0.6 + 0.4 * lp)
+        mint = QColor(LOGO_MINT)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(mint)
+        p.drawRoundedRect(QRectF(-48, -36, 34, 14), 7, 7)
+        p.drawRoundedRect(QRectF(-50, -30, 100, 70), 14, 14)
+        p.setBrush(QColor(LOGO_INK))
+        inner = QRectF(-44, -24, 88, 58)
+        p.drawRoundedRect(inner, 10, 10)
+        # The arrow drops in from above and lands with a small bounce.
+        ad = _out_back(_seg(ms, 220, 620))
+        clip = QPainterPath()
+        clip.addRoundedRect(inner, 10, 10)
+        p.setClipPath(clip)
+        p.translate(0, 6 + (-52 + 52 * ad))
+        p.setBrush(mint)
+        p.drawRect(QRectF(-8, -26, 16, 22))
+        arrow = QPainterPath()
+        arrow.moveTo(-22, -6)
+        arrow.lineTo(22, -6)
+        arrow.lineTo(0, 18)
+        arrow.closeSubpath()
+        p.drawPath(arrow)
+        p.restore()
+
+    def _draw_sorty_and_cards(self, p: QPainter, ms: float, fade: float) -> tuple[float, float]:
+        sp = _seg(ms, 420, 900)
+        sx = 405.0
+        if sp < 1.0:
+            sy = 235.0 - 60.0 * math.sin(sp * math.pi * 0.5) * _out_cubic(sp) - 30.0 * math.sin(sp * math.pi) * (1.0 - sp)
+        else:
+            sy = 175.0
+        squash = 1.0 - 0.12 * math.sin(_seg(ms, 880, 1080) * math.pi) if 880 < ms < 1080 else 1.0
+        tilt = math.sin(_seg(ms, 1000, 1350) * math.pi * 2.0) * 6.0
+        happy = ms > 1000
+        blink = 960 < ms < 1020
+        size = 64 * 1.6
+
+        # Three files arc into Sorty's folder, one after another.
+        for i, (color, label) in enumerate(CARD_COLORS):
+            t = _seg(ms, 620 + i * 90, 980 + i * 90)
+            if t <= 0.0:
+                alpha = _seg(ms, 520 + i * 90, 620 + i * 90)
+            elif t >= 1.0:
+                alpha = 0.0
+            else:
+                alpha = 1.0 - _seg(t, 0.85, 1.0)
+            if alpha <= 0.0:
+                continue
+            x0, y0 = ((250.0, 60.0), (600.0, 40.0), (690.0, 150.0))[i]
+            x1, y1 = sx + 51.0, sy + 35.0
+            e = _in_out(t)
+            x = x0 + (x1 - x0) * e
+            y = y0 + (y1 - y0) * e - 70.0 * math.sin(t * math.pi)
+            p.save()
+            p.setOpacity(fade * alpha)
+            p.translate(x, y)
+            p.rotate((1.0 - e) * (-20.0, 15.0, 25.0)[i])
+            p.scale(1.0 - 0.6 * e, 1.0 - 0.6 * e)
+            _draw_card(p, color, label)
+            p.restore()
+
+        p.save()
+        p.setOpacity(fade * _seg(ms, 420, 560))
+        p.translate(sx + size / 2.0, sy + size * 0.84)
+        p.rotate(tilt)
+        p.scale(2.0 - squash, squash)
+        p.translate(-size / 2.0, -size * 0.84)
+        self._puppet.draw(p, size, happy=happy, blink=blink)
+        p.restore()
+        return sx, sy
+
+    def _draw_words(self, p: QPainter, ms: float, fade: float) -> None:
+        font = _ui_font(40, bold=True)
+        fm = QFontMetricsF(font)
+        total = fm.horizontalAdvance(self.WORDMARK)
+        x = 400.0 - total / 2.0
+        rise = 12.0 * (1.0 - _out_cubic(_seg(ms, 800, 1300)))
+        p.save()
+        p.setFont(font)
+        p.setPen(QColor("#FFFFFF"))
+        for i, ch in enumerate(self.WORDMARK):
+            q = _out_cubic(_seg(ms, 800 + i * 28, 1200 + i * 28))
+            if q > 0.0:
+                p.setOpacity(fade * q)
+                p.drawText(QPointF(x, 318.0 + rise), ch)
+            x += fm.horizontalAdvance(ch)
+        tag_font = _ui_font(16)
+        p.setFont(tag_font)
+        p.setOpacity(fade * _seg(ms, 1100, 1400))
+        p.setPen(QColor("#9AA4B2"))
+        tw = QFontMetricsF(tag_font).horizontalAdvance(self.TAGLINE)
+        p.drawText(QPointF(400.0 - tw / 2.0, 350.0), self.TAGLINE)
+        p.setOpacity(fade)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#2A303B"))
+        p.drawRoundedRect(QRectF(340, 372, 120, 3), 1.5, 1.5)
+        p.setBrush(QColor(LOGO_MINT))
+        p.drawRoundedRect(QRectF(340, 372, 120 * _in_out(_seg(ms, 900, 1650)), 3), 1.5, 1.5)
+        p.restore()
+
+
+class SortyStageOverlay(QWidget):
+    """Click-through overlay that plays Sorty's Easter eggs over the window."""
+
+    SCENES = {"benchy": 3900, "flip": 2600}
+    BENCHY_LAYERS = 30
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._puppet = _SortyPuppet(self)
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+        self._scene = ""
+        self._ms = 0.0
+        rng = random.Random(7)
+        self._drops = [
+            (rng.random(), rng.uniform(0, 700), rng.uniform(0, 360), RAIN_COLORS[i % len(RAIN_COLORS)])
+            for i in range(28)
+        ]
+        self.played: list[str] = []
+        self.hide()
+
+    @property
+    def scene(self) -> str:
+        return self._scene
+
+    def play(self, scene: str) -> bool:
+        """Play ``"benchy"`` or ``"flip"``. Returns True when it is animating."""
+        if scene not in self.SCENES:
+            return False
+        self.played.append(scene)
+        if _quiet():
+            return False
+        parent = self.parentWidget()
+        if parent is not None:
+            self.setGeometry(parent.rect())
+        self._scene = scene
+        self._ms = 0.0
+        self._clock.start()
+        self.show()
+        self.raise_()
+        self._timer.start()
+        return True
+
+    def _tick(self) -> None:
+        self._ms = float(self._clock.elapsed())
+        if self._ms >= self.SCENES.get(self._scene, 0):
+            self._timer.stop()
+            self._scene = ""
+            self.hide()
+            return
+        self.update()
+
+    def render_frame(self, scene: str, ms: float, width: int = 900, height: int = 560) -> QPixmap:
+        px = QPixmap(width, height)
+        px.fill(QColor("#FFFFFF"))
+        p = QPainter(px)
+        try:
+            self._draw(p, scene, ms, width, height)
+        finally:
+            p.end()
+        return px
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        if not self._scene:
+            return
+        p = QPainter(self)
+        try:
+            self._draw(p, self._scene, self._ms, self.width(), self.height())
+        finally:
+            p.end()
+
+    def _draw(self, p: QPainter, scene: str, ms: float, width: int, height: int) -> None:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        total = self.SCENES.get(scene, 1)
+        fade = _seg(ms, 0, 180) * (1.0 - _seg(ms, total - 300, total))
+        if fade <= 0.0:
+            return
+        if scene == "benchy":
+            self._draw_benchy(p, ms, fade, width, height)
+        elif scene == "flip":
+            self._draw_flip(p, ms, fade, width, height)
+
+    def _draw_benchy(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        # A small card near the bottom of the window, like a print bed in a window.
+        card = QRectF(width / 2.0 - 170, height - 250, 340, 210)
+        p.save()
+        p.setOpacity(fade)
+        p.setPen(QPen(QColor("#D8DEE6"), 1.0))
+        p.setBrush(QColor("#F5F7FA"))
+        p.drawRoundedRect(card, 14, 14)
+        p.translate(card.left() + 10, card.top() + 20)
+        progress = _seg(ms, 300, 3300)
+        layers = math.floor(progress * self.BENCHY_LAYERS) / self.BENCHY_LAYERS
+        done = progress >= 1.0
+        p.setPen(QColor("#11151C"))
+        p.setFont(_ui_font(13, bold=True))
+        msg = (
+            "Printed in 30 layers. No supports needed!"
+            if done
+            else f"Sorty is printing a Benchy…  layer {max(1, int(layers * self.BENCHY_LAYERS))} of 30"
+        )
+        p.drawText(QPointF(8, 6), msg)
+        # Bed and build plate.
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#C9D3DE"))
+        p.drawRoundedRect(QRectF(0, 150, 320, 26), 6, 6)
+        p.setBrush(QColor("#8B98A7"))
+        p.drawRoundedRect(QRectF(70, 146, 120, 6), 2, 2)
+        # The boat, revealed from the bottom up, one layer at a time.
+        h = 60.0 * layers
+        if h > 0.0:
+            p.save()
+            p.setClipRect(QRectF(60, 146 - h, 150, h))
+            p.setPen(QPen(QColor("#B45309"), 1.5))
+            p.setBrush(QColor("#FF9F0A"))
+            hull = QPainterPath()
+            hull.moveTo(86, 146)
+            hull.lineTo(80, 122)
+            hull.lineTo(184, 122)
+            hull.lineTo(172, 146)
+            hull.closeSubpath()
+            p.drawPath(hull)
+            p.drawRect(QRectF(112, 98, 44, 24))
+            p.drawRect(QRectF(146, 86, 10, 12))
+            p.setBrush(QColor("#FFD59A"))
+            p.drawRoundedRect(QRectF(120, 104, 12, 10), 2, 2)
+            p.restore()
+        # Sorty glides back and forth above the newest layer, nozzle hat on.
+        size = 64 * 1.3
+        if done:
+            sx, sy = 205.0, 40.0
+        else:
+            nx = 90.0 + 80.0 * (0.5 + 0.5 * math.sin(ms / 90.0))
+            sx, sy = nx - size / 2.0, (146.0 - h) - 80.0
+        p.save()
+        p.translate(sx, sy)
+        self._puppet.draw(p, size, happy=done)
+        if not done:
+            p.scale(size / 64.0, size / 64.0)
+            p.setPen(QPen(QColor("#7B8594"), 1.0))
+            p.setBrush(QColor("#C0C7D0"))
+            p.drawRoundedRect(QRectF(22, 3, 20, 9), 2, 2)
+            nozzle = QPainterPath()
+            nozzle.moveTo(28, 12)
+            nozzle.lineTo(36, 12)
+            nozzle.lineTo(32, 18)
+            nozzle.closeSubpath()
+            p.setBrush(QColor("#7B8594"))
+            p.drawPath(nozzle)
+        p.restore()
+        p.restore()
+
+    def _draw_flip(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        p.setOpacity(fade)
+        # Little files rain down across the whole window.
+        for fx, delay, spin, color in self._drops:
+            t = _seg(ms, 500 + delay, 1700 + delay)
+            if not 0.0 < t < 1.0:
+                continue
+            p.save()
+            p.setOpacity(fade * (1.0 - _seg(t, 0.8, 1.0)))
+            p.translate(fx * width, -20 + (height + 40) * t)
+            p.rotate(spin + t * 300.0)
+            p.setPen(QPen(QColor(255, 255, 255, 170), 1.0))
+            p.setBrush(QColor(color))
+            p.drawRoundedRect(QRectF(-7, -9, 14, 18), 2.5, 2.5)
+            p.restore()
+        # Sorty jumps, turns all the way over, and lands with a squash.
+        size = 64 * 1.8
+        prog = _seg(ms, 0, 900)
+        base_y = height - size - 40
+        y = base_y - 130.0 * math.sin(prog * math.pi)
+        rot = -360.0 * _in_out(prog)
+        squash = 1.0 - 0.15 * math.sin(_seg(ms, 900, 1100) * math.pi) if 900 < ms < 1100 else 1.0
+        p.translate(width / 2.0, y + size * 0.84)
+        p.rotate(rot)
+        p.scale(1.0 / squash, squash)
+        p.translate(-size / 2.0, -size * 0.84)
+        self._puppet.draw(p, size, happy=ms > 500)
+        p.restore()
+        k = _seg(ms, 1000, 1400)
+        if 0.0 < k < 1.0:
+            cx = width / 2.0
+            _draw_sparkles(
+                p,
+                [(cx - size * 0.6, base_y + 10), (cx + size * 0.6, base_y), (cx + size * 0.7, base_y + 60)],
+                10.0 * math.sin(k * math.pi),
+            )
+
+
+class KonamiWatcher(QObject):
+    """Watches key presses in one window for ↑ ↑ ↓ ↓ ← → ← → B A. Never eats a key."""
+
+    matched = Signal()
+
+    def __init__(self, window: QWidget) -> None:
+        super().__init__(window)
+        self._window = window
+        self._pos = 0
+        self._last: tuple[int, int] | None = None
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    def feed(self, key: int) -> bool:
+        """Advance with one key. Returns True when the whole code was just typed."""
+        if key == KONAMI[self._pos]:
+            self._pos += 1
+        elif key == KONAMI[0]:
+            # Up, Up, Up still ends with Up, Up: keep the start of the code.
+            self._pos = 2 if self._pos == 2 else 1
+        else:
+            self._pos = 0
+        if self._pos == len(KONAMI):
+            self._pos = 0
+            self.matched.emit()
+            return True
+        return False
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() != QEvent.Type.KeyPress or not isinstance(obj, QWidget):
+            return False
+        try:
+            if obj.window() is not self._window or event.isAutoRepeat():
+                return False
+            # A key a child ignores is passed up to its parent and seen again; count it once.
+            stamp = (int(event.timestamp()), int(event.key()))
+            if stamp == self._last:
+                return False
+            self._last = stamp
+            self.feed(int(event.key()))
+        except RuntimeError:
+            return False
+        return False

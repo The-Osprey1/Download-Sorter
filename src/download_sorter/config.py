@@ -605,6 +605,8 @@ class Config:
     paused: bool = False
     tutorial_completed: bool = False
     check_for_updates: bool = True
+    # Sorty's short opening animation when the app is opened by hand.
+    startup_animation: bool = True
     # Folder Architecture and Sort Lower Tiers. Setups saved before this existed keep them.
     show_advanced_tools: bool = True
     rules: list[Rule] = field(default_factory=list)
@@ -645,6 +647,7 @@ class Config:
         self.paused = bool(self.paused)
         self.tutorial_completed = bool(self.tutorial_completed)
         self.check_for_updates = bool(self.check_for_updates)
+        self.startup_animation = bool(self.startup_animation)
         self.show_advanced_tools = bool(self.show_advanced_tools)
         self.rules = [r if isinstance(r, Rule) else Rule.from_dict(r) for r in self.rules]
         projects = [p if isinstance(p, Project) else Project.from_dict(p) for p in (self.projects or [])]
@@ -771,6 +774,7 @@ class Config:
             "paused": self.paused,
             "tutorial_completed": self.tutorial_completed,
             "check_for_updates": self.check_for_updates,
+            "startup_animation": self.startup_animation,
             "show_advanced_tools": self.show_advanced_tools,
             "rules": [r.to_dict() for r in self.rules],
             "projects": [p.to_dict() for p in self.projects],
@@ -813,6 +817,7 @@ class Config:
             paused=data.get("paused", False),
             tutorial_completed=data.get("tutorial_completed", False),
             check_for_updates=data.get("check_for_updates", True),
+            startup_animation=bool(data.get("startup_animation", True)),
             show_advanced_tools=bool(data.get("show_advanced_tools", True)),
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],
             projects=[Project.from_dict(item) for item in data.get("projects") or [] if isinstance(item, dict)],

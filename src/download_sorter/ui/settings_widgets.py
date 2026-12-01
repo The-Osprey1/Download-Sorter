@@ -138,10 +138,11 @@ class SettingRow(QWidget):
         badge_variant: str = "green",
         compact: bool = False,
         parent: QWidget | None = None,
+        search_words: str = "",
     ) -> None:
         super().__init__(parent)
         outer = QHBoxLayout(self)
-        v_pad = 7 if compact else 10
+        v_pad = 7 if compact else 11
         outer.setContentsMargins(14, v_pad, 14, v_pad)
         outer.setSpacing(14)
 
@@ -169,7 +170,15 @@ class SettingRow(QWidget):
 
         self.lbl_subtitle = QLabel(subtitle, self)
         self.lbl_subtitle.setObjectName("MutedText")
-        self.lbl_subtitle.setVisible(False)
+        self.lbl_subtitle.setWordWrap(True)
+        self.lbl_subtitle.setStyleSheet(
+            f"font-size: 11.5px; color: {PALETTE['text_secondary']}; background: transparent;"
+        )
+        self.lbl_subtitle.setVisible(bool(subtitle) and not compact)
+        left_col.addWidget(self.lbl_subtitle)
+        self.title_text = title
+        self.subtitle_text = subtitle
+        self.search_words = search_words
         if subtitle:
             self.setToolTip(subtitle)
             self.lbl_title.setToolTip(subtitle)
@@ -257,8 +266,11 @@ class SettingCard(QFrame):
         header_text_col.setContentsMargins(0, 0, 0, 0)
         header_text_col.setSpacing(2)
 
-        lbl_section = QLabel(title.upper())
-        lbl_section.setObjectName("SectionEyebrow")
+        lbl_section = QLabel(title)
+        lbl_section.setObjectName("SettingsGroupTitle")
+        lbl_section.setStyleSheet(
+            f"font-size: 12px; font-weight: 600; color: {PALETTE['text_secondary']}; background: transparent;"
+        )
         if subtitle:
             lbl_section.setToolTip(subtitle)
             self.setToolTip(subtitle)
