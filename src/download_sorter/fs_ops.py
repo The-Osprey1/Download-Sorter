@@ -19,7 +19,7 @@ from typing import Any
 import uuid
 
 from download_sorter.db import FOLDER_MOVE_TYPE, NOTE_KEPT_BOTH, STAGING_DIR_NAME, StateDB
-from download_sorter.dest import is_under_watch_root
+from download_sorter.dest import is_under_watch_root, steady_resolve
 from download_sorter.router import RouteDecision
 
 # Exact copies wait here until the user decides. Before 4.0.0-beta.2 the folder
@@ -736,7 +736,7 @@ def execute_move(
         return None
 
     size_bytes = src.stat().st_size
-    src_resolved = src.resolve()
+    src_resolved = steady_resolve(src)
     if not is_under_watch_root(src_resolved, watch_root):
         # The file (or a junction or link on its path) leads outside the folder this
         # move was allowed to touch: leave it alone.
@@ -745,7 +745,12 @@ def execute_move(
     # Settings write folders with backslashes (Windows); split on both so a path
     # means the same folder on any system.
     rel_parts = [p for p in re.split(r"[\\/]", str(decision.relative_dest)) if p not in ("", ".")]
-    planned_dest = watch_root.joinpath(*rel_parts).resolve()
+    try:
+        # The folder may be made by another move at this very moment: resolve steadily.
+        planned_dest = steady_resolve(watch_root.joinpath(*rel_parts))
+    except OSError:
+        logging.warning("Not moving %s: could not read where it goes", src.name)
+        return None
     if not is_under_watch_root(planned_dest, watch_root):
         # Last line of defence: settings are cleaned when they load (dest.py), so
         # this only trips on a hand-made decision. Never move a file out of the folder.
@@ -771,7 +776,7 @@ def execute_move(
             existing_counterpart = renamed_dup
     if final_dest == src_resolved:
         return None
-    final_dest = final_dest.parent.resolve() / final_dest.name
+    final_dest = steady_resolve(final_dest.parent) / final_dest.name
 
     reason = f"Duplicate -> {DUPLICATES_DIR} ({decision.reason})" if is_dup else decision.reason
     move_id = db.record_move_intent(
