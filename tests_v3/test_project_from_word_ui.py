@@ -38,6 +38,13 @@ def _window(app_paths: AppPaths, v3_qapp, cfg: Config):  # noqa: ANN001, ANN202
     return win, svc
 
 
+def _planner(svc: SorterService):  # noqa: ANN202
+    def plan(folders, cfg, sources):  # noqa: ANN001, ANN202
+        return svc.plan_fill(folders, cfg=cfg, sources=sources)
+
+    return plan
+
+
 def _search(sheet) -> None:  # noqa: ANN001
     sheet._timer.stop()  # noqa: SLF001 - skip the typing delay
     sheet._search()  # noqa: SLF001
@@ -53,10 +60,12 @@ def lamp_files(app_paths: AppPaths, create_test_file: Callable[..., Path]) -> Pa
     return root
 
 
-def test_sheet_finds_files_and_fills_the_name_from_the_word(app_paths: AppPaths, lamp_files: Path, v3_qapp) -> None:  # noqa: ANN001
+def test_sheet_finds_files_and_fills_the_name_from_the_word(
+    service_instance: SorterService, lamp_files: Path, v3_qapp  # noqa: ANN001
+) -> None:
     from download_sorter.ui.folders.new_project_sheet import NewProjectSheet
 
-    sheet = NewProjectSheet(Config.new_install(), lamp_files)
+    sheet = NewProjectSheet(Config.new_install(), lamp_files, _planner(service_instance))
     assert "Type a word" in sheet.found_line.text()
     assert not sheet.create_btn.isEnabled()
     sheet.word_edit.setText("lamp")
@@ -79,11 +88,11 @@ def test_sheet_finds_files_and_fills_the_name_from_the_word(app_paths: AppPaths,
         assert w.text() or w.toolTip() or w.accessibleName()
 
 
-def test_sheet_says_what_is_wrong(app_paths: AppPaths, lamp_files: Path, v3_qapp) -> None:  # noqa: ANN001
+def test_sheet_says_what_is_wrong(service_instance: SorterService, lamp_files: Path, v3_qapp) -> None:  # noqa: ANN001
     from download_sorter.ui.folders.new_project_sheet import NewProjectSheet
 
     cfg = fd.add_project(Config.new_install(), "Lamp", ["lamp"]).config
-    sheet = NewProjectSheet(cfg, lamp_files)
+    sheet = NewProjectSheet(cfg, lamp_files, _planner(service_instance))
     sheet.word_edit.setText("lamp")
     _search(sheet)
     assert "already a project called Lamp" in sheet.problem.text()
@@ -91,6 +100,28 @@ def test_sheet_says_what_is_wrong(app_paths: AppPaths, lamp_files: Path, v3_qapp
     sheet.word_edit.setText("zz")
     _search(sheet)
     assert "three letters" in sheet.problem.text()
+
+
+def test_sheet_drops_a_search_for_old_input_and_after_closing(
+    service_instance: SorterService, lamp_files: Path, v3_qapp, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
+) -> None:
+    from download_sorter.ui.folders import new_project_sheet as nps
+
+    pending: list[tuple] = []
+    monkeypatch.setattr(nps, "run_async", lambda work, done, *_a, **_k: pending.append((work, done)) or True)
+    sheet = nps.NewProjectSheet(Config.new_install(), lamp_files, _planner(service_instance))
+    sheet.word_edit.setText("lamp")
+    _search(sheet)
+    first = pending.pop(0)
+    sheet.word_edit.setText("benchy")  # the word changes before the first result is back
+    _search(sheet)
+    first[1](first[0]())
+    assert sheet._plan is None and not sheet.create_btn.isEnabled(), "a result for the old word is not used"
+    work, done = pending.pop(0)
+    sheet.reject()
+    done(work())  # arrives after the sheet closed: no crash, nothing handed over
+    assert sheet.approved_plan is None
+    sheet.deleteLater()
 
 
 def test_making_a_project_moves_only_the_ticked_files_and_undo_puts_them_back(

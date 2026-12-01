@@ -117,7 +117,8 @@ def test_making_a_project_from_a_folders_words() -> None:
     change = fd.project_from_folder_words(cfg, "Images", "Lamp", ["lamp"])
     out = change.config
     assert change.selected_path == "Projects\\Lamp"
-    assert change.fill_paths == ["Images"]
+    # Both folders fill: the project with its word's files, Images with its types from Other.
+    assert change.all_fill_paths() == ["Projects\\Lamp", "Images"]
     assert _dest(out, "lamp_render.png") == "Projects\\Lamp\\Images"
     assert _dest(out, "favicon.ico") == "Images"
     assert fd.type_folder_checks(out) == []

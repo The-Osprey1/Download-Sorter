@@ -6,10 +6,13 @@ folder, and ones waiting in Other. Each row says where the file is now and the
 folder it would go to inside the project, worked out by the real sorting rules
 with the new project added, so the preview always matches what happens.
 
-Files the app would leave alone show on their own lines with the reason: a file
-still downloading, a 3D print file held for the slicer, or a file already in
-another project. Nothing here touches the disk except to list it, and nothing
-uses Qt, so the search can run on a worker thread.
+The moves themselves are planned by the same planner every folder fill uses
+(``SorterService.plan_fill``), passed in as ``planner``, so the rows the person
+ticks are exactly what runs, each file checked again just before it moves. Files
+the app would leave alone show on their own lines with the reason: a file still
+being saved, a 3D print file held for the slicer, or a file already in another
+project. Nothing here moves a file and nothing uses Qt, so the search can run on
+a worker thread.
 """
 
 from __future__ import annotations
@@ -19,17 +22,19 @@ import copy
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
-import time
 
 from download_sorter.config import PROJECTS_FOLDER, Config, Project
 from download_sorter.db import STAGING_DIR_NAME
 from download_sorter.fixes import clean_words, project_folder
+from download_sorter.move_plan import MovePlan
 from download_sorter.router import candidate_from_path, evaluate, name_has_word
+
+# ``planner(folders, cfg, sources)``: the files that would move into ``folders`` with
+# settings ``cfg``, looking also at each file in ``sources`` (``SorterService.plan_fill``).
+Planner = Callable[[list[str], Config, list[Path]], MovePlan]
 
 # Stop listing after this many files, so a huge Downloads folder can't hang the search.
 MAX_FILES = 50_000
-# A file changed this recently is probably still downloading.
-SETTLE_SECONDS = 5.0
 # Words shorter than this catch too much to be a project's word.
 MIN_WORD = 3
 
@@ -60,7 +65,13 @@ class GatherPlan:
     name: str
     folder: str
     words: list[str]
+    # The planner's plan for every folder the change fills. Only ticked moves run.
+    plan: MovePlan | None = None
+    # Files with the word that move into the project.
     moving: list[FoundFile] = field(default_factory=list)
+    # Files moving into another folder the same change fills (a type folder going
+    # back to sorting by type only takes back its files from Everything else).
+    back: list[FoundFile] = field(default_factory=list)
     held: list[FoundFile] = field(default_factory=list)
     staying: list[FoundFile] = field(default_factory=list)
     # True when Downloads had more files than the search looks at.
@@ -68,7 +79,20 @@ class GatherPlan:
 
     @property
     def found(self) -> int:
+        """How many files have the word (moving, held or staying)."""
         return len(self.moving) + len(self.held) + len(self.staying)
+
+    def approved(self, ticked: list[str]) -> MovePlan | None:
+        """The plan with only the ticked moves, ready to run as the person approved it."""
+        if self.plan is None:
+            return None
+        keep = {str(t).lower() for t in ticked}
+        return MovePlan(
+            root=self.plan.root,
+            folders=list(self.plan.folders),
+            moves=[m for m in self.plan.moves if m.src.lower() in keep],
+            held=list(self.plan.held),
+        )
 
 
 def usable_words(words: list[str] | str) -> list[str]:
@@ -192,29 +216,6 @@ def find_word_files(
     return found, in_projects, capped
 
 
-def default_held_reason(cfg: Config, now: float | None = None) -> Callable[[Path], str]:
-    """Why the app would leave ``path`` where it is for now, or ``""``.
-
-    The same checks as filling a folder: a file still being written, and a 3D print
-    file held for the slicer.
-    """
-    from download_sorter.service import SorterService
-
-    ref = time.time() if now is None else now
-
-    def reason(path: Path) -> str:
-        try:
-            if ref - path.stat().st_mtime < SETTLE_SECONDS:
-                return "Still downloading"
-        except OSError:
-            return "Can’t be read right now"
-        if SorterService._is_3mf_held(path, cfg, now=ref):
-            return "Held for your slicer"
-        return ""
-
-    return reason
-
-
 def trial_config(cfg: Config, name: str, words: list[str] | str) -> Config:
     """``cfg`` with the new project added the way making it adds it (last in the list)."""
     out = copy.deepcopy(cfg)
@@ -223,62 +224,64 @@ def trial_config(cfg: Config, name: str, words: list[str] | str) -> Config:
     return out
 
 
-def _folder_of(rel_dest: Path | None) -> str:
-    return _norm(str(rel_dest.parent)) if rel_dest is not None else ""
+def _under(path: str, folder: str) -> bool:
+    p, f = _norm(path).lower(), _norm(folder).lower()
+    return bool(f) and (p == f or p.startswith(f + "\\"))
 
 
 def plan_gather(
     root: Path,
     cfg: Config,
-    name: str,
+    folder: str,
     words: list[str] | str,
     *,
-    held_reason: Callable[[Path], str] | None = None,
+    planner: Planner,
+    fill: list[str] | None = None,
     limit: int = MAX_FILES,
 ) -> GatherPlan:
-    """What making the project ``name`` with ``words`` would move, and what would stay.
+    """What making the project in ``folder`` with ``words`` would move, and what would stay.
 
-    A file moves when the sorting rules, with the project added, send it into the
-    project. A matching file the rules send to another project (because that one
-    shares a word) stays out of this one, so the preview never promises a move the
-    app would later undo.
+    ``cfg`` is the settings as they will be once the project is made, and ``fill``
+    the folders that change fills (the project's by default). A file moves when the
+    planner, with those settings, sends it into one of them. A matching file the
+    settings send to another project (because that one shares a word) stays out of
+    this one, so the preview never promises a move the app would later undo.
     """
     word_list = usable_words(words)
-    clean = str(name or "").strip() or "New project"
-    folder = project_folder(clean)
-    plan = GatherPlan(name=clean, folder=folder, words=word_list)
+    folder = _norm(folder)
+    name = folder.split("\\")[-1]
+    out = GatherPlan(name=name, folder=folder, words=word_list)
     if not word_list:
-        return plan
-    files, in_projects, plan.capped = find_word_files(root, cfg, word_list, limit=limit)
-    trial = trial_config(cfg, clean, word_list)
-    why_held = held_reason or default_held_reason(cfg)
-    want = folder.lower()
+        return out
+    files, in_projects, out.capped = find_word_files(root, cfg, word_list, limit=limit)
+    plan = planner(list(fill or [folder]), cfg, [p for p, _at in files])
+    out.plan = plan
+    planned: set[str] = set()
+    for m in plan.moves:
+        planned.add(m.src.lower())
+        row = FoundFile(Path(m.src), _norm(m.from_folder), to=m.dest_folder)
+        (out.moving if _under(m.dest_folder, folder) else out.back).append(row)
+    for m in plan.held:
+        planned.add(m.src.lower())
+        if _under(m.dest_folder, folder):
+            out.held.append(FoundFile(Path(m.src), _norm(m.from_folder), to=m.dest_folder, note=m.hold))
     for path, at in files:
-        decision = evaluate(candidate_from_path(path), trial, include_trace=False)
-        if decision.action != "move" or decision.relative_dest is None:
-            continue  # a file the app never sorts, such as a partial download
-        dest = _folder_of(decision.relative_dest)
-        if dest.lower() != want and not dest.lower().startswith(want + "\\"):
-            rule = decision.matched_rule or ""
-            if rule.startswith("Project: "):
-                other = rule.removeprefix("Project: ").strip()
-                plan.staying.append(FoundFile(path, at, note=f"Has a word from {other} too, so it goes there"))
+        if str(path).lower() in planned:
             continue
-        held = why_held(path)
-        if held:
-            plan.held.append(FoundFile(path, at, to=dest, note=held))
-        else:
-            plan.moving.append(FoundFile(path, at, to=dest))
+        rule = evaluate(candidate_from_path(path), cfg, include_trace=False).matched_rule or ""
+        if rule.startswith("Project: ") and rule != f"Project: {name}":
+            other = rule.removeprefix("Project: ").strip()
+            out.staying.append(FoundFile(path, at, note=f"Has a word from {other} too, so it goes there"))
     for path, at, project_name in in_projects:
-        plan.staying.append(FoundFile(path, at, note=f"Stays in {project_name}, the project it’s already in"))
-    return plan
+        out.staying.append(FoundFile(path, at, note=f"Stays in {project_name}, the project it’s already in"))
+    return out
 
 
 __all__ = [
     "MAX_FILES",
     "FoundFile",
     "GatherPlan",
-    "default_held_reason",
+    "Planner",
     "find_word_files",
     "plan_gather",
     "trial_config",

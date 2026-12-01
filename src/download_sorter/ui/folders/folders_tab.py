@@ -14,7 +14,10 @@ which runs it off the GUI thread and records it so it can be undone.
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass, field
 import os
+import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -123,6 +126,10 @@ QPushButton#Token:hover { background: rgba(10,132,255,0.22); }
 QPushButton#Token[empty="true"] { color: #98989D; background: #1C1C1E; border: 1px dashed #3D3D41; }
 QFrame#Card { background: #1C1C1E; border: 1px solid #2C2C2E; border-radius: 12px; }
 QFrame#ClashNote { background: rgba(255,159,10,0.10); border: 1px solid rgba(255,159,10,0.40); border-radius: 10px; }
+QFrame#ConflictCard { background: rgba(255,159,10,0.07); border: 1px solid #FF9F0A; border-radius: 12px; }
+QLabel#ConflictTitle { font-size: 18px; font-weight: 700; color: #F5F5F7; }
+QFrame#PathRow { background: #232326; border: 1px solid #2C2C2E; border-radius: 8px; }
+QLabel#PathLabel { font-weight: 600; color: #F5F5F7; }
 QFrame#HintNote { background: rgba(10,132,255,0.10); border: 1px solid rgba(10,132,255,0.40); border-radius: 10px; }
 QLabel#CardTitle { font-size: 13px; font-weight: 600; }
 QLabel#Muted { color: #98989D; font-size: 12px; }
@@ -1412,6 +1419,52 @@ class _ProjectPage(QWidget):
         head.addWidget(self.done_btn, 0, Qt.AlignmentFlag.AlignTop)
         lay.addLayout(head)
 
+        # Mark done found a folder already at the archive place: nothing moved.
+        self.conflict, cf_lay = _card(body, "ConflictCard")
+        self.conflict_title = QLabel("", self.conflict)
+        self.conflict_title.setObjectName("ConflictTitle")
+        self.conflict_title.setWordWrap(True)
+        cf_lay.addWidget(self.conflict_title)
+        cf_sub = QLabel("Nothing was moved or combined. Your project is still active.", self.conflict)
+        cf_sub.setObjectName("Muted")
+        cf_sub.setWordWrap(True)
+        cf_lay.addWidget(cf_sub)
+        self.conflict_active = self._path_row(self.conflict, cf_lay, "Active project")
+        self.conflict_existing = self._path_row(self.conflict, cf_lay, "Existing folder")
+        self.conflict_files = QLabel("", self.conflict)
+        self.conflict_files.setObjectName("Muted")
+        self.conflict_files.setWordWrap(True)
+        cf_lay.addWidget(self.conflict_files)
+        cf_btns = QHBoxLayout()
+        self.conflict_open = _quiet_button("Open existing folder", "Show the folder that is already in Done", self.conflict, "Primary")
+        self.conflict_open.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self._conflict_rel))
+        cf_btns.addWidget(self.conflict_open)
+        self.conflict_keep = _quiet_button("Keep project active", "Close this message and leave the project as it is", self.conflict)
+        self.conflict_keep.clicked.connect(self.clear_conflict)
+        cf_btns.addWidget(self.conflict_keep)
+        cf_btns.addStretch(1)
+        cf_lay.addLayout(cf_btns)
+        self.conflict.hide()
+        self._conflict_rel = ""
+        lay.addWidget(self.conflict)
+
+        # A project saved by beta.4 under the name Done sits where finished projects go.
+        self.done_name, dn_lay = _card(body, "HintNote")
+        dn_row = QHBoxLayout()
+        dn_text = QLabel(
+            "This project uses the Projects › Done folder, where finished projects are kept. "
+            "Its files stay where they are. Rename it to be able to mark projects done.",
+            self.done_name,
+        )
+        dn_text.setWordWrap(True)
+        dn_row.addWidget(dn_text, 1)
+        dn_btn = _quiet_button("Rename project", "Give this project another name", self.done_name, "Primary")
+        dn_btn.clicked.connect(lambda: (self.title.setFocus(), self.title.selectAll()))
+        dn_row.addWidget(dn_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        dn_lay.addLayout(dn_row)
+        self.done_name.hide()
+        lay.addWidget(self.done_name)
+
         # Sentence: Gets every file with [words] in its name, whatever the type.
         self.sentence_card, sc_lay = _card(body)
         eyebrow = QLabel("WHAT GOES HERE", self.sentence_card)
@@ -1483,6 +1536,39 @@ class _ProjectPage(QWidget):
         lay.addLayout(more)
         lay.addStretch(1)
 
+    def _path_row(self, parent: QWidget, lay: QVBoxLayout, label: str) -> QLabel:
+        row = QFrame(parent)
+        row.setObjectName("PathRow")
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(12, 8, 12, 8)
+        name = QLabel(label, row)
+        name.setObjectName("PathLabel")
+        name.setMinimumWidth(130)
+        rl.addWidget(name)
+        value = QLabel("", row)
+        value.setWordWrap(True)
+        rl.addWidget(value, 1)
+        lay.addWidget(row)
+        return value
+
+    def show_conflict(self, active_rel: str, existing_rel: str, files: list[str]) -> None:
+        """Mark done stopped: a folder with this name is already in Done. Offer no merge."""
+        leaf = fd.norm_path(active_rel).split("\\")[-1]
+        self._conflict_rel = fd.norm_path(existing_rel)
+        self.conflict_title.setText(f"A folder named {leaf} already exists in Done")
+        self.conflict_active.setText(fd.norm_path(active_rel).replace("\\", " › "))
+        self.conflict_existing.setText(fd.norm_path(existing_rel).replace("\\", " › "))
+        if files:
+            shown = ", ".join(files[:5]) + ("…" if len(files) > 5 else "")
+            self.conflict_files.setText(f"Already in that folder: {shown}")
+        else:
+            self.conflict_files.setText("That folder is empty, but it is kept as it is.")
+        self.conflict.show()
+
+    def clear_conflict(self) -> None:
+        self.conflict.hide()
+        self._conflict_rel = ""
+
     # -- header -------------------------------------------------------------
     def _project(self):  # noqa: ANN202
         return fd.project_at(self.tab.config(), self.path)
@@ -1493,7 +1579,7 @@ class _ProjectPage(QWidget):
     def _on_title_edited(self, text: str) -> None:
         arch = fd.working_architecture(self.tab.config())
         _name, problem = fd.check_folder_name(arch, text, self._parent_path(), ignore_path=self.path)
-        if not problem and fd.clean_name(text).lower() == "done":
+        if not problem and fd.clean_name(text).lower() == "done" and fd.clean_name(text) != fd.norm_path(self.path).split("\\")[-1]:
             problem = "“Done” is where finished projects go. Pick another name."
         self.name_problem.setText(problem)
         self.name_problem.setVisible(bool(problem))
@@ -1566,6 +1652,11 @@ class _ProjectPage(QWidget):
         if not self.title.hasFocus() or changed:
             self.title.setText(fd.norm_path(project.folder).split("\\")[-1])
             self.name_problem.hide()
+        if changed:
+            self.clear_conflict()
+        at_done = fd.norm_path(project.folder).lower() == fd.DONE_PATH.lower()
+        self.done_name.setVisible(at_done and not project.done)
+        self.done_btn.setEnabled(not at_done)
         self.done_btn.setText("Bring back" if project.done else "Mark done")
         self.done_btn.setToolTip(
             "Make this project catch new files again" if project.done else "Put this project away in Projects › Done"
@@ -1914,6 +2005,20 @@ class _EmptyPage(QWidget):
 # ---------------------------------------------------------------------------
 # The tab
 # ---------------------------------------------------------------------------
+@dataclass
+class FolderOperation:
+    """One edit on the Folders screen: its settings before, and the move batches it made."""
+
+    op_id: str
+    message: str
+    before: Config
+    batches: list[str] = field(default_factory=list)
+    pending: bool = False  # its disk work has not finished yet
+    undo_requested: bool = False  # Undo was pressed while the disk work ran
+    undone: bool = False
+    created_at: float = field(default_factory=time.time)
+
+
 class FoldersTab(QWidget):
     """The Folders screen. See the module docstring."""
 
@@ -1955,6 +2060,7 @@ class FoldersTab(QWidget):
         self._scan_again = False
         self._suggestions: list[dict] = []
         self.last_undo: Callable[[], None] | None = None
+        self._ops: dict[str, FolderOperation] = {}
         self.setStyleSheet(_STYLE)
 
         root = QVBoxLayout(self)
@@ -2187,23 +2293,75 @@ class FoldersTab(QWidget):
         run_async(work, on_done, parent=self, pass_progress=True)
 
     def commit(self, cfg: Config, message: str, *, change: fd.Change | None = None) -> None:
-        """Save ``cfg`` and show ``message`` with Undo."""
-        before = copy.deepcopy(self.service.config)
+        """Save ``cfg`` and show ``message`` with an Undo that belongs to this edit only.
+
+        Undo puts back this edit's settings and the files this edit moved (its own
+        batches, known once its disk work finished), never another edit's moves. A
+        project folder move saves the settings only after the folder has moved.
+        """
+        op = FolderOperation(op_id=uuid.uuid4().hex[:12], message=message, before=copy.deepcopy(self.service.config))
+        self._ops[op.op_id] = op
+        has_disk = bool(change and (change.disk_moves or change.disk_removals or change.all_fill_paths() or change.project_move))
+        if change is not None:
+            change.op_id = op.op_id
+        if has_disk:
+            op.pending = True
+        if change is not None and change.project_move:
+            # The window saves ``change.config`` once the folder has really moved.
+            self.last_undo = self.undo_for(op.op_id)
+            self.disk_change_requested.emit(change)
+            self.refresh()
+            return
         self.config_committed.emit(cfg)
-        has_disk = bool(
-            change and (change.disk_moves or change.disk_removals or change.all_fill_paths() or change.gather)
-        )
         if has_disk:
             self.disk_change_requested.emit(change)
 
         def _undo() -> None:
-            self.config_committed.emit(before)
-            if has_disk:
-                self.action_requested.emit("folders:undo_disk", "")
-            self.refresh()
+            self.undo_operation(op.op_id)
 
         self.last_undo = _undo
         self.notice.emit(message, _undo)
+        self.refresh()
+
+    def show_archive_conflict(self, active_rel: str, existing_rel: str, files: list[str]) -> None:
+        self._selected = fd.norm_path(active_rel)
+        self._page = PAGE_FOLDER
+        self.refresh()
+        self.page_project.show_conflict(active_rel, existing_rel, files)
+
+    def operation(self, op_id: str) -> FolderOperation | None:
+        return self._ops.get(op_id) if op_id else None
+
+    def operation_settled(self, op_id: str, batches: list[str], *, committed: bool = True) -> None:
+        """The disk work for an edit finished: remember its batches and run a queued Undo."""
+        op = self.operation(op_id)
+        if op is None:
+            return
+        op.batches = [b for b in batches if b]
+        op.pending = False
+        if not committed:
+            self._ops.pop(op_id, None)
+            return
+        if op.undo_requested:
+            op.undo_requested = False
+            QTimer.singleShot(0, lambda: self.undo_operation(op_id))
+
+    def undo_for(self, op_id: str) -> Callable[[], None]:
+        return lambda: self.undo_operation(op_id)
+
+    def undo_operation(self, op_id: str) -> None:
+        """Undo one edit: its settings snapshot and exactly its own file moves."""
+        op = self.operation(op_id)
+        if op is None or op.undone:
+            return
+        if op.pending:
+            op.undo_requested = True
+            self.notice.emit("Undo will run as soon as the files finish moving.", None)
+            return
+        op.undone = True
+        self.config_committed.emit(op.before)
+        if op.batches:
+            self.action_requested.emit("folders:undo_op", op_id)
         self.refresh()
 
     def apply(self, edit: Callable[[Config], fd.Change]) -> bool:
@@ -2863,26 +3021,47 @@ class FoldersTab(QWidget):
         if kind == KIND_PROJECT:
             self.new_project()
             return
-        sheet = NewFolderSheet(copy.deepcopy(self.config()), list(self._loose), self, start=kind)
+        svc = self.service
+
+        def _planner(cfg: Config, path: str) -> Any:
+            return svc.plan_fill(path, cfg=cfg)
+
+        sheet = NewFolderSheet(copy.deepcopy(self.config()), list(self._loose), self, start=kind, planner=_planner)
         if sheet.exec() != QDialog.DialogCode.Accepted:
             return
+        plan = sheet.plan
+
+        def _with_plan(change: fd.Change) -> fd.Change:
+            # The files the person saw in the sheet are the ones that move: no second question.
+            if plan is not None and [fd.norm_path(f).lower() for f in plan.folders] == [
+                p.lower() for p in change.all_fill_paths()
+            ]:
+                change.approved_plan = plan
+            return change
+
         if sheet.kind == KIND_PROJECT:
             QTimer.singleShot(0, self.new_project)
             return
         name, exts = sheet.name, list(sheet.extensions)
-        if self.apply(lambda cfg: fd.add_folder(cfg, name, "", fd.FolderCues(extensions=exts))):
+        if self.apply(lambda cfg: _with_plan(fd.add_folder(cfg, name, "", fd.FolderCues(extensions=exts)))):
             self.show_page(PAGE_FOLDER)
 
     def new_project(self, word: str = "", from_folder: str = "") -> None:
         """Make a project from a word: show every file with it in Downloads, move the ticked ones in.
 
-        ``from_folder`` is a type folder whose word becomes the project; that folder
-        goes back to sorting by type only in the same step.
+        The sheet plans with the same planner the move uses, and only the plan the
+        person approved runs. ``from_folder`` is a type folder whose word becomes the
+        project; that folder goes back to sorting by type only in the same step.
         """
         from download_sorter.ui.folders.new_project_sheet import NewProjectSheet, project_change
 
+        svc = self.service
+
+        def _planner(folders: list[str], cfg: Config, sources: list[Path]) -> Any:
+            return svc.plan_fill(folders, cfg=cfg, sources=sources)
+
         sheet = NewProjectSheet(
-            copy.deepcopy(self.config()), self.service.watch_root, self, word=word, from_folder=from_folder
+            copy.deepcopy(self.config()), svc.watch_root, _planner, self, word=word, from_folder=from_folder
         )
         if sheet.exec() != QDialog.DialogCode.Accepted:
             return
@@ -3095,11 +3274,21 @@ class FoldersTab(QWidget):
             folders=self.move_targets(),
             save_rule=self.save_fix_rule,
             save_project=self.save_project,
+            route=self.route_item,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.tidy_plan_requested.emit(dlg.plan())
         else:
             QTimer.singleShot(0, self.refresh)
+
+    def route_item(self, item: Any) -> tuple[str, str]:
+        """Where the current settings send a Tidy item: ``(folder, matched rule)``.
+
+        Names only (no file reads), so it is cheap enough for the review screen.
+        """
+        cand = FileCandidate(filename=str(item.filename), source_url=str(getattr(item, "source_url", "") or ""))
+        dec = evaluate(cand, self.service.config, include_trace=False)
+        return fixes.dest_folder(dec), str(dec.matched_rule or "")
 
     def _open_tray_menu(self, pos: QPoint) -> None:
         item = self.tray_list.itemAt(pos)

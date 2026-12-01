@@ -12,9 +12,11 @@ now, using the same router the app sorts with, so what you see is what happens.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import uuid
 
 from PySide6.QtCore import Qt, QTimer
+import shiboken6
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -30,9 +32,11 @@ from PySide6.QtWidgets import (
 
 from download_sorter import folder_designer as fd
 from download_sorter.config import Config
+from download_sorter.move_plan import MovePlan
 from download_sorter.router import FileCandidate, evaluate
 from download_sorter.ui.folders.folders_tab import _STYLE, FlowLayout, _clear_layout, _quiet_button
 from download_sorter.ui.motion import crossfade_stacked_widget, make_vector_icon
+from download_sorter.ui.workers import run_async
 
 KIND_TYPE = "type"
 KIND_PROJECT = "project"
@@ -103,6 +107,7 @@ class NewFolderSheet(QDialog):
         parent: QWidget | None = None,
         *,
         start: str = "",
+        planner: Callable[[Config, str], MovePlan] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("NewFolderSheet")
@@ -119,6 +124,15 @@ class NewFolderSheet(QDialog):
         self._extra_exts: list[str] = []
         self._chips: dict[str, tuple[QPushButton, tuple[str, ...]]] = {}
         self._moving = 0
+        # The same planner the move uses, run off the GUI thread. A result for input
+        # that has since changed (or a closed sheet) is dropped.
+        self._planner = planner
+        self._plan: MovePlan | None = None
+        self._plan_key: tuple = ()
+        self._want_key: tuple = ()
+        self._plan_running = False
+        self.plan: MovePlan | None = None
+        self.held: list[tuple[str, str]] = []
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 20, 22, 18)
@@ -297,7 +311,42 @@ class NewFolderSheet(QDialog):
                 out += [e for e in exts if e not in out]
         return out
 
-    def _moving_into(self, cfg: Config, path: str) -> list[tuple[str, str]]:
+    def _planned(self, cfg: Config, path: str, key: tuple) -> MovePlan | None:
+        """The plan for ``key`` if it is ready; otherwise ask for it (off the GUI thread)."""
+        self._want_key = key
+        if self._plan is not None and self._plan_key == key:
+            return self._plan
+        if not self._plan_running:
+            self._plan_running = True
+            planner = self._planner
+            assert planner is not None
+
+            def _work() -> tuple[tuple, MovePlan]:
+                return key, planner(cfg, path)
+
+            def _done(res: tuple[tuple, MovePlan]) -> None:
+                self._plan_running = False
+                got_key, plan = res
+                if not shiboken6.isValid(self):
+                    return
+                if got_key == self._want_key:
+                    self._plan, self._plan_key = plan, got_key
+                self._update_preview()  # shows the fresh plan, or asks again for the newer input
+
+            def _failed(_msg: str) -> None:
+                self._plan_running = False
+
+            run_async(_work, _done, _failed, parent=self)
+        return None
+
+    def _moving_into(self, cfg: Config, path: str, key: tuple = ()) -> list[tuple[str, str]]:
+        self.held = []
+        if self._planner is not None:
+            plan = self._planned(cfg, path, key)
+            if plan is None:
+                return []
+            self.held = [(m.filename, m.hold) for m in plan.held]
+            return [(m.filename, m.dest_folder) for m in plan.moves]
         base = fd.norm_path(path).lower()
         out: list[tuple[str, str]] = []
         for cand in self._loose:
@@ -339,13 +388,21 @@ class NewFolderSheet(QDialog):
         except fd.DesignerError as exc:
             self.type_preview.setText("")
             return problem or str(exc)
-        moving = self._moving_into(trial.config, trial.selected_path)
+        key = ("type", trial.selected_path.lower(), tuple(exts))
+        moving = self._moving_into(trial.config, trial.selected_path, key)
         self._moving = len(moving)
+        if self._planner is not None and self._plan_key != key:
+            self.type_preview.setText("Looking for files that would move in…")
+            return problem
         if moving:
             names = ", ".join(n for n, _d in moving[:6]) + ("…" if len(moving) > 6 else "")
             text = f"{len(moving)} file{'s' if len(moving) != 1 else ''} in Downloads would move in: {names}."
         else:
             text = "No files in Downloads match yet. New ones will land here."
+        if self.held:
+            text += f" {len(self.held)} more wait{'s' if len(self.held) == 1 else ''} for now: " + "; ".join(
+                f"{n} ({why})" for n, why in self.held[:3]
+            ) + "."
         owners = sorted({self._owner_of((e,)) for e in exts} - {""}, key=str.lower)
         if owners:
             text += f" These types stop going to {' and '.join(owners)}."
@@ -368,6 +425,8 @@ class NewFolderSheet(QDialog):
             self.extensions = self._picked_exts()
         else:
             return
+        # Hand over the plan the person saw, only if it is for exactly this input.
+        self.plan = self._plan if (self._planner is not None and self._plan_key == self._want_key) else None
         self.accept()
 
     def preview_count(self) -> int:

@@ -1,8 +1,9 @@
 """A new project from one word: find every file with it in Downloads, show where each goes.
 
 The search looks at loose files, the app's own sorted folders and Other, never
-inside folders of the person's own. Files already in a project, held 3D print
-files and files still downloading are shown but stay where they are.
+inside folders of the person's own. The moves are planned by the shared planner
+(``SorterService.plan_fill``). Files already in a project, held 3D print files and
+files still being saved are shown but stay where they are.
 """
 
 from __future__ import annotations
@@ -13,10 +14,12 @@ import time
 
 import pytest
 
+from download_sorter import folder_designer as fd
 from download_sorter import project_finder as pf
 from download_sorter.config import Config
-from download_sorter import folder_designer as fd
+from download_sorter.move_plan import MovePlan
 from download_sorter.paths import AppPaths
+from download_sorter.service import SorterService
 
 pytestmark = pytest.mark.shipped_defaults
 
@@ -27,8 +30,17 @@ def _names(found: list[pf.FoundFile]) -> list[str]:
     return sorted(f.name for f in found)
 
 
-def _never_held(_path: Path) -> str:
-    return ""
+@pytest.fixture
+def planner(service_instance: SorterService) -> pf.Planner:
+    def plan(folders: list[str], cfg: Config, sources: list[Path]) -> MovePlan:
+        return service_instance.plan_fill(folders, cfg=cfg, sources=sources)
+
+    return plan
+
+
+def _gather(root: Path, cfg: Config, name: str, words: list[str] | str, planner: pf.Planner) -> pf.GatherPlan:
+    change = fd.add_project(cfg, name, words)
+    return pf.plan_gather(root, change.config, change.selected_path, words, planner=planner)
 
 
 @pytest.fixture
@@ -57,8 +69,8 @@ def test_finds_files_everywhere_the_app_sorts(downloads: Path) -> None:
     assert in_projects == [] and not capped
 
 
-def test_plan_shows_the_project_folder_each_file_goes_to(downloads: Path) -> None:
-    plan = pf.plan_gather(downloads, Config.new_install(), "Lamp", ["lamp"], held_reason=_never_held)
+def test_plan_shows_the_project_folder_each_file_goes_to(downloads: Path, planner: pf.Planner) -> None:
+    plan = _gather(downloads, Config.new_install(), "Lamp", ["lamp"], planner)
     assert plan.folder == "Projects\\Lamp"
     to = {f.name: f.to for f in plan.moving}
     assert to == {
@@ -70,22 +82,24 @@ def test_plan_shows_the_project_folder_each_file_goes_to(downloads: Path) -> Non
     assert plan.held == [] and plan.staying == []
 
 
-def test_the_preview_matches_real_sorting_after_the_project_is_made(downloads: Path) -> None:
+def test_the_preview_matches_real_sorting_after_the_project_is_made(downloads: Path, planner: pf.Planner) -> None:
     from download_sorter.router import candidate_from_path, evaluate
 
     cfg = Config.new_install()
-    plan = pf.plan_gather(downloads, cfg, "Lamp", ["lamp"], held_reason=_never_held)
+    plan = _gather(downloads, cfg, "Lamp", ["lamp"], planner)
     made = fd.add_project(cfg, "Lamp", ["lamp"]).config
     for f in plan.moving:
         dec = evaluate(candidate_from_path(f.path), made, include_trace=False)
         assert fd.norm_path(str(dec.relative_dest.parent)) == f.to
 
 
-def test_files_already_in_a_project_stay(downloads: Path, create_test_file: Callable[..., Path]) -> None:
+def test_files_already_in_a_project_stay(
+    downloads: Path, create_test_file: Callable[..., Path], planner: pf.Planner
+) -> None:
     cfg = fd.add_project(Config.new_install(), "Desk", ["desk"]).config
     create_test_file("desk_lamp.step", mtime=OLD, folder=downloads / "Projects" / "Desk" / "CAD")
     create_test_file("desk_lamp_arm.stl", mtime=OLD)
-    plan = pf.plan_gather(downloads, cfg, "Lamp", ["lamp"], held_reason=_never_held)
+    plan = _gather(downloads, cfg, "Lamp", ["lamp"], planner)
     staying = {f.name: f.note for f in plan.staying}
     assert staying["desk_lamp.step"] == "Stays in Desk, the project it’s already in"
     # A loose file with both words goes to the older project, so it isn't promised here.
@@ -93,25 +107,34 @@ def test_files_already_in_a_project_stay(downloads: Path, create_test_file: Call
     assert "desk_lamp_arm.stl" not in _names(plan.moving)
 
 
-def test_held_files_show_on_their_own_line(downloads: Path, create_test_file: Callable[..., Path]) -> None:
+def test_held_files_show_on_their_own_line(
+    downloads: Path, create_test_file: Callable[..., Path], planner: pf.Planner
+) -> None:
+    cfg = Config.new_install()
+    cfg.hold_3mf_enabled, cfg.hold_3mf_days = True, 3
     create_test_file("lamp_base.3mf", mtime=OLD)
-    fresh = create_test_file("lamp_new.pdf")
-
-    def held(path: Path) -> str:
-        return "Held for your slicer" if path.suffix == ".3mf" else ""
-
-    plan = pf.plan_gather(downloads, Config.new_install(), "Lamp", "lamp", held_reason=held)
-    assert [(f.name, f.note) for f in plan.held] == [("lamp_base.3mf", "Held for your slicer")]
-    # The real check leaves a file that is still downloading.
-    real = pf.default_held_reason(Config.new_install())
-    assert real(fresh) == "Still downloading"
-    assert real(downloads / "lamp_shade.stl") == ""
+    create_test_file("lamp_new.pdf")
+    plan = _gather(downloads, cfg, "Lamp", "lamp", planner)
+    assert sorted((f.name, f.note) for f in plan.held) == [
+        ("lamp_base.3mf", "Kept in Downloads for 3 days for your slicer"),
+        ("lamp_new.pdf", "Still being saved"),
+    ]
+    assert "lamp_base.3mf" not in _names(plan.moving)
 
 
-def test_short_or_empty_words_find_nothing(downloads: Path) -> None:
+def test_only_the_ticked_moves_are_handed_over(downloads: Path, planner: pf.Planner) -> None:
+    plan = _gather(downloads, Config.new_install(), "Lamp", "lamp", planner)
+    keep = [str(f.path) for f in plan.moving if f.name.endswith(".png")]
+    approved = plan.approved(keep)
+    assert approved is not None and [m.filename for m in approved.moves] == ["lamp-render.png"]
+    assert approved.folders == ["Projects\\Lamp"]
+
+
+def test_short_or_empty_words_find_nothing(downloads: Path, planner: pf.Planner) -> None:
+    cfg = Config.new_install()
     for words in ("", "la", ["  "]):
-        plan = pf.plan_gather(downloads, Config.new_install(), "Lamp", words, held_reason=_never_held)
-        assert plan.found == 0
+        plan = pf.plan_gather(downloads, pf.trial_config(cfg, "Lamp", words), "Projects\\Lamp", words, planner=planner)
+        assert plan.found == 0 and plan.plan is None
 
 
 def test_a_huge_folder_stops_the_search_and_says_so(downloads: Path) -> None:
@@ -119,7 +142,7 @@ def test_a_huge_folder_stops_the_search_and_says_so(downloads: Path) -> None:
     assert capped and len(files) <= 2
 
 
-def test_nothing_on_disk_changes(downloads: Path) -> None:
+def test_nothing_on_disk_changes(downloads: Path, planner: pf.Planner) -> None:
     before = sorted(p.relative_to(downloads) for p in downloads.rglob("*"))
-    pf.plan_gather(downloads, Config.new_install(), "Lamp", "lamp")
+    _gather(downloads, Config.new_install(), "Lamp", "lamp", planner)
     assert sorted(p.relative_to(downloads) for p in downloads.rglob("*")) == before

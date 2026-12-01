@@ -1,11 +1,12 @@
 """The New project sheet: type one word, see every file that has it, then make the project.
 
 The search looks through the whole of Downloads (loose files, the type folders and
-Everything else) off the GUI thread. Each match is a row with a tick box showing
-where it is now and where it goes inside the project. Files the app leaves alone
-(still downloading, held for the slicer, or already in another project) show on
-their own lines with the reason. Only the ticked files move, and the move can be
-undone.
+Everything else) off the GUI thread, and plans the moves with the same planner
+every folder fill uses. Each match is a row with a tick box showing where it is
+now and where it goes inside the project. Files the app leaves alone (still being
+saved, held for the slicer, or already in another project) show on their own lines
+with the reason. Only the ticked files move, each checked again just before it
+moves, and the whole step can be undone.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter import project_finder as pf
 from download_sorter.config import Config
+from download_sorter.move_plan import MovePlan
 from download_sorter.ui.folders.folders_tab import _STYLE, _quiet_button
 from download_sorter.ui.workers import run_async
 
@@ -71,18 +73,28 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def _change_for(cfg: Config, name: str, words: list[str], from_folder: str) -> fd.Change:
+    """The settings change making this project is: the same one the preview plans with."""
+    if from_folder:
+        return fd.project_from_folder_words(cfg, from_folder, name, words)
+    return fd.add_project(cfg, name, words)
+
+
 class NewProjectSheet(QDialog):
     """Make a project from a word, showing every file it would gather first.
 
-    After ``exec()`` returns Accepted, ``name``, ``words`` and ``chosen`` (the ticked
-    file paths) say what to make and move. ``from_folder`` is the type folder the
-    word came from, when the sheet was opened from its "Make it a project" button.
+    After ``exec()`` returns Accepted, ``name``, ``words`` and ``approved_plan`` (the
+    planned moves for the ticked rows only) say what to make and move.
+    ``from_folder`` is the type folder the word came from, when the sheet was opened
+    from its "Make a project" button. ``planner`` is ``SorterService.plan_fill`` as a
+    :data:`project_finder.Planner`.
     """
 
     def __init__(
         self,
         cfg: Config,
         root: Path,
+        planner: pf.Planner,
         parent: QWidget | None = None,
         *,
         word: str = "",
@@ -96,11 +108,14 @@ class NewProjectSheet(QDialog):
         self.setStyleSheet(_STYLE + _SHEET_STYLE)
         self._cfg = copy.deepcopy(cfg)
         self._root = Path(root)
+        self._planner = planner
         self.from_folder = fd.norm_path(from_folder)
         self.name = ""
         self.words: list[str] = []
-        self.chosen: list[str] = []
+        self.approved_plan: MovePlan | None = None
         self._plan: pf.GatherPlan | None = None
+        # What the shown plan was made for: (project name, words). A stale one is never handed over.
+        self._plan_key: tuple = ()
         self._searching = False
         self._search_id = 0
         self._name_touched = False
@@ -224,6 +239,9 @@ class NewProjectSheet(QDialog):
     # ------------------------------------------------------------------
     # Search (off the GUI thread)
     # ------------------------------------------------------------------
+    def _key(self) -> tuple:
+        return (fd.clean_name(self.name_edit.text()).lower(), tuple(w.lower() for w in self._words()))
+
     def _search(self) -> None:
         words = self._words()
         if not words:
@@ -231,18 +249,28 @@ class NewProjectSheet(QDialog):
             return
         self._search_id += 1
         search_id = self._search_id
+        key = self._key()
         self._searching = True
         self.found_line.setText("Looking through Downloads…")
         self._update_buttons()
-        cfg, root, name = self._cfg, self._root, fd.clean_name(self.name_edit.text())
+        cfg, root, planner = self._cfg, self._root, self._planner
+        name = fd.clean_name(self.name_edit.text()) or "New project"
+        try:
+            change = _change_for(cfg, name, words, self.from_folder)
+            after, folder, fill = change.config, change.selected_path, change.all_fill_paths()
+        except fd.DesignerError:
+            # The name has a problem (shown under the list); still show what the word finds.
+            after, folder = pf.trial_config(cfg, name, words), fixes.project_folder(name)
+            fill = [folder]
 
         def work() -> pf.GatherPlan:
-            return pf.plan_gather(root, cfg, name, words)
+            return pf.plan_gather(root, after, folder, words, planner=planner, fill=fill)
 
         def done(plan: pf.GatherPlan) -> None:
             if not shiboken6.isValid(self) or search_id != self._search_id:
                 return  # the word changed while this search ran
             self._searching = False
+            self._plan_key = key
             self._show_plan(plan)
 
         def failed(_message: str) -> None:
@@ -284,15 +312,14 @@ class NewProjectSheet(QDialog):
                 inner = f.to[len(base) + 1 :] if len(f.to) > len(base) else ""
                 to = project + (f" › {inner.replace(chr(92), ' › ')}" if inner else "")
                 self.found.addTopLevelItem(self._row(f, ticked=True, to=to))
+            if plan.back:
+                leaf = self.from_folder.split("\\")[-1] if self.from_folder else ""
+                self._gap(f"Back into “{leaf}”, which sorts by type only again" if leaf else "Also moving")
+                for f in plan.back:
+                    self.found.addTopLevelItem(self._row(f, ticked=True, to=_where(f.to)))
             staying = plan.held + plan.staying
-            if staying and plan.moving:
-                gap = QTreeWidgetItem(["Staying where they are", "", ""])
-                gap.setFlags(Qt.ItemFlag.NoItemFlags)
-                font = QFont(self.found.font())
-                font.setBold(True)
-                gap.setFont(0, font)
-                gap.setForeground(0, QColor("#AEAEB2"))
-                self.found.addTopLevelItem(gap)
+            if staying and (plan.moving or plan.back):
+                self._gap("Staying where they are")
             for f in plan.held:
                 self.found.addTopLevelItem(self._row(f, ticked=None, to=f"{f.note}, so it stays for now"))
             for f in plan.staying:
@@ -308,6 +335,16 @@ class NewProjectSheet(QDialog):
             self.found.setVisible(plan.found > 0)
         self.found.blockSignals(False)
         self._update_buttons()
+
+    def _gap(self, text: str) -> None:
+        gap = QTreeWidgetItem([text, "", ""])
+        gap.setFlags(Qt.ItemFlag.NoItemFlags)
+        font = QFont(self.found.font())
+        font.setBold(True)
+        gap.setFont(0, font)
+        gap.setForeground(0, QColor("#AEAEB2"))
+        self.found.addTopLevelItem(gap)
+        gap.setFirstColumnSpanned(True)  # only works once the row is in the list
 
     # ------------------------------------------------------------------
     # Buttons
@@ -334,21 +371,29 @@ class NewProjectSheet(QDialog):
         problem = self._problem()
         self.problem.setText(problem)
         self.problem.setVisible(bool(problem))
-        ready = bool(self._words()) and not problem and not self._searching and not self._timer.isActive()
+        ready = (
+            bool(self._words())
+            and not problem
+            and not self._searching
+            and not self._timer.isActive()
+            and self._plan is not None
+            and self._plan_key == self._key()
+        )
         n = len(self.ticked_paths()) if ready else 0
         self.create_btn.setText(f"Make project and move {_plural(n, 'file')}" if n else "Make project")
         self.create_btn.setEnabled(ready)
 
     def _create(self) -> None:
-        if self._timer.isActive():
+        if self._timer.isActive() or (self._words() and self._plan_key != self._key()):
             self._timer.stop()
-            self._search()
+            self._search()  # the button stays off until the plan for this input is shown
         self._update_buttons()
-        if not self.create_btn.isEnabled():
+        if not self.create_btn.isEnabled() or self._plan is None:
             return
         self.name = fd.clean_name(self.name_edit.text())
         self.words = fixes.clean_words(self.word_edit.text())
-        self.chosen = self.ticked_paths()
+        # Hand over exactly what the person saw and ticked.
+        self.approved_plan = self._plan.approved(self.ticked_paths())
         self.accept()
 
     def preview_count(self) -> int:
@@ -356,18 +401,18 @@ class NewProjectSheet(QDialog):
 
 
 def project_change(cfg: Config, sheet: NewProjectSheet) -> fd.Change:
-    """The settings change for what the sheet chose: make the project, move only the ticked files."""
-    if sheet.from_folder:
-        change = fd.project_from_folder_words(cfg, sheet.from_folder, sheet.name, sheet.words)
-    else:
-        change = fd.add_project(cfg, sheet.name, sheet.words)
-        # Only the files the person ticked move in, not every loose match.
-        change.fill_path = ""
-    change.gather = list(sheet.chosen)
-    change.gather_into = change.selected_path
-    n = len(sheet.chosen)
-    if n:
-        change.message += f". Moving {_plural(n, 'file')} in"
+    """The settings change for what the sheet chose, carrying the plan the person approved.
+
+    Only the ticked files move, with no second question. If the settings changed so
+    the change now fills other folders than the plan was made for, the plan is not
+    used and the move is planned and shown again.
+    """
+    change = _change_for(cfg, sheet.name, sheet.words, sheet.from_folder)
+    plan = sheet.approved_plan
+    if plan is not None and [fd.norm_path(f).lower() for f in plan.folders] == [
+        fd.norm_path(p).lower() for p in change.all_fill_paths()
+    ]:
+        change.approved_plan = plan
     return change
 
 
