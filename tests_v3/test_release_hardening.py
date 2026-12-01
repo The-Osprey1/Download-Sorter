@@ -227,13 +227,13 @@ def test_p0_3_execute_move_journals_before_touching_the_file(
     seen: dict[str, object] = {}
     real_move = fs_ops._move_with_retries
 
-    def spy(move_src: Path, move_dest: Path) -> None:
+    def spy(move_src: Path, move_dest: Path, **kwargs: object) -> Path:
         pending = svc.db.list_pending_moves()
         seen["pending_rows"] = len(pending)
         seen["src_still_there"] = Path(move_src).exists()
         seen["journaled_dest"] = pending[0]["dest_path"] if pending else None
         seen["dest"] = str(move_dest)
-        real_move(move_src, move_dest)
+        return real_move(move_src, move_dest, **kwargs)
 
     monkeypatch.setattr(fs_ops, "_move_with_retries", spy)
     res = svc.scan_top_level_now(settle_seconds=0.0)
@@ -257,7 +257,7 @@ def test_p0_3_failed_move_is_rolled_back_and_file_untouched(
     src = dl / "report.pdf"
     src.write_bytes(b"pdf")
 
-    def boom(_src: Path, _dest: Path) -> None:
+    def boom(_src: Path, _dest: Path, **_kwargs: object) -> Path:
         raise PermissionError(13, "simulated sharing violation")
 
     monkeypatch.setattr(fs_ops, "_move_with_retries", boom)

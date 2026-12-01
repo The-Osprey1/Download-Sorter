@@ -751,6 +751,8 @@ def execute_move(
         # this only trips on a hand-made decision. Never move a file out of the folder.
         logging.warning("Not moving %s: %s is outside the watched folder", src.name, planned_dest)
         return None
+    if planned_dest == src_resolved or _same_file(src, planned_dest):
+        return None  # already where it belongs: never treat a file as a duplicate of itself
     existing_counterpart = find_existing_counterpart(src, planned_dest)
     final_dest, is_dup = resolve_destination(
         src,

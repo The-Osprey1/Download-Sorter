@@ -64,14 +64,16 @@ def test_projects_saved_by_beta4_keep_landing_loose() -> None:
 def test_done_projects_stop_catching_files_and_survive_a_save() -> None:
     change = fd.set_project_done(_lamp(), "Projects\\Desk Lamp", True)
     cfg = change.config
-    assert change.disk_moves == [("Projects\\Desk Lamp", "Projects\\Done\\Desk Lamp")]
+    # The whole folder moves in one step, never as a merge.
+    assert change.project_move == ("Projects\\Desk Lamp", "Projects\\Done\\Desk Lamp")
+    assert change.disk_moves == []
     assert change.selected_path == "Projects\\Done\\Desk Lamp"
     assert "Done" in change.message
     assert not _dest(cfg, "lamp_base.stl").startswith("Projects")
     again = Config.from_dict(cfg.to_dict())
     assert again.projects[0].done and again.projects[0].folder == "Projects\\Done\\Desk Lamp"
     back = fd.set_project_done(again, "Projects\\Done\\Desk Lamp", False)
-    assert back.disk_moves == [("Projects\\Done\\Desk Lamp", "Projects\\Desk Lamp")]
+    assert back.project_move == ("Projects\\Done\\Desk Lamp", "Projects\\Desk Lamp")
     assert _dest(back.config, "lamp_base.stl") == "Projects\\Desk Lamp\\3D Models"
     assert [p.name for p in fd.active_projects(back.config)] == ["Desk Lamp"]
 
@@ -105,7 +107,7 @@ def test_word_folders_can_become_projects_and_their_files_move_along() -> None:
     cfg = fd.add_folder(Config.new_install(), "Drone", "", fd.FolderCues(keywords=["drone"])).config
     assert fd.can_become_project(cfg, "Drone")
     change = fd.make_project(cfg, "Drone")
-    assert change.disk_moves == [("Drone", "Projects\\Drone")]
+    assert change.project_move == ("Drone", "Projects\\Drone")
     project = fd.project_at(change.config, "Projects\\Drone")
     assert project is not None and project.keywords == ["drone"]
     assert fd.find_node(fd.working_architecture(change.config), "Drone") is None
