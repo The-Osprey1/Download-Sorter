@@ -107,6 +107,19 @@ def test_files_already_in_a_project_stay(
     assert "desk_lamp_arm.stl" not in _names(plan.moving)
 
 
+def test_a_taken_name_is_not_added_twice_so_no_file_is_listed_twice(
+    downloads: Path, create_test_file: Callable[..., Path], planner: pf.Planner
+) -> None:
+    cfg = fd.add_project(Config.new_install(), "Lamp", ["lamp"]).config
+    create_test_file("lamp_arm.step", mtime=OLD, folder=downloads / "Projects" / "Lamp" / "CAD")
+    for name in ("Lamp", "lamp"):
+        assert len(pf.trial_config(cfg, name, ["lamp"]).projects) == 1
+    plan = pf.plan_gather(downloads, pf.trial_config(cfg, "Lamp", "lamp"), "Projects\\Lamp", "lamp", planner=planner)
+    rows = [str(f.path) for f in plan.moving + plan.back + plan.held + plan.staying]
+    assert len(rows) == len(set(rows)) == plan.found
+    assert [f.name for f in plan.staying] == ["lamp_arm.step"]
+
+
 def test_held_files_show_on_their_own_line(
     downloads: Path, create_test_file: Callable[..., Path], planner: pf.Planner
 ) -> None:

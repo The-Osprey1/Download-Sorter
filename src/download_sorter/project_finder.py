@@ -159,7 +159,12 @@ def _inside(root: Path, rel: str) -> Path | None:
 def _project_files(root: Path, cfg: Config, budget: int) -> tuple[list[tuple[Path, str, str]], int]:
     """Files inside existing project folders, as ``(path, folder now, project name)``."""
     out: list[tuple[Path, str, str]] = []
+    seen: set[str] = set()
     for project in cfg.projects:
+        key = _norm(project.folder).lower()
+        if key in seen:
+            continue  # two projects sharing a folder: list its files once
+        seen.add(key)
         base = _inside(root, project.folder)
         if base is None:
             continue
@@ -217,10 +222,18 @@ def find_word_files(
 
 
 def trial_config(cfg: Config, name: str, words: list[str] | str) -> Config:
-    """``cfg`` with the new project added the way making it adds it (last in the list)."""
+    """``cfg`` with the new project added the way making it adds it (last in the list).
+
+    When a project with that name or folder already exists, nothing is added: the
+    sheet says the name is taken, and the preview shows the files as they are.
+    """
     out = copy.deepcopy(cfg)
     clean = str(name or "").strip() or "New project"
-    out.projects.append(Project(name=clean, keywords=usable_words(words), folder=project_folder(clean)))
+    folder = project_folder(clean)
+    taken = {p.name.strip().lower() for p in out.projects} | {_norm(p.folder).lower() for p in out.projects}
+    if clean.lower() in taken or _norm(folder).lower() in taken:
+        return out
+    out.projects.append(Project(name=clean, keywords=usable_words(words), folder=folder))
     return out
 
 

@@ -102,6 +102,25 @@ def test_sheet_says_what_is_wrong(service_instance: SorterService, lamp_files: P
     assert "three letters" in sheet.problem.text()
 
 
+def test_an_existing_projects_word_lists_each_file_once(
+    service_instance: SorterService, lamp_files: Path, v3_qapp, create_test_file: Callable[..., Path]  # noqa: ANN001
+) -> None:
+    from download_sorter.ui.folders.new_project_sheet import ROLE_FILE, NewProjectSheet
+
+    cfg = fd.add_project(Config.new_install(), "Lamp", ["lamp"]).config
+    create_test_file("lamp_arm.step", mtime=OLD, folder=lamp_files / "Projects" / "Lamp" / "CAD")
+    sheet = NewProjectSheet(cfg, lamp_files, _planner(service_instance))
+    sheet.word_edit.setText("lamp")
+    _search(sheet)
+    files = [sheet.found.topLevelItem(i).data(0, ROLE_FILE) for i in range(sheet.found.topLevelItemCount())]
+    names = [Path(f).name for f in files if f]
+    assert sorted(names) == sorted(set(names)), f"a file is listed twice: {names}"
+    assert names.count("lamp_arm.step") == 1
+    assert "4 files" in sheet.found_line.text()
+    assert "already a project called Lamp" in sheet.problem.text()
+    assert not sheet.create_btn.isEnabled()
+
+
 def test_sheet_drops_a_search_for_old_input_and_after_closing(
     service_instance: SorterService, lamp_files: Path, v3_qapp, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
 ) -> None:
