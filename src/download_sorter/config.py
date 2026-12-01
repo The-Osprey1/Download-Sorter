@@ -638,7 +638,7 @@ class Config:
     startup_animation: bool = True
     # Sorty's Easter eggs found so far, the look Sorty wears, and the hidden
     # Customization section (opens after the first secret).
-    found_secrets: list[str] = field(default_factory=list)
+    found_eggs: list[str] = field(default_factory=list)
     sorty_skin: str = "classic"
     customization_seen: bool = False
     skin_hints: bool = True
@@ -683,10 +683,10 @@ class Config:
         self.tutorial_completed = bool(self.tutorial_completed)
         self.check_for_updates = bool(self.check_for_updates)
         self.startup_animation = bool(self.startup_animation)
-        from download_sorter.sorty_skins import normalize_secrets, normalize_skin
+        from download_sorter.sorty_skins import normalize_eggs, normalize_skin
 
-        self.found_secrets = normalize_secrets(self.found_secrets)
-        self.sorty_skin = normalize_skin(self.sorty_skin, self.found_secrets)
+        self.found_eggs = normalize_eggs(self.found_eggs)
+        self.sorty_skin = normalize_skin(self.sorty_skin, self.found_eggs)
         self.customization_seen = bool(self.customization_seen)
         self.skin_hints = bool(self.skin_hints)
         self.show_advanced_tools = bool(self.show_advanced_tools)
@@ -816,7 +816,7 @@ class Config:
             "tutorial_completed": self.tutorial_completed,
             "check_for_updates": self.check_for_updates,
             "startup_animation": self.startup_animation,
-            "found_secrets": list(self.found_secrets),
+            "found_eggs": list(self.found_eggs),
             "sorty_skin": self.sorty_skin,
             "customization_seen": self.customization_seen,
             "skin_hints": self.skin_hints,
@@ -863,7 +863,7 @@ class Config:
             tutorial_completed=data.get("tutorial_completed", False),
             check_for_updates=data.get("check_for_updates", True),
             startup_animation=bool(data.get("startup_animation", True)),
-            found_secrets=list(data.get("found_secrets") or []),
+            found_eggs=list(data.get("found_eggs") or []),
             sorty_skin=str(data.get("sorty_skin") or "classic"),
             customization_seen=bool(data.get("customization_seen", False)),
             skin_hints=bool(data.get("skin_hints", True)),

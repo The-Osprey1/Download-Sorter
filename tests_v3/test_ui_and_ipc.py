@@ -590,7 +590,7 @@ def test_sorty_party_easter_egg(v3_qapp, app_paths: AppPaths) -> None:
     assert "EASTER EGG" in win.lbl_test_result.text()
     assert "Secret found" in win.banner.text()
     assert "New look unlocked: Party King" in win.banner.text()
-    assert svc.config.found_secrets == ["party"]
+    assert svc.config.found_eggs == ["party"]
 
     # Reset mascot & confetti cleanly, then trigger via 5 rapid clicks on Sorty
     win.header_mascot._end_party_mode()

@@ -109,7 +109,7 @@ from download_sorter.ui.motion import (
     set_sorty_skin,
     slide_toggle,
 )
-from download_sorter.sorty_skins import SECRETS, Skin, skin_for_secret
+from download_sorter.sorty_skins import EGGS, Skin, skin_for_egg
 from download_sorter.ui.theme import STYLESHEET
 from download_sorter.ui.settings_search import SettingsEntry, match_settings
 from download_sorter.ui.toasts import ToastManager
@@ -2979,9 +2979,9 @@ class MainWindow(QMainWindow):
             "Customization",
             "You found a secret, so Sorty has something new to wear.",
         )
-        self.lbl_secrets_count = QLabel()
-        self.lbl_secrets_count.setStyleSheet("color: #FFD60A; font-size: 12px; font-weight: 600; background: transparent;")
-        card_look = SettingCard("Sorty's look", header_right_widget=self.lbl_secrets_count)
+        self.lbl_eggs_count = QLabel()
+        self.lbl_eggs_count.setStyleSheet("color: #FFD60A; font-size: 12px; font-weight: 600; background: transparent;")
+        card_look = SettingCard("Sorty's look", header_right_widget=self.lbl_eggs_count)
         self.skin_picker = SkinPicker()
         self.skin_picker.skin_chosen.connect(self._wear_sorty_skin)
         card_look.add_row(self.skin_picker)
@@ -3145,15 +3145,15 @@ class MainWindow(QMainWindow):
         set_sorty_skin(cfg.sorty_skin)
         if not hasattr(self, "skin_picker"):
             return
-        unlocked = bool(cfg.found_secrets)
+        unlocked = bool(cfg.found_eggs)
         base = ("general", "sorting", "rules", "special", "alerts", "chrome", "backup")
         self._prefs_nav_keys = (*base, "custom") if unlocked else base
         self._prefs_nav_buttons["custom"].setVisible(unlocked)
         self.lbl_custom_new.setVisible(unlocked and not cfg.customization_seen)
-        self.skin_picker.set_state(cfg.found_secrets, cfg.sorty_skin, cfg.skin_hints)
+        self.skin_picker.set_state(cfg.found_eggs, cfg.sorty_skin, cfg.skin_hints)
         self.chk_skin_hints.setChecked(cfg.skin_hints)
-        total = len(SECRETS)
-        self.lbl_secrets_count.setText(f"{len(cfg.found_secrets)} of {total} secrets found")
+        total = len(EGGS)
+        self.lbl_eggs_count.setText(f"{len(cfg.found_eggs)} of {total} secrets found")
 
     def _save_sorty_prefs(self, **changes: Any) -> None:
         cfg = copy.deepcopy(self.service.config)
@@ -3177,18 +3177,18 @@ class MainWindow(QMainWindow):
     def _on_skin_hints_toggled(self) -> None:
         self._save_sorty_prefs(skin_hints=self.chk_skin_hints.isChecked())
 
-    def _on_secret_found(self, secret: str) -> Skin | None:
+    def _on_egg_found(self, egg: str) -> Skin | None:
         """Remember a found Easter egg. Returns the look it unlocks if it is new."""
-        look = skin_for_secret(secret)
-        if look is None or secret in self.service.config.found_secrets:
+        look = skin_for_egg(egg)
+        if look is None or egg in self.service.config.found_eggs:
             return None
-        self._save_sorty_prefs(found_secrets=[*self.service.config.found_secrets, secret])
+        self._save_sorty_prefs(found_eggs=[*self.service.config.found_eggs, egg])
         return look
 
-    def _announce_secret(self, msg: str, secret: str) -> None:
+    def _announce_egg(self, msg: str, egg: str) -> None:
         """Show the Easter egg's line, offering its new look the first time it is found."""
-        look = self._on_secret_found(secret)
-        wearing = skin_for_secret(secret)
+        look = self._on_egg_found(egg)
+        wearing = skin_for_egg(egg)
         if wearing is not None and self.service.config.sorty_skin == wearing.id:
             # Wearing the matching look: a little extra.
             self._confetti.burst(duration_ms=2200)
@@ -4425,7 +4425,7 @@ class MainWindow(QMainWindow):
         self._sorty_stage.play(scene)
         if shiboken6.isValid(self.header_mascot):
             self.header_mascot.celebrate(self._sorty_stage.SCENES.get(scene, 2600))
-        self._announce_secret(self._EGG_LINES.get(scene, "Secret found!"), scene)
+        self._announce_egg(self._EGG_LINES.get(scene, "Secret found!"), scene)
 
     def trigger_easter_egg(self, *, from_tester: bool = False) -> None:
         """Activate Sorty Party Mode + confetti celebration Easter Egg."""
@@ -4436,7 +4436,7 @@ class MainWindow(QMainWindow):
             if not self.header_mascot._party_mode:
                 self.header_mascot.start_party_mode()
             self._confetti.burst(duration_ms=2800)
-            self._announce_secret("Secret found! Sorty put on a crown and shades. Party time.", "party")
+            self._announce_egg("Secret found! Sorty put on a crown and shades. Party time.", "party")
         finally:
             self._in_easter_egg = False
 

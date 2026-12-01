@@ -129,7 +129,7 @@ class SkinCard(QPushButton):
 
     def _subtitle(self) -> str:
         if self.unlocked:
-            return "Always yours" if not self.skin.secret else "Secret found"
+            return "Always yours" if not self.skin.egg else "Secret found"
         return self.skin.hint if self.show_hint else ""
 
 

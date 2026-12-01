@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QWidget
 from download_sorter.config import Config, load_config, save_config
 from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
-from download_sorter.sorty_skins import SECRETS, SKIN_IDS, SKINS, normalize_secrets, normalize_skin, skin_for_secret
+from download_sorter.sorty_skins import EGGS, SKIN_IDS, SKINS, normalize_eggs, normalize_skin, skin_for_egg
 from download_sorter.ui.main_window import MainWindow
 from download_sorter.ui.motion import SortyMascotWidget, set_sorty_skin, sorty_skin
 from download_sorter.ui.sorty_scenes import KONAMI, SortyStageOverlay
@@ -49,35 +49,35 @@ def _pixels(px: QPixmap) -> list[int]:
 
 def test_every_egg_has_its_own_look() -> None:
     assert SKIN_IDS[0] == "classic"
-    assert sorted(SECRETS) == ["benchy", "flip", "party", "senpai"]
+    assert sorted(EGGS) == ["benchy", "flip", "party", "senpai"]
     assert len({s.name for s in SKINS}) == len(SKINS)
-    assert skin_for_secret("benchy").id == "captain"
-    assert skin_for_secret("flip").id == "stunt"
-    assert skin_for_secret("party").id == "party"
-    assert skin_for_secret("senpai").id == "school"
-    assert skin_for_secret("nope") is None
+    assert skin_for_egg("benchy").id == "captain"
+    assert skin_for_egg("flip").id == "stunt"
+    assert skin_for_egg("party").id == "party"
+    assert skin_for_egg("senpai").id == "school"
+    assert skin_for_egg("nope") is None
     for s in SKINS[1:]:
         assert s.hint and s.how and s.about
 
 
 def test_config_keeps_only_found_looks(app_paths: AppPaths) -> None:
-    assert Config().found_secrets == [] and Config().sorty_skin == "classic"
-    assert normalize_secrets(["Flip", "flip", "bogus", "party"]) == ["flip", "party"]
+    assert Config().found_eggs == [] and Config().sorty_skin == "classic"
+    assert normalize_eggs(["Flip", "flip", "bogus", "party"]) == ["flip", "party"]
     assert normalize_skin("stunt", []) == "classic"  # not found yet: can't wear it
     assert normalize_skin("stunt", ["flip"]) == "stunt"
     assert normalize_skin("hat", ["flip"]) == "classic"
     cfg = Config.with_starter_defaults()
-    cfg.found_secrets = ["flip"]
+    cfg.found_eggs = ["flip"]
     cfg.sorty_skin = "stunt"
     cfg.customization_seen = True
     cfg.skin_hints = False
     save_config(cfg, app_paths)
     back = load_config(app_paths)
-    assert (back.found_secrets, back.sorty_skin, back.customization_seen, back.skin_hints) == (
+    assert (back.found_eggs, back.sorty_skin, back.customization_seen, back.skin_hints) == (
         ["flip"], "stunt", True, False
     )
     old = Config.from_dict({})
-    assert (old.found_secrets, old.sorty_skin, old.customization_seen, old.skin_hints) == ([], "classic", False, True)
+    assert (old.found_eggs, old.sorty_skin, old.customization_seen, old.skin_hints) == ([], "classic", False, True)
 
 
 def test_each_look_draws_differently(v3_qapp) -> None:
@@ -111,13 +111,13 @@ def test_customization_hidden_until_first_secret(make_win) -> None:
 
     win.folders_tab.tester.setText("benchy")
     cfg = win.service.config
-    assert cfg.found_secrets == ["benchy"]
+    assert cfg.found_eggs == ["benchy"]
     assert cfg.sorty_skin == "classic"  # finding a look doesn't put it on
     assert "custom" in win._prefs_nav_keys
     assert not win._prefs_nav_buttons["custom"].isHidden()
     assert not win.lbl_custom_new.isHidden()
     assert "Captain Benchy" in win.banner.text()
-    assert win.lbl_secrets_count.text() == f"1 of {len(SECRETS)} secrets found"
+    assert win.lbl_eggs_count.text() == f"1 of {len(EGGS)} secrets found"
 
     win.select_preferences_section("custom")
     assert win.current_preferences_section() == "custom"
@@ -129,7 +129,7 @@ def test_wear_it_and_cards(make_win) -> None:
     win = make_win()
     for key in KONAMI:
         win._konami.feed(key)
-    assert win.service.config.found_secrets == ["flip"]
+    assert win.service.config.found_eggs == ["flip"]
     win.banner._action()  # "Wear it" on the popup
     assert win.service.config.sorty_skin == "stunt"
     assert win.header_mascot.skin == "stunt"
@@ -150,16 +150,16 @@ def test_wear_it_and_cards(make_win) -> None:
 def test_party_and_senpai_unlock(make_win) -> None:
     win = make_win()
     win.header_mascot.start_party_mode(duration_ms=800)
-    assert win.service.config.found_secrets == ["party"]
+    assert win.service.config.found_eggs == ["party"]
     assert "Party King" in win.banner.text()
     win.folders_tab.tester.setText("senpai")
     assert win._sorty_stage.played[-1] == "senpai"
-    assert win.service.config.found_secrets == ["party", "senpai"]
+    assert win.service.config.found_eggs == ["party", "senpai"]
     assert "School Days" in win.banner.text()
 
 
 def test_saved_look_is_worn_on_start_and_hints_toggle(make_win) -> None:
-    win = make_win(found_secrets=["party", "senpai"], sorty_skin="school", customization_seen=True)
+    win = make_win(found_eggs=["party", "senpai"], sorty_skin="school", customization_seen=True)
     assert sorty_skin() == "school"
     assert win.header_mascot.skin == "school"
     assert win.lbl_custom_new.isHidden()
@@ -180,7 +180,7 @@ def test_senpai_scene_draws(v3_qapp) -> None:
 
 
 def test_skin_cards_paint(v3_qapp, make_win) -> None:
-    win = make_win(found_secrets=["benchy"], sorty_skin="captain")
+    win = make_win(found_eggs=["benchy"], sorty_skin="captain")
     for card in win.skin_picker.cards.values():
         px = QPixmap(card.size())
         px.fill(QColor("#000000"))
