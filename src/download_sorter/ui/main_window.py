@@ -106,8 +106,10 @@ from download_sorter.ui.motion import (
     make_badge as _make_badge,
     make_vector_icon,
     play_window_open_animation,
+    set_sorty_skin,
     slide_toggle,
 )
+from download_sorter.sorty_skins import SECRETS, Skin, skin_for_secret
 from download_sorter.ui.theme import STYLESHEET
 from download_sorter.ui.settings_search import SettingsEntry, match_settings
 from download_sorter.ui.toasts import ToastManager
@@ -2449,6 +2451,7 @@ class MainWindow(QMainWindow):
         sb_layout.addWidget(self.edit_settings_search)
         sb_layout.addSpacing(6)
 
+        # "custom" (Customization) stays hidden until the first Easter egg is found.
         self._prefs_nav_keys = ("general", "sorting", "rules", "special", "alerts", "chrome", "backup")
         nav_items = [
             ("general", "General", "settings", "#8E8E93"),
@@ -2458,6 +2461,7 @@ class MainWindow(QMainWindow):
             ("alerts", "Alerts and shortcuts", "bell", "#E0352B"),
             ("chrome", "Chrome", "globe", "#1F9D45"),
             ("backup", "Backup and updates", "refresh", "#3A7BD5"),
+            ("custom", "Customization", "star", "#FF375F"),
         ]
         self._prefs_titles = {key: label for key, label, _i, _c in nav_items}
         self._prefs_nav_buttons: dict[str, QPushButton] = {}
@@ -2967,6 +2971,33 @@ class MainWindow(QMainWindow):
         lay_backup.addStretch(1)
 
         # ==================================================================
+        # Customization (hidden until the first Easter egg is found)
+        # ==================================================================
+        from download_sorter.ui.skin_picker import SkinPicker
+
+        page_custom, lay_custom = _make_scroll_page(
+            "Customization",
+            "You found a secret, so Sorty has something new to wear.",
+        )
+        self.lbl_secrets_count = QLabel()
+        self.lbl_secrets_count.setStyleSheet("color: #FFD60A; font-size: 12px; font-weight: 600; background: transparent;")
+        card_look = SettingCard("Sorty's look", header_right_widget=self.lbl_secrets_count)
+        self.skin_picker = SkinPicker()
+        self.skin_picker.skin_chosen.connect(self._wear_sorty_skin)
+        card_look.add_row(self.skin_picker)
+        self.chk_skin_hints = MacToggle()
+        card_look.add_row(
+            SettingRow(
+                "Show a hint for looks I haven't found",
+                "A small clue under each locked look.",
+                controls=self.chk_skin_hints,
+                search_words="sorty skin look hint secret easter egg",
+            )
+        )
+        lay_custom.addWidget(card_look)
+        lay_custom.addStretch(1)
+
+        # ==================================================================
         # Search results (shown while the search box has text)
         # ==================================================================
         page_search, lay_search = _make_scroll_page("Search", "")
@@ -2991,10 +3022,11 @@ class MainWindow(QMainWindow):
             "alerts": page_alerts,
             "chrome": page_chrome,
             "backup": page_backup,
+            "custom": page_custom,
         }
-        for key in self._prefs_nav_keys:
-            self._prefs_scrolls[key] = pages[key]
-            self._prefs_stack.addWidget(pages[key])
+        for key, page in pages.items():
+            self._prefs_scrolls[key] = page
+            self._prefs_stack.addWidget(page)
         self._prefs_search_page = page_search
         self._prefs_stack.addWidget(page_search)
 
@@ -3014,6 +3046,17 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _c=False, k=key: self.select_preferences_section(k))
             self._prefs_nav_buttons[key] = btn
             sb_layout.addWidget(btn)
+            if key == "custom":
+                badge_row = QHBoxLayout(btn)
+                badge_row.setContentsMargins(0, 0, 8, 0)
+                badge_row.addStretch(1)
+                self.lbl_custom_new = QLabel("New")
+                self.lbl_custom_new.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                self.lbl_custom_new.setStyleSheet(
+                    "background-color: #FFD60A; color: #1C1C1E; border-radius: 5px;"
+                    " padding: 0px 5px; font-size: 10.5px; font-weight: 700;"
+                )
+                badge_row.addWidget(self.lbl_custom_new, 0, Qt.AlignmentFlag.AlignVCenter)
 
         sb_layout.addStretch(1)
 
@@ -3046,6 +3089,7 @@ class MainWindow(QMainWindow):
             self.chk_check_updates,
         ):
             sw.clicked.connect(self._save_settings_form)
+        self.chk_skin_hints.clicked.connect(self._on_skin_hints_toggled)
 
         # Number boxes save a moment after they stop changing. Values the app
         # puts there itself match what is saved, so they write nothing.
@@ -3064,6 +3108,7 @@ class MainWindow(QMainWindow):
 
         root_h.addWidget(sidebar)
         root_h.addWidget(self._prefs_stack, 1)
+        self._refresh_customization()
         self.select_preferences_section("general")
         return container
 
@@ -3076,7 +3121,8 @@ class MainWindow(QMainWindow):
     }
 
     def select_preferences_section(self, key: str) -> None:
-        """Show one Settings section: general, sorting, rules, special, alerts, chrome or backup."""
+        """Show one Settings section: general, sorting, rules, special, alerts, chrome, backup
+        or, once a secret is found, custom."""
         key = self._PREFS_SECTION_ALIASES.get(key, key)
         if key not in self._prefs_nav_keys:
             key = "general"
@@ -3087,6 +3133,76 @@ class MainWindow(QMainWindow):
         self._prefs_stack.setCurrentWidget(self._prefs_scrolls[key])
         for k, btn in self._prefs_nav_buttons.items():
             btn.setChecked(k == key)
+        if key == "custom" and not self.service.config.customization_seen:
+            self._save_sorty_prefs(customization_seen=True)
+
+    # ------------------------------------------------------------------
+    # Sorty's looks: secrets found, the hidden Customization section
+    # ------------------------------------------------------------------
+    def _refresh_customization(self) -> None:
+        """Show Customization once a secret is found, and dress Sorty in the saved look."""
+        cfg = self.service.config
+        set_sorty_skin(cfg.sorty_skin)
+        if not hasattr(self, "skin_picker"):
+            return
+        unlocked = bool(cfg.found_secrets)
+        base = ("general", "sorting", "rules", "special", "alerts", "chrome", "backup")
+        self._prefs_nav_keys = (*base, "custom") if unlocked else base
+        self._prefs_nav_buttons["custom"].setVisible(unlocked)
+        self.lbl_custom_new.setVisible(unlocked and not cfg.customization_seen)
+        self.skin_picker.set_state(cfg.found_secrets, cfg.sorty_skin, cfg.skin_hints)
+        self.chk_skin_hints.setChecked(cfg.skin_hints)
+        total = len(SECRETS)
+        self.lbl_secrets_count.setText(f"{len(cfg.found_secrets)} of {total} secrets found")
+
+    def _save_sorty_prefs(self, **changes: Any) -> None:
+        cfg = copy.deepcopy(self.service.config)
+        for name, value in changes.items():
+            setattr(cfg, name, value)
+        cfg.__post_init__()
+        try:
+            self.service.update_config(cfg)
+        except Exception as exc:  # a failed save must never break an Easter egg
+            self.banner.show_message(f"Could not save Sorty's look: {exc}", kind="warning")
+            return
+        self._refresh_customization()
+        self._show_prefs_saved(True)
+
+    def _wear_sorty_skin(self, skin_id: str) -> None:
+        if skin_id != self.service.config.sorty_skin:
+            self._save_sorty_prefs(sorty_skin=skin_id)
+        if shiboken6.isValid(self.header_mascot):
+            self.header_mascot.hop()
+
+    def _on_skin_hints_toggled(self) -> None:
+        self._save_sorty_prefs(skin_hints=self.chk_skin_hints.isChecked())
+
+    def _on_secret_found(self, secret: str) -> Skin | None:
+        """Remember a found Easter egg. Returns the look it unlocks if it is new."""
+        look = skin_for_secret(secret)
+        if look is None or secret in self.service.config.found_secrets:
+            return None
+        self._save_sorty_prefs(found_secrets=[*self.service.config.found_secrets, secret])
+        return look
+
+    def _announce_secret(self, msg: str, secret: str) -> None:
+        """Show the Easter egg's line, offering its new look the first time it is found."""
+        look = self._on_secret_found(secret)
+        wearing = skin_for_secret(secret)
+        if wearing is not None and self.service.config.sorty_skin == wearing.id:
+            # Wearing the matching look: a little extra.
+            self._confetti.burst(duration_ms=2200)
+        if look is None:
+            self.banner.show_message(msg, kind="success")
+        else:
+            self.banner.show_message(
+                f"{msg} New look unlocked: {look.name}. Find it any time in Settings › Customization.",
+                kind="success",
+                action_text="Wear it",
+                action=lambda sid=look.id: self._wear_sorty_skin(sid),
+                timeout_ms=10000,
+            )
+        self.lbl_footer.setText(msg)
 
     def current_preferences_section(self) -> str:
         """The section on screen, or "search" while search results show."""
@@ -3789,6 +3905,7 @@ class MainWindow(QMainWindow):
         self.chk_notifications.setChecked(cfg.notifications_enabled)
         self.chk_check_updates.setChecked(cfg.check_for_updates)
         self.chk_startup_animation.setChecked(cfg.startup_animation)
+        self._refresh_customization()
         self.spin_ribbon_timeout.setValue(max(1.0, min(30.0, float(cfg.ribbon_timeout_seconds))))
         self.spin_ribbon_timeout.setEnabled(cfg.notifications_enabled)
         self.chk_quick_switcher.setChecked(cfg.quick_switcher_enabled)
@@ -4293,22 +4410,22 @@ class MainWindow(QMainWindow):
         if not self._first_run_prompted and not self.service.config.tutorial_completed and self.isVisible():
             QTimer.singleShot(150, self._maybe_show_first_run_walkthrough)
 
+    _EGG_LINES = {
+        "benchy": "Secret found! Sorty printed a Benchy. No supports needed.",
+        "flip": "Secret found! Sorty did a backflip.",
+        "senpai": "Secret found! Senpai noticed you.",
+    }
+
     def play_sorty_egg(self, scene: str) -> None:
-        """Easter eggs: "benchy" (typed in the tester) and "flip" (the arrow-key code)."""
+        """Easter eggs: "benchy" and "senpai" (typed in the tester) and "flip" (the arrow-key code)."""
         if self._splash is not None:
             return
         if not shiboken6.isValid(self._sorty_stage):
             return
         self._sorty_stage.play(scene)
         if shiboken6.isValid(self.header_mascot):
-            self.header_mascot.celebrate(2600 if scene == "flip" else 3800)
-        msg = (
-            "Secret found! Sorty printed a Benchy. No supports needed."
-            if scene == "benchy"
-            else "Secret found! Sorty did a backflip."
-        )
-        self.banner.show_message(msg, kind="success")
-        self.lbl_footer.setText(msg)
+            self.header_mascot.celebrate(self._sorty_stage.SCENES.get(scene, 2600))
+        self._announce_secret(self._EGG_LINES.get(scene, "Secret found!"), scene)
 
     def trigger_easter_egg(self, *, from_tester: bool = False) -> None:
         """Activate Sorty Party Mode + confetti celebration Easter Egg."""
@@ -4319,13 +4436,7 @@ class MainWindow(QMainWindow):
             if not self.header_mascot._party_mode:
                 self.header_mascot.start_party_mode()
             self._confetti.burst(duration_ms=2800)
-            msg = (
-                "Secret Easter Egg unlocked via Rule Tester! Sorty joined the VIP Party Lounge!"
-                if from_tester
-                else "Secret Easter Egg unlocked! Sorty found the Golden Crown & Deal With It shades!"
-            )
-            self.banner.show_message(msg, kind="success")
-            self.lbl_footer.setText(msg)
+            self._announce_secret("Secret found! Sorty put on a crown and shades. Party time.", "party")
         finally:
             self._in_easter_egg = False
 

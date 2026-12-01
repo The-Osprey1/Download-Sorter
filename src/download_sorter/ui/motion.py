@@ -8,9 +8,11 @@ import os
 import random
 import sys
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
+import shiboken6
 from PySide6.QtCore import (
     Property,
     QAbstractAnimation,
@@ -30,6 +32,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QFont,
     QFontMetrics,
     QIcon,
     QLinearGradient,
@@ -483,6 +486,20 @@ def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> Q
                 QPointF(8.0 + math.cos(angle) * 4.4, 8.0 + math.sin(angle) * 4.4),
                 QPointF(8.0 + math.cos(angle) * 6.3, 8.0 + math.sin(angle) * 6.3),
             )
+    elif name == "star":
+        path = QPainterPath()
+        for i in range(10):
+            r = 6.6 if i % 2 == 0 else 2.9
+            a = -math.pi / 2.0 + i * math.pi / 5.0
+            pt = QPointF(8.0 + math.cos(a) * r, 8.4 + math.sin(a) * r)
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        path.closeSubpath()
+        p.setPen(QPen(col, 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(col)
+        p.drawPath(path)
     elif name in ("bolt", "sparkle"):
         path = QPainterPath()
         path.moveTo(9.2, 1.5)
@@ -838,6 +855,229 @@ class CollapsibleRibbonBtn(InteractiveRibbonBtn):
         self.updateGeometry()
 
 
+# ----------------------------------------------------------------------
+# Sorty's looks (unlocked by Easter eggs, picked in Settings > Customization)
+# ----------------------------------------------------------------------
+_SORTY_SKIN = "classic"
+_LIVE_SORTIES: weakref.WeakSet[SortyMascotWidget] = weakref.WeakSet()
+# Looks that keep Sorty's reading glasses on in the resting pose.
+_SKINS_WITH_GLASSES = ("classic", "captain")
+
+
+def sorty_skin() -> str:
+    """The look every Sorty wears unless it was given its own."""
+    return _SORTY_SKIN
+
+
+def set_sorty_skin(skin_id: str) -> None:
+    """Dress every Sorty in the app in ``skin_id`` and repaint the ones on screen."""
+    global _SORTY_SKIN
+    from download_sorter.sorty_skins import SKIN_IDS
+
+    _SORTY_SKIN = skin_id if skin_id in SKIN_IDS else "classic"
+    for w in list(_LIVE_SORTIES):
+        try:
+            if shiboken6.isValid(w):
+                w.update()
+        except RuntimeError:
+            pass
+
+
+def _round_pen(color: str, width: float) -> QPen:
+    return QPen(QColor(color), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+
+
+def _draw_party_crown(p: QPainter) -> None:
+    crown = QPainterPath()
+    crown.moveTo(19, 13)
+    crown.lineTo(17, 4)
+    crown.lineTo(25, 8.5)
+    crown.lineTo(32, 2.5)
+    crown.lineTo(39, 8.5)
+    crown.lineTo(47, 4)
+    crown.lineTo(45, 13)
+    crown.closeSubpath()
+    p.setPen(_round_pen("#B45309", 1.3))
+    p.setBrush(QColor("#FFD60A"))
+    p.drawPath(crown)
+    p.setPen(Qt.PenStyle.NoPen)
+    for jx, jy, jcol in ((22.5, 10.5, "#FF375F"), (32.0, 9.5, "#64D2FF"), (41.5, 10.5, "#30D158")):
+        p.setBrush(QColor(jcol))
+        p.drawEllipse(QPointF(jx, jy), 1.5, 1.5)
+
+
+def _draw_party_shades(p: QPainter) -> None:
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#111113"))
+    p.drawRoundedRect(QRectF(14.5, 34.0, 15.0, 7.5), 1.5, 1.5)
+    p.drawRoundedRect(QRectF(34.5, 34.0, 15.0, 7.5), 1.5, 1.5)
+    p.drawRect(QRectF(29.0, 35.0, 6.0, 2.5))
+    p.drawRect(QRectF(10.0, 35.0, 5.0, 2.0))
+    p.drawRect(QRectF(49.0, 35.0, 5.0, 2.0))
+    p.setPen(_round_pen("#FFFFFF", 1.3))
+    p.drawLine(QPointF(17.0, 36.0), QPointF(21.0, 39.5))
+    p.drawLine(QPointF(21.5, 35.8), QPointF(23.8, 37.9))
+    p.drawLine(QPointF(37.0, 36.0), QPointF(41.0, 39.5))
+    p.drawLine(QPointF(41.5, 35.8), QPointF(43.8, 37.9))
+
+
+def _draw_skin_behind(p: QPainter, skin_id: str) -> None:
+    """Parts of a look that sit behind Sorty's body (the Stunt Star cape)."""
+    if skin_id != "stunt":
+        return
+    p.setPen(Qt.PenStyle.NoPen)
+    for side, color in ((1, "#D70015"), (-1, "#B0000F")):
+        cape = QPainterPath()
+        x = (lambda v: v) if side == 1 else (lambda v: 64.0 - v)
+        cape.moveTo(x(12), 29)
+        cape.quadTo(x(4), 40, x(2), 57)
+        cape.quadTo(x(10), 52, x(16), 55)
+        cape.quadTo(x(12), 44, x(18), 31)
+        cape.closeSubpath()
+        p.setBrush(QColor(color))
+        p.drawPath(cape)
+
+
+def _draw_skin_front(p: QPainter, skin_id: str, *, party_mode: bool) -> None:
+    """Parts of a look worn on top of Sorty's face and head."""
+    if skin_id == "party" and not party_mode:
+        _draw_party_crown(p)
+        _draw_party_shades(p)
+    elif skin_id == "captain" and not party_mode:
+        top = QPainterPath()
+        top.moveTo(18, 12)
+        top.quadTo(17, 3, 32, 2.5)
+        top.quadTo(47, 3, 46, 12)
+        top.closeSubpath()
+        p.setPen(QPen(QColor("#C7C7CC"), 1.0))
+        p.setBrush(QColor("#F5F5F7"))
+        p.drawPath(top)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#1C2E5A"))
+        p.drawRect(QRectF(18, 9.5, 28, 4))
+        brim = QPainterPath()
+        brim.moveTo(15, 13.5)
+        brim.quadTo(32, 18.5, 49, 13.5)
+        brim.lineTo(47, 16.5)
+        brim.quadTo(32, 20, 17, 16.5)
+        brim.closeSubpath()
+        p.setBrush(QColor("#111113"))
+        p.drawPath(brim)
+        p.setPen(_round_pen("#FFD60A", 1.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawLine(QPointF(32, 5.2), QPointF(32, 10.6))
+        p.drawLine(QPointF(30, 6.4), QPointF(34, 6.4))
+        anchor = QPainterPath()
+        anchor.moveTo(29.4, 8.8)
+        anchor.quadTo(32, 11.6, 34.6, 8.8)
+        p.drawPath(anchor)
+        p.drawEllipse(QPointF(32, 4.4), 0.9, 0.9)
+    elif skin_id == "stunt":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FF375F"))
+        p.drawRect(QRectF(8.8, 27.0, 46.4, 4.6))
+        p.setBrush(QColor(255, 255, 255, 215))
+        p.drawRect(QRectF(8.8, 28.7, 46.4, 1.2))
+        p.setPen(_round_pen("#FF375F", 2.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for a, b, c in (((55, 28.5), (60, 26), (62, 22)), ((55, 30.5), (61, 30.5), (63, 27.5))):
+            tail = QPainterPath()
+            tail.moveTo(*a)
+            tail.quadTo(QPointF(*b), QPointF(*c))
+            p.drawPath(tail)
+    elif skin_id == "school":
+        collar = QPainterPath()
+        collar.moveTo(8.8, 43)
+        collar.quadTo(21, 46, 32, 55)
+        collar.quadTo(43, 46, 55.2, 43)
+        collar.lineTo(55.2, 47)
+        collar.quadTo(55.2, 54, 48, 54)
+        collar.lineTo(16, 54)
+        collar.quadTo(8.8, 54, 8.8, 47)
+        collar.closeSubpath()
+        p.setPen(QPen(QColor("#64D2FF"), 1.0))
+        p.setBrush(QColor("#13204A"))
+        p.drawPath(collar)
+        p.setPen(QPen(QColor("#FFFFFF"), 1.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for x0 in (9.5, 54.5):
+            stripe = QPainterPath()
+            stripe.moveTo(x0, 46.5)
+            stripe.quadTo(21 if x0 < 32 else 43, 49.5, 32, 57.5)
+            p.drawPath(stripe)
+        p.setPen(Qt.PenStyle.NoPen)
+        # Neckerchief bow.
+        p.setBrush(QColor("#FF3B30"))
+        for pts in (((32, 52), (25.5, 48.5), (26, 56)), ((32, 52), (38.5, 48.5), (38, 56))):
+            wing = QPainterPath()
+            wing.moveTo(*pts[0])
+            wing.lineTo(*pts[1])
+            wing.lineTo(*pts[2])
+            wing.closeSubpath()
+            p.drawPath(wing)
+        p.setBrush(QColor("#D70015"))
+        for pts in (((31, 53), (28.5, 60.5), (31.5, 59.5)), ((33, 53), (35.5, 60.5), (32.5, 59.5))):
+            tail = QPainterPath()
+            tail.moveTo(*pts[0])
+            tail.lineTo(*pts[1])
+            tail.lineTo(*pts[2])
+            tail.closeSubpath()
+            p.drawPath(tail)
+        p.drawEllipse(QPointF(32, 52.4), 2.2, 2.2)
+        # Rosy cheeks.
+        p.setBrush(QColor(255, 122, 162, 180))
+        p.drawEllipse(QRectF(12.8, 41.0, 6.4, 4.0))
+        p.drawEllipse(QRectF(44.8, 41.0, 6.4, 4.0))
+        if not party_mode:
+            # Hair ribbon on the folder tab.
+            p.setBrush(QColor("#FF3B30"))
+            for pts in (((12, 14), (6, 9.5), (6.5, 17.5)), ((12, 14), (17, 9), (17.5, 17))):
+                loop = QPainterPath()
+                loop.moveTo(*pts[0])
+                loop.lineTo(*pts[1])
+                loop.lineTo(*pts[2])
+                loop.closeSubpath()
+                p.drawPath(loop)
+            p.setBrush(QColor("#D70015"))
+            p.drawEllipse(QPointF(12, 14), 2.0, 2.0)
+
+
+def draw_locked_sorty(p: QPainter, width: float, height: float) -> None:
+    """A grey Sorty with a question mark, for a look that is still a secret."""
+    p.save()
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.scale(width / 64.0, height / 64.0)
+        back = QPainterPath()
+        back.moveTo(10, 22)
+        back.lineTo(10, 17)
+        back.quadTo(10, 14, 14, 14)
+        back.lineTo(26, 14)
+        back.quadTo(29, 14, 31, 18)
+        back.lineTo(52, 18)
+        back.quadTo(55, 18, 55, 22)
+        back.lineTo(55, 50)
+        back.lineTo(10, 50)
+        back.closeSubpath()
+        p.setPen(QPen(QColor("#48484A"), 1.5))
+        p.setBrush(QColor("#3A3A3C"))
+        p.drawPath(back)
+        p.setPen(QPen(QColor("#545456"), 1.0))
+        p.setBrush(QColor("#48484A"))
+        p.drawRoundedRect(QRectF(20, 11, 24, 16), 3, 3)
+        p.setPen(QPen(QColor("#48484A"), 1.6))
+        p.setBrush(QColor("#2C2C2E"))
+        p.drawRoundedRect(QRectF(8, 25, 48, 29), 8, 8)
+        font = QFont()
+        font.setPixelSize(17)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor("#8E8E93"))
+        p.drawText(QRectF(8, 25, 48, 29), Qt.AlignmentFlag.AlignCenter, "?")
+    finally:
+        p.restore()
+
+
 class SortyMascotWidget(QWidget):
     """Calm Apple-refined folder companion mascot ('Sorty') — click for tips & cute animation."""
 
@@ -890,6 +1130,8 @@ class SortyMascotWidget(QWidget):
         self._work_phase = 0.0
         self._click_timestamps: list[float] = []
         self._tip_index = -1
+        self._skin: str | None = None  # None: wear the look picked in Settings
+        _LIVE_SORTIES.add(self)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -946,6 +1188,16 @@ class SortyMascotWidget(QWidget):
     @property
     def pose(self) -> str:
         return self._pose
+
+    @property
+    def skin(self) -> str:
+        """The look this Sorty is wearing right now."""
+        return self._skin if self._skin is not None else _SORTY_SKIN
+
+    def set_skin(self, skin_id: str | None) -> None:
+        """Wear ``skin_id`` whatever Settings says (``None`` follows Settings again)."""
+        self._skin = skin_id
+        self.update()
 
     @property
     def state(self) -> str:
@@ -1181,6 +1433,9 @@ class SortyMascotWidget(QWidget):
         else:
             p.translate(0.0, settle)
 
+        skin_id = self.skin
+        _draw_skin_behind(p, skin_id)
+
         # Back folder tab & body (Apple Finder Blue / warm amber glow while scanning)
         is_scanning = self._pose == "scanning"
         p.setPen(QPen(QColor("#D97706" if is_scanning else "#0055B3"), 1.5))
@@ -1272,7 +1527,7 @@ class SortyMascotWidget(QWidget):
             p.drawEllipse(QPointF(32, 46), 1.8, 1.4)
 
         # Pose overlays
-        if self._pose == "smart":
+        if self._pose == "smart" and skin_id in _SKINS_WITH_GLASSES and not self._party_mode:
             p.setPen(QPen(QColor("#E5F1FF"), 1.6))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(17, 33, 13, 10), 3, 3)
@@ -1311,39 +1566,11 @@ class SortyMascotWidget(QWidget):
             p.setPen(QPen(QColor("#8E8E93"), 1.5))
             p.drawText(QRectF(44, 15, 16, 16), Qt.AlignmentFlag.AlignCenter, "z")
 
-        if self._party_mode:
-            # Golden 3-point Party Crown on Sorty's head
-            crown = QPainterPath()
-            crown.moveTo(19, 13)
-            crown.lineTo(17, 4)
-            crown.lineTo(25, 8.5)
-            crown.lineTo(32, 2.5)
-            crown.lineTo(39, 8.5)
-            crown.lineTo(47, 4)
-            crown.lineTo(45, 13)
-            crown.closeSubpath()
-            p.setPen(QPen(QColor("#B45309"), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            p.setBrush(QColor("#FFD60A"))
-            p.drawPath(crown)
-            for jx, jy, jcol in ((22.5, 10.5, "#FF375F"), (32.0, 9.5, "#64D2FF"), (41.5, 10.5, "#30D158")):
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(jcol))
-                p.drawEllipse(QPointF(jx, jy), 1.5, 1.5)
+        _draw_skin_front(p, skin_id, party_mode=self._party_mode)
 
-            # Cool "Deal With It" pixel-art dark sunglasses across Sorty's eyes
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#111113"))
-            p.drawRoundedRect(QRectF(14.5, 34.0, 15.0, 7.5), 1.5, 1.5)
-            p.drawRoundedRect(QRectF(34.5, 34.0, 15.0, 7.5), 1.5, 1.5)
-            p.drawRect(QRectF(29.0, 35.0, 6.0, 2.5))
-            p.drawRect(QRectF(10.0, 35.0, 5.0, 2.0))
-            p.drawRect(QRectF(49.0, 35.0, 5.0, 2.0))
-            # Crisp diagonal pixel glint across each lens
-            p.setPen(QPen(QColor("#FFFFFF"), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(17.0, 36.0), QPointF(21.0, 39.5))
-            p.drawLine(QPointF(21.5, 35.8), QPointF(23.8, 37.9))
-            p.drawLine(QPointF(37.0, 36.0), QPointF(41.0, 39.5))
-            p.drawLine(QPointF(41.5, 35.8), QPointF(43.8, 37.9))
+        if self._party_mode:
+            _draw_party_crown(p)
+            _draw_party_shades(p)
 
             # Floating colorful party confetti around Sorty
             confetti_pts = (
