@@ -66,6 +66,22 @@ def svc(app_paths: AppPaths):
     service.stop(timeout=1.0)
 
 
+def _relocate(svc: SorterService, old: str, new: str) -> dict:
+    """Move a project folder, waiting out a virus scanner still reading a file we just wrote.
+
+    On Windows (CI runners especially) Defender opens new files for a moment, so
+    the app rightly reports "locked". Real use shows that as a message; here we
+    wait a little and try again, up to about five seconds.
+    """
+    res: dict = {}
+    for _ in range(20):
+        res = svc.relocate_project_folder(old, new)
+        if res.get("status") != "locked":
+            return res
+        time.sleep(0.25)
+    return res
+
+
 def _commit(svc: SorterService, cfg: Config) -> None:
     svc.update_config(cfg)
     save_config(cfg, svc.paths)
@@ -143,8 +159,8 @@ def test_a_day_with_every_v4_addition(app_paths: AppPaths, svc: SorterService) -
     # 5. Mark done moves the whole project folder in one piece and stops it catching files.
     done = fd.set_project_done(svc.config, "Projects\\Desk Lamp", True)
     assert done.project_move == ("Projects\\Desk Lamp", "Projects\\Done\\Desk Lamp")
-    moved = svc.relocate_project_folder(*done.project_move)
-    assert moved["status"] == "moved"
+    moved = _relocate(svc, *done.project_move)
+    assert moved["status"] == "moved", moved
     _commit(svc, done.config)
     assert _where(root, "lamp_shade.stl") == ["Projects/Done/Desk Lamp/3D Models/lamp_shade.stl"]
     _write(root / "lamp_base.stl", STL)
@@ -154,7 +170,8 @@ def test_a_day_with_every_v4_addition(app_paths: AppPaths, svc: SorterService) -
     # 6. Bring back, then Undo the fill: the three files go back where they were.
     back = fd.set_project_done(svc.config, "Projects\\Done\\Desk Lamp", False)
     assert back.project_move == ("Projects\\Done\\Desk Lamp", "Projects\\Desk Lamp")
-    assert svc.relocate_project_folder(*back.project_move)["status"] == "moved"
+    back_res = _relocate(svc, *back.project_move)
+    assert back_res["status"] == "moved", back_res
     _commit(svc, back.config)
     assert _where(root, "lamp_shade.stl") == ["Projects/Desk Lamp/3D Models/lamp_shade.stl"]
     undo = fs_ops.undo_batch(svc.db, fill_batch)
