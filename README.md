@@ -37,6 +37,7 @@ Windows 10 or 11 · No account · No ads · [Free and open source](LICENSE)
 - [Questions people ask](#questions-people-ask)
 - [Getting help](#getting-help)
 - [For developers](#for-developers)
+- [Code signing policy](#code-signing-policy) and [Privacy](#privacy)
 
 ---
 
@@ -151,7 +152,7 @@ Sorty sits at the top of the window. **Click Sorty for a tip** about using the a
 - **Nothing is ever deleted.** Download Sorter only moves files, and every move can be undone. If two files have the same name, the new one is renamed (`photo (2).jpg`) instead of replacing the old one. An exact second copy goes to a **Duplicates** folder.
 - **Half-finished downloads are left alone.** Files still downloading, or still open in another program, wait until they're ready.
 - **Files already in folders aren't moved** during automatic sorting. Only loose files at the top of Downloads are sorted.
-- **Your files never leave your computer.** There is no account, no tracking and no ads. Once a day the app asks GitHub (the website hosting this page) whether there's a newer version. Only the app's name and version are sent, and you can switch it off in Settings.
+- **Your files never leave your computer.** There is no account, no tracking and no ads. Once a day the app asks GitHub (the website hosting this page) whether there's a newer version. Only the app's name and version are sent, and you can switch it off in Settings. More in [Privacy](#privacy).
 - **The move is written down before it happens**, so even a power cut can't make it lose track of a file.
 
 ---
@@ -322,7 +323,15 @@ python -m venv .venv
 
 A release is made by pushing a `v*` tag: the [release workflow](.github/workflows/release.yml) runs the tests, builds the installer, checks it, and publishes it with `checksums.txt`.
 
-### Code signing policy
+### Contributing
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- [SECURITY.md](SECURITY.md): how to report a security problem
+- [CHANGELOG.md](CHANGELOG.md): what changed in each version
+
+---
+
+## Code signing policy
 
 **Releases are not code-signed yet.** Download Sorter is a free, open-source hobby project and is applying for free code signing for open-source projects from [SignPath Foundation](https://signpath.org).
 
@@ -332,14 +341,17 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 - **What gets signed:** `DownloadSorter.exe`, `DownloadSorter-cli.exe`, the three uninstall scripts (`uninstall.ps1`, `uninstall_context_menu.ps1`, `uninstall_startup.ps1`) and the setup file. Files from other publishers that come with the app (Python, Qt, Microsoft) keep their own signatures.
 - **How releases are built:** every release is built by GitHub from the source code in this repository, using the public [release workflow](.github/workflows/release.yml). Nothing built on a personal computer is signed.
-- **Team roles:** committers, reviewers and approvers: [Devyn Fidel](https://github.com/The-Osprey1).
-- **Privacy:** the app sends nothing to other systems except the once-a-day version check described in [Your files are safe](#your-files-are-safe), and it downloads an update only when you click **Download and install**.
+- **Team roles:**
+  - Committers and reviewers: [Devyn Fidel](https://github.com/The-Osprey1)
+  - Approvers: [Devyn Fidel](https://github.com/The-Osprey1)
+- **Privacy:** the app sends nothing to other systems except the once-a-day version check described in [Privacy](#privacy), and it downloads an update only when you click **Download and install**.
 
-### Contributing
+## Privacy
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
-- [SECURITY.md](SECURITY.md): how to report a security problem
-- [CHANGELOG.md](CHANGELOG.md): what changed in each version
+- Your files, settings and history stay on your computer, in `%LOCALAPPDATA%\download-sorter-v3`. Nothing is sent to any cloud or outside service.
+- Once a day Download Sorter asks GitHub which version is newest, so it can tell you about updates. Only the app's name and version are sent. You can turn this off in **Settings**.
+- An update is downloaded only when you click **Download and install**, and only from this project's release page.
+- No accounts, no ads, no tracking.
 
 ---
 
