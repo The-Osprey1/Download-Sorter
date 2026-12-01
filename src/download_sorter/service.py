@@ -457,36 +457,29 @@ class SorterService:
             cfg = self.config
         watch_dir = (root or self.watch_root).resolve()
         plan = move_plan.MovePlan(root=str(watch_dir), folders=[])
-        by_path = {}
-        for node_ext in cfg.category_map.items():
-            ext, dest = node_ext
-            by_path.setdefault(to_relative_dest(dest, fallback="").replace("/", "\\").lower(), set()).add(ext.lower())
         now = time.time()
         for rel in restored:
             clean = to_relative_dest(rel, fallback="")
             parts = [x for x in str(clean).replace("\\", "/").split("/") if x]
             if len(parts) < 2:
                 continue
+            want = "\\".join(parts).lower()
             parent_dir = self._rel_dir("\\".join(parts[:-1]), watch_dir)
             if parent_dir is None:
-                continue
-            exts = by_path.get("\\".join(parts).lower(), set())
-            if not exts:
                 continue
             try:
                 entries = sorted((e for e in parent_dir.iterdir() if e.is_file() and not e.is_symlink()), key=lambda e: e.name.lower())
             except OSError:
                 continue
             for entry in entries:
-                if entry.suffix.lower() not in exts or not self._inside(entry, watch_dir):
+                if not self._inside(entry, watch_dir):
                     continue
-                decision = RouteDecision(
-                    action="move",
-                    relative_dest=Path(*parts) / entry.name,
-                    reason=f"Put back in {' › '.join(parts)}",
-                    matched_rule="Folder repair",
-                    match_type="extension",
-                )
+                # Ask the router, so the plan is exactly where sorting would put the file now.
+                decision = evaluate(candidate_from_path(entry), cfg, include_trace=False)
+                if decision.action != "move" or decision.relative_dest is None:
+                    continue
+                if move_plan.rel_folder(decision.relative_dest).lower() != want:
+                    continue
                 item = move_plan.PlannedMove(
                     src=str(entry),
                     from_folder="\\".join(parts[:-1]),
@@ -992,7 +985,9 @@ class SorterService:
                 if is_top_level and self._is_3mf_held(fpath, target_config):
                     continue
 
-                dest_candidate = watch_dir / dec.relative_dest
+                dest_candidate = watch_dir.joinpath(
+                    *[p for p in str(dec.relative_dest).replace("\\", "/").split("/") if p not in ("", ".")]
+                )
                 if os.path.normcase(str(dest_candidate)) == key_path:
                     continue
 
@@ -1319,15 +1314,18 @@ class SorterService:
         watch_dir = (root or self.watch_root).resolve()
         rels = [folder_rels] if isinstance(folder_rels, str) else list(folder_rels)
         wants: list[str] = []
+        spelled: list[str] = []  # as written, for finding the folders on a case-sensitive disk
         for rel in rels:
             clean = to_relative_dest(rel, fallback="")
             if clean:
-                wants.append("/".join(p for p in str(clean).replace("\\", "/").split("/") if p).lower())
+                joined = "/".join(p for p in str(clean).replace("\\", "/").split("/") if p)
+                spelled.append(joined)
+                wants.append(joined.lower())
         plan = move_plan.MovePlan(root=str(watch_dir), folders=[str(r) for r in rels])
         if not wants or not watch_dir.is_dir():
             return plan
         look_in: list[Path] = [watch_dir]
-        for want in wants:
+        for want in spelled:
             parts = want.split("/")
             if len(parts) > 1:
                 parent = self._rel_dir("\\".join(parts[:-1]), watch_dir)
