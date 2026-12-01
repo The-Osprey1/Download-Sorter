@@ -79,6 +79,7 @@ from download_sorter.paths import AppPaths
 from download_sorter.quick_switcher import normalize_hotkey, parse_hotkey
 from download_sorter.service import SorterService
 from download_sorter import update_check, updater
+from download_sorter.uninstall import find_uninstaller, start_uninstaller
 from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.folders import FoldersTab
 from download_sorter.ui.text_scale import scaled_px
@@ -110,6 +111,7 @@ from download_sorter.ui.motion import (
 from download_sorter.ui.theme import STYLESHEET
 from download_sorter.ui.settings_search import SettingsEntry, match_settings
 from download_sorter.ui.toasts import ToastManager
+from download_sorter.ui.uninstall_dialog import UninstallDialog
 from download_sorter.ui.workers import run_async
 
 
@@ -1782,6 +1784,8 @@ class MainWindow(QMainWindow):
     """Unified, Apple-clean Download Sorter control window."""
 
     moves_received = Signal(str, list)
+    # The uninstaller has started; the app should quit so it can remove the files.
+    uninstall_started = Signal()
 
     def __init__(self, service: SorterService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -2938,6 +2942,28 @@ class MainWindow(QMainWindow):
             )
         )
         lay_backup.addWidget(card_setup)
+
+        card_remove = SettingCard("Remove Download Sorter")
+        self.btn_uninstall = InteractiveRibbonBtn("Uninstall...", make_vector_icon("trash", "#FF453A", 13))
+        self.btn_uninstall.setObjectName("DangerButton")
+        self.btn_uninstall.clicked.connect(self._on_uninstall_clicked)
+        self._uninstaller = find_uninstaller()
+        if self._uninstaller is None:
+            self.btn_uninstall.setEnabled(False)
+            self.btn_uninstall.setToolTip(
+                "Only the installed app can uninstall itself. This copy was not set up with the installer."
+            )
+        else:
+            self.btn_uninstall.setToolTip("Remove Download Sorter from this PC. You are asked first.")
+        card_remove.add_row(
+            SettingRow(
+                "Uninstall Download Sorter",
+                "Removes the app. Your sorted files, folders and rules stay.",
+                controls=self.btn_uninstall,
+                search_words="uninstall remove delete app program",
+            )
+        )
+        lay_backup.addWidget(card_remove)
         lay_backup.addStretch(1)
 
         # ==================================================================
@@ -4341,6 +4367,29 @@ class MainWindow(QMainWindow):
             pass_progress=True,
             finish_text="Setup Carried Over",
         )
+
+    def _on_uninstall_clicked(self) -> None:
+        uninstaller = self._uninstaller or find_uninstaller()
+        if uninstaller is None:
+            QMessageBox.information(
+                self,
+                "Uninstall Download Sorter",
+                "This copy was not set up with the installer, so it cannot uninstall itself. "
+                "Use Installed apps in Windows Settings instead.",
+            )
+            return
+        if UninstallDialog(self).exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            start_uninstaller(uninstaller)
+        except OSError as exc:
+            QMessageBox.warning(
+                self,
+                "Uninstall Download Sorter",
+                f"The uninstaller did not start ({exc}). Use Installed apps in Windows Settings instead.",
+            )
+            return
+        self.uninstall_started.emit()
 
     def _export_current_setup(self) -> None:
         out_path, _ = QFileDialog.getSaveFileName(

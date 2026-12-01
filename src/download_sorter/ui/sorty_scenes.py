@@ -25,10 +25,9 @@ from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, Qt, 
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QWidget
 
+from download_sorter.ui.logo import LOGO_INK, LOGO_MINT, draw_arrow, draw_folder
 from download_sorter.ui.motion import SortyMascotWidget, animations_enabled
 
-LOGO_INK = "#171B24"
-LOGO_MINT = "#69E6AD"
 CARD_COLORS = (("#5AC8FA", "PDF"), ("#30D158", "PNG"), ("#FFD60A", "3MF"))
 RAIN_COLORS = ("#0A84FF", "#30D158", "#FFD60A", "#FF9F0A", "#BF5AF2", "#64D2FF")
 KONAMI: tuple[int, ...] = tuple(
@@ -320,28 +319,13 @@ class StartupSplash(QWidget):
         p.setOpacity(fade * _seg(ms, 60, 260))
         p.translate(330, 205)
         p.scale(0.6 + 0.4 * lp, 0.6 + 0.4 * lp)
-        mint = QColor(LOGO_MINT)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(mint)
-        p.drawRoundedRect(QRectF(-48, -36, 34, 14), 7, 7)
-        p.drawRoundedRect(QRectF(-50, -30, 100, 70), 14, 14)
-        p.setBrush(QColor(LOGO_INK))
-        inner = QRectF(-44, -24, 88, 58)
-        p.drawRoundedRect(inner, 10, 10)
+        inner = draw_folder(p)
         # The arrow drops in from above and lands with a small bounce.
         ad = _out_back(_seg(ms, 220, 620))
         clip = QPainterPath()
         clip.addRoundedRect(inner, 10, 10)
         p.setClipPath(clip)
-        p.translate(0, 6 + (-52 + 52 * ad))
-        p.setBrush(mint)
-        p.drawRect(QRectF(-8, -26, 16, 22))
-        arrow = QPainterPath()
-        arrow.moveTo(-22, -6)
-        arrow.lineTo(22, -6)
-        arrow.lineTo(0, 18)
-        arrow.closeSubpath()
-        p.drawPath(arrow)
+        draw_arrow(p, drop=52 - 52 * ad)
         p.restore()
 
     def _draw_sorty_and_cards(self, p: QPainter, ms: float, fade: float) -> tuple[float, float]:

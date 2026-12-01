@@ -300,6 +300,7 @@ def build_app_stage() -> int:
     ico_path = ROOT / "DownloadSorter.ico"
     print(f"[*] Generating application icon: {ico_path.name}...")
     installer_builder.generate_app_icon(ico_path)
+    installer_builder.generate_wizard_images(ROOT / "packaging")
 
     # 3. Invoke PyInstaller
     print("[*] Running PyInstaller...")
