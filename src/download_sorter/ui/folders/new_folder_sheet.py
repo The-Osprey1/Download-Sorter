@@ -3,10 +3,11 @@
 Two kinds of top folders:
 
 * **Kinds of files** (a type folder): pick the file types it gets, like Images or CNC.
-* **Everything for one project**: files with its word in the name go there, any type.
+* **Everything for one project**: closes this sheet and opens the New project sheet
+  (``new_project_sheet.py``), which starts from one word and shows every file with it.
 
-The preview shows which files sitting in Downloads would move in right now, using
-the same router the app sorts with, so what you see is what happens.
+The type folder preview shows which files sitting in Downloads would move in right
+now, using the same router the app sorts with, so what you see is what happens.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -28,7 +28,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter.config import Config
 from download_sorter.router import FileCandidate, evaluate
@@ -117,7 +116,6 @@ class NewFolderSheet(QDialog):
         self.kind = ""
         self.name = ""
         self.extensions: list[str] = []
-        self.words: list[str] = []
         self._extra_exts: list[str] = []
         self._chips: dict[str, tuple[QPushButton, tuple[str, ...]]] = {}
         self._moving = 0
@@ -132,7 +130,6 @@ class NewFolderSheet(QDialog):
         lay.addWidget(self.stack, 1)
         self.stack.addWidget(self._build_choose())
         self.stack.addWidget(self._build_type())
-        self.stack.addWidget(self._build_project())
 
         self.problem = QLabel("", self)
         self.problem.setObjectName("NameProblem")
@@ -157,7 +154,7 @@ class NewFolderSheet(QDialog):
         self._timer.setSingleShot(True)
         self._timer.setInterval(120)
         self._timer.timeout.connect(self._update_preview)
-        self._go({KIND_TYPE: 1, KIND_PROJECT: 2}.get(start, 0), animate=False)
+        self._go(1 if start == KIND_TYPE else 0, animate=False)
 
     # ------------------------------------------------------------------
     # Pages
@@ -175,7 +172,7 @@ class NewFolderSheet(QDialog):
             "#FF9F0A",
             page,
         )
-        self.choice_project.clicked.connect(lambda: self._go(2))
+        self.choice_project.clicked.connect(self._choose_project)
         col.addWidget(self.choice_type)
         col.addWidget(self.choice_project)
         col.addStretch(1)
@@ -270,31 +267,6 @@ class NewFolderSheet(QDialog):
                 self._chips[n][0].setChecked(True)
         self._timer.start()
 
-    def _build_project(self) -> QWidget:
-        page = QWidget(self)
-        col = QVBoxLayout(page)
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(8)
-        self.project_name = self._field(page, col, "Project name", "like Desk Lamp")
-        col.addSpacing(4)
-        self.project_words = self._field(page, col, "Files with this word in the name", "like lamp")
-        hint = QLabel("Use commas for more than one word, like lamp, shade.", page)
-        hint.setObjectName("Muted")
-        col.addWidget(hint)
-        self.project_preview_title = QLabel("", page)
-        self.project_preview_title.setObjectName("Preview")
-        self.project_preview_title.setWordWrap(True)
-        col.addSpacing(4)
-        col.addWidget(self.project_preview_title)
-        self.project_preview = QListWidget(page)
-        self.project_preview.setObjectName("PreviewList")
-        self.project_preview.setAccessibleName("Files that would go in")
-        self.project_preview.setMaximumHeight(150)
-        self.project_preview.setSelectionMode(QListWidget.SelectionMode.NoSelection)
-        col.addWidget(self.project_preview)
-        col.addStretch(1)
-        return page
-
     # ------------------------------------------------------------------
     # Flow
     # ------------------------------------------------------------------
@@ -308,15 +280,13 @@ class NewFolderSheet(QDialog):
             crossfade_stacked_widget(self.stack, index)
         else:
             self.stack.setCurrentIndex(index)
-        self.title.setText(("What goes in this folder?", "New type folder", "New project")[index])
+        self.title.setText(("What goes in this folder?", "New type folder")[index])
         on_form = index != 0
         self.back_btn.setVisible(on_form)
         self.create_btn.setVisible(on_form)
         self.problem.hide()
         if index == 1:
             self.type_name.setFocus()
-        elif index == 2:
-            self.project_name.setFocus()
         self._update_preview()
         QTimer.singleShot(0, self.adjustSize)
 
@@ -326,14 +296,6 @@ class NewFolderSheet(QDialog):
             if chip.isChecked():
                 out += [e for e in exts if e not in out]
         return out
-
-    def _project_words(self) -> list[str]:
-        raw = self.project_words.text()
-        if not raw.strip():
-            # With no word typed yet, the last word of the name is the obvious one.
-            last = fd.clean_name(self.project_name.text()).split(" ")[-1] if self.project_name.text().strip() else ""
-            return [last.lower()] if len(last) >= 3 else []
-        return fixes.clean_words(raw)
 
     def _moving_into(self, cfg: Config, path: str) -> list[tuple[str, str]]:
         base = fd.norm_path(path).lower()
@@ -353,8 +315,6 @@ class NewFolderSheet(QDialog):
         self._moving = 0
         if index == 1:
             problem = self._preview_type()
-        elif index == 2:
-            problem = self._preview_project()
         self.problem.setText(problem)
         self.problem.setVisible(bool(problem) and index != 0)
         self.create_btn.setEnabled(index != 0 and not problem)
@@ -392,45 +352,10 @@ class NewFolderSheet(QDialog):
         self.type_preview.setText(text)
         return problem
 
-    def _preview_project(self) -> str:
-        name = fd.clean_name(self.project_name.text())
-        words = self._project_words()
-        self.project_preview.clear()
-        if not words:
-            self.project_preview_title.setText("Type a word to see which files would go in.")
-            self.project_preview.hide()
-            return "Give the project a name." if not name else "Add a word that appears in the file names."
-        try:
-            trial = fd.add_project(self._cfg, name or f"Preview {uuid.uuid4().hex[:6]}", words)
-        except fd.DesignerError as exc:
-            self.project_preview_title.setText("")
-            self.project_preview.hide()
-            return str(exc)
-        moving = self._moving_into(trial.config, trial.selected_path)
-        self._moving = len(moving)
-        # Files with the word that an older project catches first stay with that project.
-        taken: set[str] = set()
-        for cand in self._loose:
-            if any(fixes.name_has_word(cand.filename, w) for w in words):
-                rule = str(evaluate(cand, self._cfg, include_trace=False).matched_rule or "")
-                if rule.startswith("Project: "):
-                    taken.add(rule[len("Project: ") :])
-        shown = name or "New project"
-        base = fd.norm_path(trial.selected_path)
-        for filename, dest in moving:
-            inner = dest[len(base) + 1 :] if len(dest) > len(base) else ""
-            self.project_preview.addItem(f"{filename}   →   {shown}" + (f" › {inner}" if inner else ""))
-        if moving:
-            n = len(moving)
-            self.project_preview_title.setText(f"{n} file{'s' if n != 1 else ''} in Downloads would go in, sorted by type:")
-        elif taken:
-            self.project_preview_title.setText(
-                f"Files with this word go to {' and '.join(sorted(taken))} first, because that project already uses it."
-            )
-        else:
-            self.project_preview_title.setText("No files match yet. New downloads with this word will land here.")
-        self.project_preview.setVisible(bool(moving))
-        return "" if name else "Give the project a name."
+    def _choose_project(self) -> None:
+        """A project starts from a word, in its own sheet: close this one and say so."""
+        self.kind = KIND_PROJECT
+        self.accept()
 
     def _create(self) -> None:
         self._update_preview()
@@ -441,10 +366,6 @@ class NewFolderSheet(QDialog):
             self.kind = KIND_TYPE
             self.name = fd.clean_name(self.type_name.text())
             self.extensions = self._picked_exts()
-        elif index == 2:
-            self.kind = KIND_PROJECT
-            self.name = fd.clean_name(self.project_name.text())
-            self.words = self._project_words()
         else:
             return
         self.accept()

@@ -4674,9 +4674,12 @@ class MainWindow(QMainWindow):
         if not fills and getattr(change, "fill_path", ""):
             fills = [str(change.fill_path)]
         fill = fills[0] if fills else ""
+        gather = list(getattr(change, "gather", []) or [])
+        gather_into = str(getattr(change, "gather_into", "") or "")
         root = self.service.watch_root
         if (
             not fills
+            and not (gather and gather_into)
             and not any((root / old).is_dir() for old, _new in moves)
             and not any((root / old).is_dir() for old, _t in removals)
         ):
@@ -4699,6 +4702,12 @@ class MainWindow(QMainWindow):
                 moved += int(res.get("moved_count", 0))
                 if res.get("batch_id"):
                     batches.append(str(res["batch_id"]))
+            if gather and gather_into:
+                # Exactly the files ticked in the New project sheet, checked again first.
+                res = svc.gather_into_folder(gather_into, gather, on_progress=report)
+                filled += int(res.get("moved_count", 0))
+                if res.get("batch_id"):
+                    batches.append(str(res["batch_id"]))
             fill_from = list(getattr(change, "fill_from", []) or [])
             for one in fills:
                 res = svc.fill_folder_on_disk(one, on_progress=report, also_from=fill_from)
@@ -4717,14 +4726,15 @@ class MainWindow(QMainWindow):
                 leaf = fill.replace("/", "\\").split("\\")[-1]
                 self._on_folders_notice(f"“{leaf}” is ready in Downloads", None)
             if filled:
-                leaf = fill.replace("/", "\\").split("\\")[-1]
-                where = f"“{leaf}”" if len(fills) == 1 else f"{len(fills)} folders"
+                targets = ([gather_into] if gather and gather_into else []) + [f for f in fills if f != gather_into]
+                leaf = targets[0].replace("/", "\\").split("\\")[-1]
+                where = f"“{leaf}”" if len(targets) == 1 else f"{len(targets)} folders"
                 self._on_folders_notice(
                     f"Moved {filled} matching file{'s' if filled != 1 else ''} into {where}",
                     getattr(self.folders_tab, "last_undo", None),
                 )
 
-        busy = "Finding files that belong here…" if fill and not (moves or removals) else "Moving files…"
+        busy = "Finding files that belong here…" if fill and not (moves or removals or gather) else "Moving files…"
         self._run_service_action(_work, _done, busy_text=busy, pass_progress=True, finish_text="Done")
 
     def _undo_folder_disk_change(self) -> None:

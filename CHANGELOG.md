@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Show in Folder on the duplicate popup (`ui/toasts.py`).** The popup that says a download is already in a folder now has **Show in Folder ›**, which opens File Explorer with the copy you already have selected, like the popup after a normal sort.
+- **New project from a word (`ui/folders/new_project_sheet.py`, `project_finder.py`).** The **+** next to Projects (or **Everything for one project** in New folder, or **New project from a word…** in the + menu) opens one big box: type "lamp" and it looks through all of Downloads, the type folders and Everything else, off the main thread. Every match shows as a row with a tick box, where it is now and the folder it goes to inside the project, worked out by the same sorting the app uses. Files still downloading, held for the slicer, or already in another project show on their own lines and stay put. The project name fills in from the word. **Make project and move 4 files** moves only the ticked files, each checked again just before it moves (`SorterService.gather_into_folder`), with Undo.
+- **Type folders sort by file type only, and the app offers to fix ones that don't (`folder_designer.type_folder_checks`, `ui/folders/name_fix_card.py`).** A folder outside Projects that also sorts by words in file names or by website gets an amber dot in the sidebar, and By type shows "2 to check". Its page shows what it does **Now** next to **By type only**, with **Sort by type only**, **Make “lamp” a project** or **Keep it**. A folder that sorts only by name offers **Make it a project** or **Stop sorting by name**. Nothing changes until you pick, every choice can be undone, and **Keep it** is remembered (`Config.kept_name_folders`, which follows a rename). New installs sort every folder by type only.
+
+### Changed
+- **The sidebar headings are in sentence case** (By type, Projects, Done) instead of capitals.
+- **New folder's "Everything for one project" now opens the New project sheet** instead of its own name and word form, so there is one way to make a project.
 
 ### Fixed
 - **The duplicate popup's middle button read "Delete  Locate Old".** Qt treats a single `&` in a button as a shortcut marker and hid it, so the label looked like two buttons jammed together. It is now **Delete New** (it still shows the copy you already have afterwards).

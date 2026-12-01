@@ -612,6 +612,9 @@ class Config:
     projects: list[Project] = field(default_factory=list)
     # One-time repairs that already ran (or were never needed) for this setup.
     repairs_done: list[str] = field(default_factory=list)
+    # Type folders the person chose to keep sorting by name or website too, so the
+    # Folders screen stops offering to make them sort by file type only.
+    kept_name_folders: list[str] = field(default_factory=list)
     category_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_CATEGORY_MAP))
     type_subfolders: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TYPE_SUBFOLDERS))
     ignore_extensions: list[str] = field(default_factory=lambda: list(DEFAULT_IGNORE_EXTENSIONS))
@@ -647,6 +650,7 @@ class Config:
         projects = [p if isinstance(p, Project) else Project.from_dict(p) for p in (self.projects or [])]
         self.projects = [p for p in projects if p.name and p.keywords]
         self.repairs_done = _normalize_str_list(self.repairs_done)
+        self.kept_name_folders = _normalize_str_list(self.kept_name_folders)
         self.category_map = {
             (k if k.startswith(".") else "." + k).lower(): str(v).strip().replace("/", "\\").strip("\\")
             for k, v in (self.category_map or DEFAULT_CATEGORY_MAP).items()
@@ -771,6 +775,7 @@ class Config:
             "rules": [r.to_dict() for r in self.rules],
             "projects": [p.to_dict() for p in self.projects],
             "repairs_done": list(self.repairs_done),
+            "kept_name_folders": list(self.kept_name_folders),
             "category_map": dict(self.category_map),
             "type_subfolders": dict(self.type_subfolders),
             "ignore_extensions": list(self.ignore_extensions),
@@ -812,6 +817,7 @@ class Config:
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],
             projects=[Project.from_dict(item) for item in data.get("projects") or [] if isinstance(item, dict)],
             repairs_done=list(data.get("repairs_done") or []),
+            kept_name_folders=list(data.get("kept_name_folders") or []),
             category_map=data.get("category_map") or dict(DEFAULT_CATEGORY_MAP),
             type_subfolders=(
                 dict(DEFAULT_TYPE_SUBFOLDERS)

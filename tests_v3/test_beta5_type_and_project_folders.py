@@ -233,16 +233,10 @@ def test_new_folder_sheet_previews_and_makes_both_kinds(app_paths: AppPaths, v3_
 
     cfg = Config.new_install()
     loose = [FileCandidate(n) for n in ("lamp_shade.stl", "lamp_base.3mf", "logo_cut.dxf", "invoice.pdf")]
-    sheet = NewFolderSheet(cfg, loose, start=KIND_PROJECT)
-    sheet.project_name.setText("Desk Lamp")
-    sheet._update_preview()  # noqa: SLF001 - skip the typing delay
-    # With no word typed, the last word of the name is used.
-    assert sheet.preview_count() == 2
-    assert "Make it and move 2 files" == sheet.create_btn.text()
-    items = [sheet.project_preview.item(i).text() for i in range(sheet.project_preview.count())]
-    assert any("Desk Lamp › 3D Models" in t for t in items)
-    sheet._create()  # noqa: SLF001
-    assert sheet.kind == KIND_PROJECT and sheet.words == ["lamp"]
+    # A project starts from a word in its own sheet, so picking it just closes this one.
+    sheet = NewFolderSheet(cfg, loose)
+    sheet.choice_project.click()
+    assert sheet.kind == KIND_PROJECT and sheet.result() == 1
 
     sheet = NewFolderSheet(cfg, loose, start=KIND_TYPE)
     sheet.type_name.setText("Laser")

@@ -24,6 +24,7 @@ from download_sorter.architecture import (
 from download_sorter.config import (
     DEFAULT_CATEGORY_MAP,
     DEFAULT_TYPE_SUBFOLDERS,
+    PROJECTS_FOLDER,
     Config,
     load_config,
     save_config,
@@ -1335,6 +1336,105 @@ class SorterService:
             "moved": moved,
             "moved_count": len(moved),
             "created": created,
+        }
+
+    def gather_into_folder(
+        self,
+        folder_rel: str,
+        paths: list[str],
+        *,
+        root: Path | None = None,
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        """Move exactly the files the person ticked into ``folder_rel`` (a new project).
+
+        Each file is checked again just before it moves: it must still be inside
+        Downloads, outside Projects, not held or still downloading, and the current
+        settings must still send it into ``folder_rel``. Anything else stays where it
+        is. Every move is recorded so it can be undone.
+        """
+        with self._lock:
+            cfg = self.config
+        watch_dir = (root or self.watch_root).resolve()
+        clean = to_relative_dest(folder_rel, fallback="")
+        empty: dict[str, Any] = {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "skipped": 0}
+        if not clean or not watch_dir.is_dir():
+            return empty
+        want = str(clean).replace("/", "\\").strip("\\").lower()
+        projects_dir = (watch_dir / PROJECTS_FOLDER).resolve()
+        now = time.time()
+        plan: list[tuple[Path, RouteDecision, str]] = []
+        skipped = 0
+        for raw in dict.fromkeys(paths):
+            entry = Path(raw)
+            try:
+                real = entry.resolve()
+                if entry.is_symlink() or not real.is_file() or not is_under_watch_root(real, watch_dir):
+                    skipped += 1
+                    continue
+                if is_under_watch_root(real, projects_dir):
+                    skipped += 1  # already in a project: it stays there
+                    continue
+                if now - real.stat().st_mtime < 5.0:
+                    skipped += 1  # probably still downloading
+                    continue
+            except OSError:
+                skipped += 1
+                continue
+            cand = candidate_from_path(real)
+            decision = evaluate(cand, cfg, include_trace=False)
+            if decision.action != "move" or decision.relative_dest is None:
+                skipped += 1
+                continue
+            dest = str(decision.relative_dest.parent).replace("/", "\\").strip("\\").lower()
+            if dest != want and not dest.startswith(want + "\\"):
+                skipped += 1
+                continue
+            if self._is_3mf_held(real, cfg):
+                skipped += 1
+                continue
+            plan.append((real, decision, cand.source_url))
+
+        total = len(plan)
+        batch_id = f"gather-{uuid.uuid4().hex[:8]}"
+        moved: list[dict[str, Any]] = []
+        for idx, (entry, decision, url) in enumerate(plan, start=1):
+            if on_progress is not None:
+                on_progress(idx - 1, total, entry.name)
+            try:
+                rec = execute_move(
+                    entry,
+                    decision,
+                    batch_id=batch_id,
+                    db=self.db,
+                    watch_root=watch_dir,
+                    settle_seconds=0.0,
+                    source_url=url,
+                )
+            except OSError as exc:
+                logging.warning("Project gather skipped %s: %s", entry, exc)
+                skipped += 1
+                continue
+            if rec is not None:
+                moved.append(rec)
+            else:
+                skipped += 1
+        if on_progress is not None and total > 0:
+            on_progress(total, total, "Complete")
+        logging.info("Gathered %d of %d ticked files into %s", len(moved), len(paths), clean)
+        if moved:
+            self.db.checkpoint()
+            if self.on_moves_completed is not None:
+                try:
+                    self.on_moves_completed(batch_id, moved)
+                except Exception:
+                    logging.exception("Error in on_moves_completed callback")
+        return {
+            "ok": True,
+            "batch_id": batch_id if moved else "",
+            "moved": moved,
+            "moved_count": len(moved),
+            "skipped": skipped,
         }
 
     def inspect_folder_on_disk(

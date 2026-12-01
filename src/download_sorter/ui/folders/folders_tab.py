@@ -21,7 +21,7 @@ from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -306,6 +306,15 @@ class _Tile(QFrame):
 # ---------------------------------------------------------------------------
 ROLE_COUNT = Qt.ItemDataRole.UserRole + 2
 ROLE_SECTION = Qt.ItemDataRole.UserRole + 3
+# On a folder row: True when it is a type folder that also sorts by name or website.
+# On the By type heading: how many of those there are.
+ROLE_CHECK = Qt.ItemDataRole.UserRole + 4
+# Width of the clickable area at the right of a heading (the + and the "to check" pill).
+SECTION_ACTION_WIDTH = 96
+
+
+def _check_pill_text(n: int) -> str:
+    return f"{n} to check"
 
 
 class _FolderRowDelegate(QStyledItemDelegate):
@@ -321,21 +330,44 @@ class _FolderRowDelegate(QStyledItemDelegate):
         return QSize(size.width(), max(size.height(), 30))
 
     def _paint_section(self, painter, option, index) -> None:  # noqa: ANN001
-        """A small grey heading (By type, Projects, Done) with an open/closed arrow for Done."""
+        """A small grey heading (By type, Projects, Done) with an open/closed arrow for Done.
+
+        Projects has a + to make one from a word; By type shows an amber "2 to check"
+        when some type folders also sort by name or website.
+        """
         section = str(index.data(ROLE_SECTION) or "")
-        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "").upper()
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
         painter.save()
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             font = QFont(option.font)
-            font.setPointSizeF(max(7.0, font.pointSizeF() * 0.82))
+            font.setPointSizeF(max(7.0, font.pointSizeF() * 0.9))
             font.setBold(True)
-            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.4)
             painter.setFont(font)
             hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
             painter.setPen(QColor("#AEAEB2" if (hovered and section == SECTION_DONE) else "#8E8E93"))
             r = option.rect.adjusted(4, 6, -4, 0)
             painter.drawText(r, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            if section == SECTION_PROJECTS:
+                cx, cy = r.right() - 8, r.center().y()
+                painter.setPen(QPen(QColor("#3395FF" if hovered else ACCENT), 1.8, Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPoint(cx - 5, cy), QPoint(cx + 5, cy))
+                painter.drawLine(QPoint(cx, cy - 5), QPoint(cx, cy + 5))
+            checks = int(index.data(ROLE_CHECK) or 0)
+            if section == SECTION_TYPES and checks:
+                small = QFont(option.font)
+                small.setPointSizeF(max(7.0, small.pointSizeF() * 0.85))
+                small.setBold(True)
+                label = _check_pill_text(checks)
+                w = QFontMetrics(small).horizontalAdvance(label) + 14
+                pill = QRect(r.right() - w, r.center().y() - 9, w, 18)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 159, 10, 64 if hovered else 40))
+                painter.drawRoundedRect(pill, 9, 9)
+                painter.setFont(small)
+                painter.setPen(QColor("#FFC56B"))
+                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, label)
             if section == SECTION_DONE:
                 w = QFontMetrics(font).horizontalAdvance(text)
                 cx, cy = r.left() + w + 10, r.center().y()
@@ -365,7 +397,10 @@ class _FolderRowDelegate(QStyledItemDelegate):
         opt.state &= ~QStyle.StateFlag.State_Selected
         opt.state &= ~QStyle.StateFlag.State_MouseOver
         opt.state &= ~QStyle.StateFlag.State_HasFocus
+        needs_check = bool(index.data(ROLE_CHECK))
         reserve = 0
+        if needs_check:
+            reserve += 14
         if count:
             reserve += opt.fontMetrics.horizontalAdvance(str(count)) + 14
         if hovered and not tree.dragging:
@@ -403,6 +438,11 @@ class _FolderRowDelegate(QStyledItemDelegate):
                 painter.drawRoundedRect(pill, 9, 9)
                 painter.setPen(QColor("#AEAEB2"))
                 painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+                right -= w + 4
+            if needs_check:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(AMBER))
+                painter.drawEllipse(QPoint(right - 5, option.rect.center().y()), 3, 3)
         finally:
             painter.restore()
 
@@ -764,6 +804,18 @@ class _FolderPage(QWidget):
         title_col.addWidget(self.name_problem)
         head.addLayout(title_col, 1)
         lay.addLayout(head)
+
+        # A type folder that also sorts by name or website: offer to fix it, never silently.
+        from download_sorter.ui.folders.name_fix_card import NameFixCard
+
+        self.fix_card = NameFixCard(
+            body,
+            sort_by_type=lambda p: self.tab.apply(lambda c: fd.sort_by_type_only(c, p)),
+            make_project=lambda p: self.tab.apply(lambda c: fd.make_project(c, p)),
+            word_project=lambda p, words: self.tab.new_project(", ".join(words), from_folder=p),
+            keep=lambda p: self.tab.apply(lambda c: fd.keep_sorting_by_name(c, p)),
+        )
+        lay.addWidget(self.fix_card)
 
         # "You moved N files here. Make that automatic?" for this folder only
         self._hint_key = ""
@@ -1200,6 +1252,8 @@ class _FolderPage(QWidget):
         )
         self.skip_label.setVisible(bool(cues.skip_words))
         self._build_also(cfg, arch)
+        kept = {fd.norm_path(p).lower() for p in cfg.kept_name_folders}
+        self.fix_card.show_check(None if self.path.lower() in kept else fd.name_check(cfg, self.path, arch))
 
         # Subfolders
         _clear_layout(self.subs)
@@ -1887,6 +1941,7 @@ class FoldersTab(QWidget):
         self._inside_counts: dict[str, int] = {}
         self._recent: dict[str, list[str]] = {}
         self._strays: dict[str, int] = {}
+        self._checks: list[fd.NameCheck] = []
         self._other_types: dict[str, int] = {}
         self._missing: set[str] = set()
         self._scanned = False
@@ -2135,7 +2190,9 @@ class FoldersTab(QWidget):
         """Save ``cfg`` and show ``message`` with Undo."""
         before = copy.deepcopy(self.service.config)
         self.config_committed.emit(cfg)
-        has_disk = bool(change and (change.disk_moves or change.disk_removals or change.all_fill_paths()))
+        has_disk = bool(
+            change and (change.disk_moves or change.disk_removals or change.all_fill_paths() or change.gather)
+        )
         if has_disk:
             self.disk_change_requested.emit(change)
 
@@ -2395,7 +2452,7 @@ class FoldersTab(QWidget):
         tips = {
             SECTION_TYPES: "Type folders catch files by kind, like Images or CNC.",
             SECTION_PROJECTS: "Projects catch every file with their words in the name, whatever the type. "
-            "They come first.",
+            "They come first. Click + to make one from a word.",
             SECTION_DONE: "Finished projects. They keep their files and stop catching new ones. Click to show or hide.",
         }
         item.setToolTip(0, tips.get(section, ""))
@@ -2423,6 +2480,8 @@ class FoldersTab(QWidget):
         done_icon = make_vector_icon("folder", "#636366", 16)
         cfg = self.config()
         selected_item: QTreeWidgetItem | None = None
+        self._checks = fd.type_folder_checks(cfg)
+        to_check = {c.path.lower() for c in self._checks}
 
         def _row(name: str, path: str, tip: str, folder_icon, *, drag: bool) -> QTreeWidgetItem:  # noqa: ANN001
             nonlocal selected_item
@@ -2451,10 +2510,21 @@ class FoldersTab(QWidget):
                 path = fd.path_of(arch, node)
                 manual = fd.is_manual(cfg, path, arch)
                 tip = fd.describe_cues(fd.folder_cues(cfg, path, arch)) + "\nDrag onto another folder to put it inside."
+                if path.lower() in to_check:
+                    tip = "Also sorts by name or website. Click to see the choices.\n" + tip
                 item = _row(node.name, path, tip, manual_icon if manual else icon, drag=True)
+                item.setData(0, ROLE_CHECK, path.lower() in to_check)
                 parent.addChild(item)
                 by_id[node.id] = item
         types_head.setExpanded(True)
+        if self._checks:
+            types_head.setData(0, ROLE_CHECK, len(self._checks))
+            n = len(self._checks)
+            types_head.setToolTip(
+                0,
+                f"{n} type folder{'s' if n != 1 else ''} also sort{'s' if n == 1 else ''} by name or website. "
+                f"Click “{_check_pill_text(n)}” to see {'it' if n == 1 else 'them'}.",
+            )
         if not type_nodes:
             empty = QTreeWidgetItem(["No type folders yet"])
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
@@ -2481,7 +2551,7 @@ class FoldersTab(QWidget):
             empty = QTreeWidgetItem(["No projects yet"])
             empty.setFlags(Qt.ItemFlag.NoItemFlags)
             empty.setData(0, ROLE_PATH, "")
-            empty.setToolTip(0, "Make one with + and pick “Everything for one project”.")
+            empty.setToolTip(0, "Make one with the + next to Projects. Type a word and pick its files.")
             proj_head.addChild(empty)
         proj_head.setExpanded(True)
 
@@ -2516,8 +2586,28 @@ class FoldersTab(QWidget):
         self.drag_banner.hide()
 
     def _on_tree_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
-        if item.data(0, ROLE_SECTION) == SECTION_DONE:
+        section = item.data(0, ROLE_SECTION)
+        if section == SECTION_DONE:
             item.setExpanded(not item.isExpanded())
+            return
+        # The + on Projects and the "to check" pill on By type sit at the right of the heading.
+        pos = self.tree.viewport().mapFromGlobal(QCursor.pos())
+        rect = self.tree.visualItemRect(item)
+        if pos.x() < rect.right() - SECTION_ACTION_WIDTH:
+            return
+        if section == SECTION_PROJECTS:
+            QTimer.singleShot(0, self.new_project)
+        elif section == SECTION_TYPES and getattr(self, "_checks", None):
+            QTimer.singleShot(0, self.open_next_check)
+
+    def open_next_check(self) -> None:
+        """Open the next type folder that also sorts by name or website, after the one open now."""
+        checks = [c.path for c in fd.type_folder_checks(self.config())]
+        if not checks:
+            return
+        cur = self._selected.lower()
+        later = [p for p in checks if p.lower() > cur]
+        self.select_path((later or checks)[0])
 
     def _refresh_handled_rows(self) -> None:
         n_d, n_w = len(self._dupes), len(self._waiting)
@@ -2770,16 +2860,33 @@ class FoldersTab(QWidget):
         """Ask "Kinds of files" or "Everything for one project", then make it with a live preview."""
         from download_sorter.ui.folders.new_folder_sheet import KIND_PROJECT, NewFolderSheet
 
+        if kind == KIND_PROJECT:
+            self.new_project()
+            return
         sheet = NewFolderSheet(copy.deepcopy(self.config()), list(self._loose), self, start=kind)
         if sheet.exec() != QDialog.DialogCode.Accepted:
             return
         if sheet.kind == KIND_PROJECT:
-            name, words = sheet.name, list(sheet.words)
-            ok = self.apply(lambda cfg: fd.add_project(cfg, name, words))
-        else:
-            name, exts = sheet.name, list(sheet.extensions)
-            ok = self.apply(lambda cfg: fd.add_folder(cfg, name, "", fd.FolderCues(extensions=exts)))
-        if ok:
+            QTimer.singleShot(0, self.new_project)
+            return
+        name, exts = sheet.name, list(sheet.extensions)
+        if self.apply(lambda cfg: fd.add_folder(cfg, name, "", fd.FolderCues(extensions=exts))):
+            self.show_page(PAGE_FOLDER)
+
+    def new_project(self, word: str = "", from_folder: str = "") -> None:
+        """Make a project from a word: show every file with it in Downloads, move the ticked ones in.
+
+        ``from_folder`` is a type folder whose word becomes the project; that folder
+        goes back to sorting by type only in the same step.
+        """
+        from download_sorter.ui.folders.new_project_sheet import NewProjectSheet, project_change
+
+        sheet = NewProjectSheet(
+            copy.deepcopy(self.config()), self.service.watch_root, self, word=word, from_folder=from_folder
+        )
+        if sheet.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self.apply(lambda cfg: project_change(cfg, sheet)):
             self.show_page(PAGE_FOLDER)
 
     def rename_folder(self, path: str) -> None:
@@ -2902,6 +3009,8 @@ class FoldersTab(QWidget):
         menu.addAction(f"New folder inside “{_elide(sel.split(chr(92))[-1], 22)}”…").triggered.connect(
             lambda: self.new_folder(sel)
         )
+        menu.addSeparator()
+        menu.addAction("New project from a word…").triggered.connect(lambda: self.new_project())
         menu.exec(self.btn_new.mapToGlobal(self.btn_new.rect().bottomLeft()))
 
     # ------------------------------------------------------------------

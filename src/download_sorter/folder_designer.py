@@ -75,6 +75,10 @@ class Change:
     fill_paths: list[str] = field(default_factory=list)
     # Folders (besides the top of Downloads) to pull matching files from when filling.
     fill_from: list[str] = field(default_factory=list)
+    # Files the person ticked in the New project sheet, moved into ``gather_into``
+    # and nothing else (unticked files with the same word stay where they are).
+    gather: list[str] = field(default_factory=list)
+    gather_into: str = ""
 
     def all_fill_paths(self) -> list[str]:
         out = [self.fill_path] if self.fill_path else []
@@ -850,7 +854,171 @@ def _retarget(cfg: Config, old_path: str, new_path: str) -> Config:
     for project in out.projects:
         project.folder = _rewrite(project.folder, old_path, new_path)
     out.category_map = {e: _rewrite(d, old_path, new_path) for e, d in out.category_map.items()}
+    out.kept_name_folders = [_rewrite(p, old_path, new_path) for p in out.kept_name_folders]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Type folders sort by file type
+# ---------------------------------------------------------------------------
+# A folder outside Projects is a type folder: it should catch files by their type
+# alone. One that also (or only) catches files by words in their names or by the
+# website they came from is pointed out, and the person can fix it, make a
+# project of it, or keep it. Nothing changes until they pick.
+KIND_MIXED = "mixed"  # file types plus words or websites
+KIND_WORDS = "words"  # words in the name (any type), no file types of its own
+KIND_SITES = "sites"  # websites only
+
+
+@dataclass
+class NameCheck:
+    """A type folder that sorts by more than file type, and what a fix would change."""
+
+    path: str
+    name: str
+    kind: str
+    words: list[str] = field(default_factory=list)
+    sites: list[str] = field(default_factory=list)
+    # The person's own rules that send files here by words, websites or advanced matching.
+    rule_ids: list[str] = field(default_factory=list)
+    # File endings the folder sorts by (kept when it sorts by type only).
+    types: list[str] = field(default_factory=list)
+    can_be_project: bool = False
+
+    @property
+    def leaf(self) -> str:
+        return self.path.split("\\")[-1]
+
+
+def _sorts_by_more_than_type(rule: Rule) -> bool:
+    return bool(rule.keywords or rule.domains or rule.regex_pattern or rule.content_keywords)
+
+
+def _taken_elsewhere(arch: FolderArchitecture, node: ArchNode, ext: str) -> bool:
+    """True when a type-only folder outside ``node`` (and its folders inside) takes ``ext``.
+
+    A folder like ``3D Models\\MakerWorld`` lists .3mf only to narrow its website
+    match; the type itself belongs to ``3D Models``. Its own folders inside (like
+    ``Images\\JPG`` under Images) don't count: they are part of the same type folder.
+    """
+    inside = {node.id} | {d.id for d in arch.descendants_of(node.id)}
+    return any(
+        n.id not in inside and n.enabled and ext in n.extensions and not (n.keywords or n.domains)
+        for n in arch.nodes
+    )
+
+
+def name_check(cfg: Config, path: str, arch: FolderArchitecture | None = None) -> NameCheck | None:
+    """What makes ``path`` sort by more than file type, or ``None`` when it sorts by type only.
+
+    Folders in the Projects area are projects, not type folders, and are never checked.
+    """
+    if in_projects_area(path):
+        return None
+    arch = arch or working_architecture(cfg)
+    node = find_node(arch, path)
+    if node is None or not node.enabled:
+        return None
+    path = path_of(arch, node)
+    rules = [r for r in _user_rules_for(cfg, path) if r.enabled and _sorts_by_more_than_type(r)]
+    words = _dedupe(list(node.keywords) + [k for r in rules for k in r.keywords])
+    sites = _dedupe(list(node.domains) + [d for r in rules for d in r.domains])
+    advanced = any(r.regex_pattern or r.content_keywords for r in rules)
+    if not (words or sites or advanced):
+        return None
+    types = [e for e in node.extensions if not _taken_elsewhere(arch, node, e)]
+    if types:
+        kind = KIND_MIXED
+    elif words or advanced:
+        kind = KIND_WORDS
+    else:
+        kind = KIND_SITES
+    return NameCheck(
+        path=path,
+        name=node.name,
+        kind=kind,
+        words=words,
+        sites=sites,
+        rule_ids=[r.id for r in rules],
+        types=types,
+        can_be_project=kind == KIND_WORDS and not sites and not advanced and can_become_project(cfg, path),
+    )
+
+
+def type_folder_checks(cfg: Config) -> list[NameCheck]:
+    """Every type folder that also sorts by name or website, except ones the person kept."""
+    arch = working_architecture(cfg)
+    kept = {norm_path(p).lower() for p in getattr(cfg, "kept_name_folders", [])}
+    out: list[NameCheck] = []
+    for node in arch.nodes:
+        path = path_of(arch, node)
+        if path.lower() in kept:
+            continue
+        check = name_check(cfg, path, arch)
+        if check is not None:
+            out.append(check)
+    return sorted(out, key=lambda c: c.path.lower())
+
+
+def sort_by_type_only(cfg: Config, path: str) -> Change:
+    """Make ``path`` sort by file type alone: drop its words, websites and the person's name rules.
+
+    A folder with file types keeps exactly those types, so every file of them lands
+    here (or in its folders inside) again, and files of them waiting in Other move
+    back in. A folder with no file types of its own gets nothing new; files go to
+    their type folder instead. No other folder's types change.
+    """
+    check = name_check(cfg, path)
+    if check is None:
+        return Change(copy.deepcopy(cfg), "No change", selected_path=norm_path(path))
+    arch = working_architecture(cfg)
+    node = find_node(arch, check.path)
+    assert node is not None
+    work = _drop_covered_rules(cfg, arch, node)
+    gone = set(check.rule_ids)
+    work.rules = [r for r in work.rules if r.id not in gone]
+    node.keywords = []
+    node.domains = []
+    # File types it only listed to narrow a word or website match stay with their type folder.
+    node.extensions = list(check.types)
+    if not node.extensions:
+        node.premade_key = MANUAL_KEY
+    change = Change(_compile(arch, work), "", selected_path=check.path, fill_path=check.path if node.extensions else "")
+    if check.kind == KIND_MIXED:
+        change.message = f"“{check.name}” now sorts by type only"
+    elif check.kind == KIND_SITES:
+        change.message = f"“{check.name}” no longer sorts by website. New files go to their type folder."
+    else:
+        change.message = f"“{check.name}” no longer sorts by name. New files go to their type folder."
+    return change
+
+
+def keep_sorting_by_name(cfg: Config, path: str) -> Change:
+    """Remember that the person wants ``path`` to keep its words or websites. Nothing else changes."""
+    clean = norm_path(path)
+    out = copy.deepcopy(cfg)
+    if clean.lower() not in {p.lower() for p in out.kept_name_folders}:
+        out.kept_name_folders.append(clean)
+    leaf = clean.split("\\")[-1]
+    return Change(out, f"“{leaf}” stays as it is. You won’t be asked about it again.", selected_path=clean)
+
+
+def project_from_folder_words(cfg: Config, path: str, name: str, words: list[str] | str) -> Change:
+    """Make a project from words a type folder had, and set that folder back to sorting by type only.
+
+    Moving the files that already carry the words is up to the caller (the New
+    project sheet shows them first). Files of the folder's types waiting in Other
+    move back into it.
+    """
+    fixed = sort_by_type_only(cfg, path)
+    made = add_project(fixed.config, name, words)
+    leaf = norm_path(path).split("\\")[-1]
+    return Change(
+        made.config,
+        f"Made {made.selected_path.split(chr(92))[-1]}. “{leaf}” now sorts by type only",
+        selected_path=made.selected_path,
+        fill_paths=[fixed.selected_path] if fixed.message != "No change" else [],
+    )
 
 
 def apply_layout(cfg: Config, arch: FolderArchitecture) -> Config:
@@ -859,6 +1027,15 @@ def apply_layout(cfg: Config, arch: FolderArchitecture) -> Config:
 
 
 __all__ = [
+    "KIND_MIXED",
+    "KIND_SITES",
+    "KIND_WORDS",
+    "NameCheck",
+    "keep_sorting_by_name",
+    "name_check",
+    "project_from_folder_words",
+    "sort_by_type_only",
+    "type_folder_checks",
     "DONE_PATH",
     "active_projects",
     "add_project",
