@@ -94,6 +94,13 @@ STATUS_COMPLETED = "COMPLETED"
 STATUS_ROLLED_BACK = "ROLLED_BACK"
 STATUS_ORPHANED = "ORPHANED"
 
+# A whole folder moved in one step (a project put away in Done, say). Its row's
+# paths are folders, not files.
+FOLDER_MOVE_TYPE = "folder"
+# The file landed under a new name because another file already had its name.
+# Written only once the file is at that new name and the row is COMPLETED.
+NOTE_KEPT_BOTH = "kept_both"
+
 _PREFIX_CHUNK = 1024 * 1024
 
 
@@ -118,6 +125,13 @@ def _is_leftover_copy(src: Path, dest: Path) -> bool:
                     return False
                 remaining -= len(a)
         return True
+    except OSError:
+        return False
+
+
+def _same_inode(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
     except OSError:
         return False
 
@@ -154,6 +168,8 @@ class StateDB:
             if "status" not in columns:
                 # A state.db from before two-phase journaling: every row is a finished move.
                 conn.execute("ALTER TABLE moves ADD COLUMN status TEXT NOT NULL DEFAULT 'COMPLETED'")
+            if "note" not in columns:
+                conn.execute("ALTER TABLE moves ADD COLUMN note TEXT NOT NULL DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_status ON moves(status)")
             conn.commit()
 
@@ -236,14 +252,62 @@ class StateDB:
             status=STATUS_PENDING,
         )
 
-    def complete_move_intent(self, move_id: int, final_dest: str | Path) -> None:
+    def complete_move_intent(self, move_id: int, final_dest: str | Path, *, note: str | None = None) -> None:
         """Phase 2: the file is at ``final_dest``; the move is now part of history."""
         with self._lock, self._connection() as conn:
+            if note is None:
+                conn.execute(
+                    "UPDATE moves SET dest_path = ?, status = ? WHERE id = ?",
+                    (str(final_dest), STATUS_COMPLETED, int(move_id)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE moves SET dest_path = ?, status = ?, note = ? WHERE id = ?",
+                    (str(final_dest), STATUS_COMPLETED, str(note), int(move_id)),
+                )
+            conn.commit()
+
+    def update_move_intent_dest(
+        self,
+        move_id: int,
+        dest_path: str | Path,
+        *,
+        reason: str | None = None,
+        match_type: str | None = None,
+        is_duplicate: bool | None = None,
+    ) -> None:
+        """A PENDING move found its name taken: journal the next name before trying it."""
+        sets = ["dest_path = ?"]
+        args: list[Any] = [str(dest_path)]
+        if reason is not None:
+            sets.append("reason = ?")
+            args.append(str(reason))
+        if match_type is not None:
+            sets.append("match_type = ?")
+            args.append(str(match_type))
+        if is_duplicate is not None:
+            sets.append("is_duplicate = ?")
+            args.append(1 if is_duplicate else 0)
+        with self._lock, self._connection() as conn:
             conn.execute(
-                "UPDATE moves SET dest_path = ?, status = ? WHERE id = ?",
-                (str(final_dest), STATUS_COMPLETED, int(move_id)),
+                f"UPDATE moves SET {', '.join(sets)} WHERE id = ? AND status = ?",
+                [*args, int(move_id), STATUS_PENDING],
             )
             conn.commit()
+
+    def dest_claimed_by_other(self, dest_path: str | Path, move_id: int) -> bool:
+        """True when another live move row names ``dest_path`` as where its file is."""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM moves
+                WHERE dest_path = ? AND id != ? AND undone_at IS NULL
+                  AND status IN ('COMPLETED', 'PENDING')
+                LIMIT 1
+                """,
+                (str(dest_path), int(move_id)),
+            ).fetchone()
+            return row is not None
 
     def rollback_move_intent(self, move_id: int) -> None:
         """The move did not happen; keep the row for diagnosis but out of history."""
@@ -283,7 +347,18 @@ class StateDB:
                 summary["completed"] += 1
                 continue
             if src_exists and dest_exists:
-                if _is_leftover_copy(src, dest):
+                if str(rec.get("match_type") or "") == FOLDER_MOVE_TYPE or os.path.isdir(dest):
+                    logging.warning("Interrupted folder move of %s: %s exists, left untouched", src, dest)
+                elif _same_inode(src, dest):
+                    # The new name was linked but the old one not yet removed: one file, two names.
+                    try:
+                        dest.unlink()
+                    except OSError as exc:
+                        logging.warning("Could not remove second name %s: %s", dest, exc)
+                elif self.dest_claimed_by_other(dest, move_id):
+                    # Another move put its own file at this name; never touch it.
+                    logging.warning("Interrupted move of %s: %s belongs to another move, left untouched", src, dest)
+                elif _is_leftover_copy(src, dest):
                     try:
                         dest.unlink()
                         summary["partials_removed"] += 1
@@ -395,12 +470,37 @@ class StateDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def recent_batch_moves(self, limit: int = 20) -> list[tuple[str, list[dict[str, Any]]]]:
+        """The newest ``limit`` batches of history, each with all its moves (undone ones too)."""
+        with self._lock, self._connection() as conn:
+            ids = [
+                str(r["batch_id"])
+                for r in conn.execute(
+                    """
+                    SELECT batch_id FROM moves
+                    WHERE status IN ('COMPLETED', 'ORPHANED')
+                    GROUP BY batch_id
+                    ORDER BY MAX(moved_at) DESC, MAX(id) DESC
+                    LIMIT ?
+                    """,
+                    (int(limit),),
+                ).fetchall()
+            ]
+            out: list[tuple[str, list[dict[str, Any]]]] = []
+            for bid in ids:
+                rows = conn.execute(
+                    "SELECT * FROM moves WHERE batch_id = ? AND status IN ('COMPLETED', 'ORPHANED') ORDER BY id",
+                    (bid,),
+                ).fetchall()
+                out.append((bid, [dict(r) for r in rows]))
+            return out
+
     def get_move(self, move_id: int) -> dict[str, Any] | None:
         with self._lock, self._connection() as conn:
             row = conn.execute("SELECT * FROM moves WHERE id = ?", (int(move_id),)).fetchone()
             return dict(row) if row else None
 
-    def rewrite_dest_prefix(self, old_prefix: str, new_prefix: str) -> int:
+    def rewrite_dest_prefix(self, old_prefix: str, new_prefix: str, *, exclude_id: int | None = None) -> int:
         """Point history rows whose destination is under ``old_prefix`` at ``new_prefix``."""
         old_prefix = str(old_prefix).rstrip("\\/")
         new_prefix = str(new_prefix).rstrip("\\/")
@@ -408,6 +508,8 @@ class StateDB:
         with self._lock, self._connection() as conn:
             rows = conn.execute("SELECT id, dest_path FROM moves").fetchall()
             for row in rows:
+                if exclude_id is not None and int(row["id"]) == int(exclude_id):
+                    continue
                 dest = str(row["dest_path"])
                 if dest == old_prefix or dest.startswith((old_prefix + "\\", old_prefix + "/")):
                     conn.execute(

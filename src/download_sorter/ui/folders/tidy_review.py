@@ -469,6 +469,7 @@ class TidyReviewDialog(QDialog):
         folders: list[str] | None = None,
         save_rule: Callable[[RuleOption, str], str] | None = None,
         save_project: Callable[[str, list[str]], str] | None = None,
+        route: Callable[[PlanItem], tuple[str, str]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Tidy Downloads")
@@ -484,6 +485,7 @@ class TidyReviewDialog(QDialog):
         self.folders = sorted(known.values(), key=str.lower)
         self._save_rule = save_rule
         self._save_project = save_project
+        self._route = route
         self._asking: PlanItem | None = None
         self._pending_rule: tuple[RuleOption, str] | None = None
         self._similar: list[PlanItem] = []
@@ -761,15 +763,31 @@ class TidyReviewDialog(QDialog):
             hits = set(fixes.project_matches(list(words), [o.filename for o in self.items]))
             n = 0
             for it in self.items:
-                if it.filename in hits:
-                    it.dest = folder
-                    it.project = name
+                if it.filename not in hits or it.fixed:
+                    continue  # a file the person placed by hand keeps their choice
+                if self._route is not None:
+                    # Ask the router again with the new project saved: an older project
+                    # that also matches still comes first, and the file lands in the
+                    # project's type folder (Desk Lamp › Documents), as it will for real.
+                    dest, rule = self._route(it)
+                    if not dest:
+                        continue
+                    it.dest = dest
+                    it.project = rule[len("Project: ") :] if rule.startswith("Project: ") else ""
                     it.checked = True
-                    it.fixed = False
                     it.by_rule = False
-                    n += 1
-            if folder.lower() not in (f.lower() for f in self.folders):
-                self.folders = sorted([*self.folders, folder], key=str.lower)
+                    if it.project == name:
+                        n += 1
+                    continue
+                it.dest = folder
+                it.project = name
+                it.checked = True
+                it.fixed = False
+                it.by_rule = False
+                n += 1
+            for f in {folder, *(it.dest for it in self.items if it.project == name)}:
+                if f.lower() not in (x.lower() for x in self.folders):
+                    self.folders = sorted([*self.folders, f], key=str.lower)
             self.projects_made.append(name)
             self._say(f"Made the {name} project. {n} file{'s' if n != 1 else ''} will go into it.")
             QTimer.singleShot(0, self._rebuild)

@@ -20,6 +20,7 @@ from download_sorter.architecture import (
     architecture_from_config,
 )
 from download_sorter.config import DONE_FOLDER, PROJECTS_FOLDER, Config, Project, Rule
+from download_sorter.dest import folder_name_problem
 from download_sorter.pipeline import TYPE_BUCKETS
 
 MANUAL_KEY = "__manual__"
@@ -75,6 +76,14 @@ class Change:
     fill_paths: list[str] = field(default_factory=list)
     # Folders (besides the top of Downloads) to pull matching files from when filling.
     fill_from: list[str] = field(default_factory=list)
+    # A project folder that moves as one piece: ``(old, new)``. Unlike ``disk_moves``
+    # it never merges into an existing folder, and the new settings may only be
+    # saved once the folder has moved (or there was no folder to move).
+    project_move: tuple[str, str] | None = None
+    # A plan the person already approved (the New folder sheet); run instead of planning again.
+    approved_plan: object | None = None
+    # Set by the Folders screen: which edit this is, so its Undo touches only its own moves.
+    op_id: str = ""
 
     def all_fill_paths(self) -> list[str]:
         out = [self.fill_path] if self.fill_path else []
@@ -290,8 +299,9 @@ def check_folder_name(
     name = clean_name(raw)
     if not name:
         return "", "Give the folder a name."
-    if name.lower() in _RESERVED:
-        return name, f"Windows keeps “{name}” for itself. Try another name."
+    shared = folder_name_problem(name)
+    if shared:
+        return name, shared
     if name.startswith("_") or name.startswith("."):
         return name, "Names that start with _ or . are kept for the app. Try another name."
     if not parent_path and name.lower() == PROJECTS_FOLDER.lower():
@@ -410,7 +420,7 @@ def rename_folder(cfg: Config, path: str, new_name: str) -> Change:
     if node is None:
         raise DesignerError("That folder no longer exists.")
     old_path = path_of(arch, node)
-    if is_fixed_projects_folder(old_path):
+    if is_fixed_projects_folder(old_path) and project_at(cfg, old_path) is None:
         raise DesignerError(_FIXED_NAME)
     parent_path = path_of(arch, arch.get_node(node.parent_id)) if node.parent_id else ""
     clean, problem = check_folder_name(arch, new_name, parent_path, ignore_path=old_path)
@@ -433,6 +443,14 @@ def rename_folder(cfg: Config, path: str, new_name: str) -> Change:
         for p in work.projects:
             if _same(p.folder, new_path):
                 p.name = clean
+    if project is not None:
+        # A project folder moves as one piece and never merges into another folder.
+        return Change(
+            _compile(arch, work),
+            f"Renamed “{old_name}” to “{clean}”",
+            project_move=(old_path, new_path),
+            selected_path=new_path,
+        )
     return Change(
         _compile(arch, work),
         f"Renamed “{old_name}” to “{clean}”",
@@ -778,6 +796,12 @@ def set_project_done(cfg: Config, path: str, done: bool) -> Change:
     parent = arch.ensure_path_chain(parent_path, is_custom=True)
     if parent is None:
         raise DesignerError("That project can't be moved right now.")
+    blocker = project_at(cfg, DONE_PATH)
+    if done and blocker is not None:
+        raise DesignerError(
+            f"Your project “{blocker.name}” uses the Projects › Done folder. Rename it first, "
+            "so finished projects have a place to go."
+        )
     if any(c.id != node.id and c.name.lower() == node.name.lower() for c in arch.children_of(parent.id)):
         where = DONE_FOLDER if done else PROJECTS_FOLDER
         raise DesignerError(f"{where} already has a folder called “{node.name}”. Rename one first.")
@@ -793,7 +817,7 @@ def set_project_done(cfg: Config, path: str, done: bool) -> Change:
         msg = f"{project.name} moved to Projects › Done. It stops catching new files."
     else:
         msg = f"{project.name} is active again."
-    return Change(_compile(arch, work), msg, disk_moves=[(old_path, new_path)], selected_path=new_path)
+    return Change(_compile(arch, work), msg, project_move=(old_path, new_path), selected_path=new_path)
 
 
 def can_become_project(cfg: Config, path: str) -> bool:
@@ -819,7 +843,9 @@ def make_project(cfg: Config, path: str) -> Change:
     node = find_node(arch, path)
     assert node is not None
     old_path = path_of(arch, node)
-    words = [w for w in node.keywords if len(w.strip()) >= 3]
+    from download_sorter.fixes import word_strength
+
+    words = [w for w in node.keywords if word_strength(w) >= 3]
     try:
         work, project = _add(copy.deepcopy(cfg), node.name, words)
     except FixError as exc:
@@ -828,18 +854,37 @@ def make_project(cfg: Config, path: str) -> Change:
     work.projects[-1].by_type = False
     if find_node(arch, project.folder) is not None:
         raise DesignerError(f"Projects already has a folder called “{node.name}”.")
-    work = _drop_covered_rules(work, arch, node)
-    work.rules = [
-        r for r in work.rules if str(r.id).startswith(GENERATED_PREFIX) or not _same(r.destination, old_path)
-    ]
+    new_path = norm_path(project.folder)
+    word_set = {w.lower() for w in words}
+    kept: list[Rule] = []
+    for r in work.rules:
+        if str(r.id).startswith(GENERATED_PREFIX) or not _under(r.destination, old_path):
+            kept.append(r)
+            continue
+        if _same(r.destination, old_path) and _represented_by_project(r, word_set):
+            continue  # the project's words already say exactly this
+        # Its own rule (a site, a rename, an unzip, other words): keep it, pointed at the project.
+        r.destination = _rewrite(r.destination, old_path, new_path)
+        kept.append(r)
+    work.rules = kept
     arch.remove_node(node.id)
     arch.ensure_path_chain(project.folder, is_custom=True)
-    new_path = norm_path(project.folder)
     return Change(
         _compile(arch, work),
         f"“{project.name}” is now a project",
-        disk_moves=[(old_path, new_path)],
+        project_move=(old_path, new_path),
         selected_path=new_path,
+    )
+
+
+def _represented_by_project(rule: Rule, words: set[str]) -> bool:
+    """True when a rule only says "files with these words go here", which the project now says."""
+    return bool(
+        is_plain_rule(rule)
+        and rule.keywords
+        and not rule.domains
+        and not rule.exclude_keywords
+        and {k.lower() for k in rule.keywords} <= words
     )
 
 

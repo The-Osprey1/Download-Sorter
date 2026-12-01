@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from datetime import datetime
+import errno
 import functools
 import hashlib
 import logging
@@ -17,7 +18,7 @@ import time
 from typing import Any
 import uuid
 
-from download_sorter.db import STAGING_DIR_NAME, StateDB
+from download_sorter.db import FOLDER_MOVE_TYPE, NOTE_KEPT_BOTH, STAGING_DIR_NAME, StateDB
 from download_sorter.dest import is_under_watch_root
 from download_sorter.router import RouteDecision
 
@@ -551,41 +552,150 @@ def resolve_destination(
     return _next_available_name(planned_dest), False
 
 
-def _move_with_retries(src: Path, dest: Path) -> None:
+# How many times a commit may find its name taken before giving up. Each try
+# picks the next free name, so this only runs out if something keeps racing us.
+_MAX_NAME_COLLISIONS = 200
+
+CollisionHandler = Callable[[Path], Path]
+
+
+def _commit_no_clobber(src: Path, dest: Path) -> None:
+    """Put ``src`` at ``dest`` in one step, failing with ``FileExistsError`` if ``dest`` is taken.
+
+    A check for ``dest.exists()`` followed by ``os.replace`` lets two moves pick the
+    same free name and the second silently overwrites the first. Here the name is
+    claimed by the filesystem itself:
+
+    * Windows: ``os.rename`` (MoveFileExW without REPLACE_EXISTING) refuses to
+      replace anything, including a name that differs only in letter case.
+    * Elsewhere: a hard link is created at ``dest`` (refused when the name exists),
+      then the source name is removed. Where hard links are not possible the name
+      is reserved with an exclusive create first.
+
+    A move between drives raises the usual ``OSError`` (``EXDEV`` / WinError 17);
+    the caller copies into ``.staging`` on the destination drive and commits that.
+    """
+    if sys.platform == "win32":
+        os.rename(src, dest)
+        return
+    try:
+        os.link(src, dest, follow_symlinks=False)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno == errno.EXDEV:
+            raise
+        # No hard links here (some network or FAT drives): reserve the name with an
+        # exclusive create, then replace only our own empty placeholder.
+        fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        try:
+            os.replace(src, dest)
+        except BaseException:
+            try:
+                if os.path.getsize(dest) == 0:
+                    os.unlink(dest)
+            except OSError:
+                pass
+            raise
+        return
+    try:
+        os.unlink(src)
+    except BaseException:
+        # The file now has two names. Drop the new one so the source stays the only copy.
+        try:
+            os.unlink(dest)
+        except OSError:
+            pass
+        raise
+
+
+def _is_cross_volume(exc: OSError) -> bool:
+    return getattr(exc, "winerror", None) == 17 or getattr(exc, "errno", None) == errno.EXDEV
+
+
+def _move_with_retries(src: Path, dest: Path, *, on_collision: CollisionHandler | None = None) -> Path:
+    """Move ``src`` to ``dest`` without ever replacing another file. Returns where it went.
+
+    When ``dest`` is taken at the moment of the move, ``on_collision(dest)`` names
+    the next place to try (and may update the journal first). Without a handler a
+    taken name raises ``FileExistsError``. Other errors (a file open in another
+    program, say) are retried a few times. A cross-drive move is copied into
+    ``.staging`` on the destination drive and that copy is committed the same way.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     last_err: OSError | None = None
-    for attempt in range(4):
-        try:
+    collisions = 0
+    staged_file: Path | None = None
+    stage_dir: Path | None = None
+    attempt = 0
+    try:
+        while attempt < 4:
             try:
-                os.replace(src, dest)
-            except OSError as replace_err:
-                # Cross-volume move stages into .staging\<batch_id>\ on destination volume first.
-                if getattr(replace_err, "winerror", None) == 17 or getattr(replace_err, "errno", None) == 18:
-                    stage_dir = staging_dir_for(dest.parent, f"xvol-{uuid.uuid4().hex[:8]}")
-                    staged_file = stage_dir / dest.name
+                if staged_file is None:
                     try:
-                        shutil.copy2(str(src), str(staged_file))
-                        os.replace(staged_file, dest)
-                        os.unlink(src)
-                    except BaseException:
-                        try:
-                            if staged_file.exists():
-                                staged_file.unlink()
-                        except OSError:
-                            pass
+                        _commit_no_clobber(src, dest)
+                        return dest
+                    except FileExistsError:
                         raise
-                    finally:
-                        _remove_dir_if_empty(stage_dir)
-                        _remove_dir_if_empty(stage_dir.parent)
-                else:
+                    except OSError as replace_err:
+                        if not _is_cross_volume(replace_err):
+                            raise
+                        # Cross-volume: copy into .staging on the destination drive first.
+                        stage_dir = staging_dir_for(dest.parent, f"xvol-{uuid.uuid4().hex[:8]}")
+                        staged_file = stage_dir / dest.name
+                        shutil.copy2(str(src), str(staged_file))
+                _commit_no_clobber(staged_file, dest)
+                staged_file = None
+                os.unlink(src)
+                return dest
+            except FileExistsError:
+                collisions += 1
+                if on_collision is None or collisions > _MAX_NAME_COLLISIONS:
                     raise
-            return
-        except OSError as exc:
-            last_err = exc
-            if attempt < 3:
-                time.sleep(0.05 * (attempt + 1))
-    assert last_err is not None
-    raise last_err
+                dest = on_collision(dest)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                continue
+            except OSError as exc:
+                last_err = exc
+                attempt += 1
+                if attempt < 4:
+                    time.sleep(0.05 * attempt)
+        assert last_err is not None
+        raise last_err
+    finally:
+        if staged_file is not None:
+            try:
+                if staged_file.exists():
+                    staged_file.unlink()
+            except OSError:
+                pass
+        if stage_dir is not None:
+            _remove_dir_if_empty(stage_dir)
+            _remove_dir_if_empty(stage_dir.parent)
+
+
+def move_dir_no_clobber(src: Path, dest: Path) -> None:
+    """Move a whole folder in one step. Raises ``FileExistsError`` when ``dest`` exists.
+
+    Empty subfolders come along. Nothing is merged: an existing ``dest`` (even an
+    empty one) is never written into. On Windows a folder with a file open in
+    another program raises ``PermissionError`` and stays where it was.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.rename(src, dest)
+        return
+    # POSIX rename would replace an empty folder at ``dest``: claim the name first.
+    os.mkdir(dest)
+    try:
+        os.rename(src, dest)
+    except BaseException:
+        try:
+            os.rmdir(dest)
+        except OSError:
+            pass
+        raise
 
 
 def sync_slicer_recent_projects(old_path: Path, new_path: Path) -> bool:
@@ -627,6 +737,11 @@ def execute_move(
 
     size_bytes = src.stat().st_size
     src_resolved = src.resolve()
+    if not is_under_watch_root(src_resolved, watch_root):
+        # The file (or a junction or link on its path) leads outside the folder this
+        # move was allowed to touch: leave it alone.
+        logging.warning("Not moving %s: it is outside the watched folder", src)
+        return None
     planned_dest = (watch_root / decision.relative_dest).resolve()
     if not is_under_watch_root(planned_dest, watch_root):
         # Last line of defence: settings are cleaned when they load (dest.py), so
@@ -666,15 +781,47 @@ def execute_move(
         size_bytes=size_bytes,
         is_duplicate=is_dup,
     )
+    state = {"dest": final_dest, "dup": is_dup, "kept_both": (not is_dup) and final_dest.name != planned_dest.name}
+
+    def _taken(taken: Path) -> Path:
+        # Another file claimed this name between planning and the move. Pick the next
+        # free name with the usual rules and journal it before trying again, so a
+        # crash at any point leaves a PENDING row that names where the file may be.
+        nonlocal existing_counterpart
+        if not state["dup"] and taken.is_file() and files_are_identical(src_resolved, taken):
+            month_dir = datetime.now().strftime("%Y-%m")
+            nxt = _next_available_name(watch_root / DUPLICATES_DIR / month_dir / src.name)
+            state["dup"] = True
+            existing_counterpart = taken
+        else:
+            nxt = _next_available_name(taken)
+            if not state["dup"]:
+                state["kept_both"] = True
+        nxt = nxt.parent.resolve() / nxt.name
+        why = f"Duplicate -> {DUPLICATES_DIR} ({decision.reason})" if state["dup"] else decision.reason
+        db.update_move_intent_dest(
+            move_id,
+            nxt,
+            reason=why,
+            match_type="duplicate" if state["dup"] else decision.match_type,
+            is_duplicate=bool(state["dup"]),
+        )
+        state["dest"] = nxt
+        return nxt
+
     try:
-        _move_with_retries(src, final_dest)
+        final_dest = _move_with_retries(src, final_dest, on_collision=_taken)
     except BaseException:
         # Roll back only when the file is provably still at its source; otherwise
         # leave the row PENDING so the next start reconciles it from the disk state.
-        if os.path.lexists(src_resolved) and not os.path.lexists(final_dest):
+        cur = Path(state["dest"])
+        if os.path.lexists(src_resolved) and not (os.path.lexists(cur) and _same_file(src_resolved, cur)):
             db.rollback_move_intent(move_id)
         raise
-    db.complete_move_intent(move_id, final_dest)
+    is_dup = bool(state["dup"])
+    reason = f"Duplicate -> {DUPLICATES_DIR} ({decision.reason})" if is_dup else decision.reason
+    kept_both = bool(state["kept_both"]) and not is_dup
+    db.complete_move_intent(move_id, final_dest, note=NOTE_KEPT_BOTH if kept_both else "")
     if not is_dup and size_bytes >= SPARSE_DEDUP_MIN_BYTES and not is_cloud_placeholder(final_dest):
         try:
             st_final = final_dest.stat()
@@ -698,12 +845,112 @@ def execute_move(
         "reason": reason,
         "matched_rule": decision.matched_rule,
         "is_duplicate": is_dup,
+        "kept_both": kept_both,
+        "planned_dest": str(planned_dest),
     }
+
+
+FOLDER_MOVED = "moved"
+FOLDER_OCCUPIED = "occupied"
+FOLDER_LOCKED = "locked"
+FOLDER_MISSING = "missing"
+FOLDER_REFUSED = "refused"
+
+
+def execute_folder_move(
+    src_dir: Path,
+    dest_dir: Path,
+    *,
+    batch_id: str,
+    db: StateDB,
+    watch_root: Path,
+    reason: str,
+    matched_rule: str = "Project",
+) -> dict[str, Any]:
+    """Move one whole folder to ``dest_dir`` as a single, journaled, undoable step.
+
+    Unlike a folder merge this never writes into an existing folder: when
+    ``dest_dir`` already exists the result is ``occupied`` and nothing moves.
+    Empty subfolders move along. A folder with a file open in another program is
+    reported as ``locked`` and stays complete where it was. ``missing`` means
+    there is no folder on disk to move (a settings-only change).
+    """
+    out: dict[str, Any] = {
+        "status": FOLDER_REFUSED,
+        "batch_id": "",
+        "move_id": 0,
+        "src_path": str(src_dir),
+        "dest_path": str(dest_dir),
+        "locked_file": "",
+    }
+    root = watch_root.resolve()
+    try:
+        src_real = src_dir.resolve()
+        dest_real = dest_dir.parent.resolve() / dest_dir.name
+    except OSError:
+        return out
+    if (
+        src_real == root
+        or not is_under_watch_root(src_real, root)
+        or not is_under_watch_root(dest_real, root)
+        or is_under_watch_root(dest_real, src_real)
+    ):
+        return out
+    out["src_path"], out["dest_path"] = str(src_real), str(dest_real)
+    if not src_real.is_dir():
+        out["status"] = FOLDER_MISSING
+        return out
+    if os.path.lexists(dest_real):
+        out["status"] = FOLDER_OCCUPIED
+        return out
+    for dirpath, _dirs, files in os.walk(src_real):
+        for fn in files:
+            fp = Path(dirpath) / fn
+            if is_file_locked(fp):
+                out["status"] = FOLDER_LOCKED
+                out["locked_file"] = str(fp)
+                return out
+    move_id = db.record_move_intent(
+        batch_id=batch_id,
+        filename=src_real.name,
+        src_path=src_real,
+        dest_path=dest_real,
+        reason=reason,
+        matched_rule=matched_rule,
+        match_type=FOLDER_MOVE_TYPE,
+    )
+    try:
+        move_dir_no_clobber(src_real, dest_real)
+    except FileExistsError:
+        db.rollback_move_intent(move_id)
+        out["status"] = FOLDER_OCCUPIED
+        return out
+    except OSError as exc:
+        if os.path.isdir(src_real) and not os.path.lexists(dest_real):
+            db.rollback_move_intent(move_id)
+        if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (*_LOCK_WINERRORS, 5):
+            out["status"] = FOLDER_LOCKED
+            return out
+        raise
+    # Earlier moves into this folder now point at its new place, so their Undo still works.
+    db.rewrite_dest_prefix(str(src_real), str(dest_real), exclude_id=move_id)
+    db.complete_move_intent(move_id, dest_real)
+    out.update({"status": FOLDER_MOVED, "batch_id": batch_id, "move_id": move_id})
+    return out
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 _RESTORED = "restored"
 _LOCKED = "locked"
 _MISSING = "missing"
+# The original place is taken by another folder: nothing moves, Undo stays available.
+_BLOCKED = "blocked"
 
 
 def _restore_one(record: dict[str, Any]) -> tuple[str, Path | None]:
@@ -714,14 +961,38 @@ def _restore_one(record: dict[str, Any]) -> tuple[str, Path | None]:
     """
     src = Path(record["src_path"])
     dest = Path(record["dest_path"])
+    if record.get("match_type") == FOLDER_MOVE_TYPE:
+        return _restore_folder(record)
     if not dest.exists() or not dest.is_file():
         return _MISSING, None
     if is_file_locked(dest):
         return _LOCKED, None
     target = _restored_name(src) if os.path.lexists(src) else src
-    _move_with_retries(dest, target)
+    # Never replace a file that reached the original name since the check above.
+    target = _move_with_retries(dest, target, on_collision=lambda _taken: _restored_name(src))
     sync_slicer_recent_projects(dest, target)
     return _RESTORED, target
+
+
+def _restore_folder(record: dict[str, Any]) -> tuple[str, Path | None]:
+    """Put a whole moved folder back where it was, never into or over another folder."""
+    src = Path(record["src_path"])
+    dest = Path(record["dest_path"])
+    if not dest.is_dir():
+        return _MISSING, None
+    if os.path.lexists(src):
+        return _BLOCKED, None
+    try:
+        move_dir_no_clobber(dest, src)
+    except FileExistsError:
+        return _BLOCKED, None
+    except PermissionError:
+        return _LOCKED, None
+    except OSError as exc:
+        if getattr(exc, "winerror", None) in (*_LOCK_WINERRORS, 5):
+            return _LOCKED, None
+        raise
+    return _RESTORED, src
 
 
 def _invalidate_recent(paths: list[str]) -> None:
@@ -747,6 +1018,8 @@ def _undo_records(
     stale_paths: list[str] = []
     locked_files: list[str] = []
     renamed: list[dict[str, str]] = []
+    blocked: list[str] = []
+    failed_files: list[str] = []
     failed = 0
     total = len(records)
     for index, rec in enumerate(records, start=1):
@@ -762,14 +1035,20 @@ def _undo_records(
             else:
                 logging.warning("Undo could not restore %s: %s", rec.get("dest_path"), exc)
                 failed += 1
+                failed_files.append(str(rec.get("dest_path") or ""))
                 continue
         if outcome == _RESTORED:
             restored_ids.append(int(rec["id"]))
             stale_paths.append(str(rec["dest_path"]))
+            if rec.get("match_type") == FOLDER_MOVE_TYPE:
+                # Earlier moves into the folder now point at its old place again.
+                db.rewrite_dest_prefix(str(rec["dest_path"]), str(rec["src_path"]), exclude_id=int(rec["id"]))
             if target is not None and str(target) != str(rec["src_path"]):
                 renamed.append({"original": str(rec["src_path"]), "restored_as": str(target)})
         elif outcome == _LOCKED:
             locked_files.append(str(rec["dest_path"]))
+        elif outcome == _BLOCKED:
+            blocked.append(str(rec["src_path"]))
         else:
             # The sorted file was deleted or moved by the user: nothing to put back.
             orphaned_ids.append(int(rec["id"]))
@@ -781,11 +1060,17 @@ def _undo_records(
         on_progress(total, total, "Complete")
     return {
         "restored": len(restored_ids),
-        "skipped": len(locked_files) + len(orphaned_ids) + failed,
+        "restored_ids": restored_ids,
+        "skipped": len(locked_files) + len(orphaned_ids) + failed + len(blocked),
         "skipped_locked": len(locked_files),
         "locked_files": locked_files,
+        "blocked": blocked,
+        "failed_files": failed_files,
         "orphaned": len(orphaned_ids),
         "restored_renamed": renamed,
+        # Moves still waiting to be undone (open in another program, a place taken,
+        # or an error): Undo stays available for exactly these.
+        "remaining": len(locked_files) + len(blocked) + failed,
     }
 
 
@@ -797,6 +1082,10 @@ def _empty_undo_result() -> dict[str, Any]:
         "locked_files": [],
         "orphaned": 0,
         "restored_renamed": [],
+        "restored_ids": [],
+        "blocked": [],
+        "failed_files": [],
+        "remaining": 0,
         "batch_id": "",
     }
 
@@ -1134,7 +1423,7 @@ def resolve_duplicate_keep_both(
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     target_dest = _next_available_name(dest_dir / canonical_base)
-    _move_with_retries(dup, target_dest)
+    target_dest = _move_with_retries(dup, target_dest, on_collision=_next_available_name)
     sync_slicer_recent_projects(dup, target_dest)
     if db is not None:
         db.mark_orphaned_by_dest([str(dup)])

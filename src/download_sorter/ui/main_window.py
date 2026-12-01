@@ -1836,7 +1836,6 @@ class MainWindow(QMainWindow):
         self.folders_tab.tidy_requested.connect(self._on_sort_now)
         self.folders_tab.tidy_plan_requested.connect(self._on_tidy_plan)
         self.folders_tab.refile_requested.connect(self._on_refile)
-        self._folder_disk_batches: list[str] = []
 
         self._home_tab = self._build_home_tab()
         self._rules_tab = self._build_rules_tab()
@@ -2209,7 +2208,36 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_activity.setColumnWidth(1, scaled_px(220))
-        act_layout.addWidget(self.tbl_activity, 1)
+        # Recent changes (one row per change, with an Undo preview) or every file moved.
+        from download_sorter.ui.recent_changes import RecentChangesPanel
+
+        view_row = QHBoxLayout()
+        view_row.setSpacing(6)
+        self.btn_view_changes = QPushButton("Recent changes")
+        self.btn_view_changes.setToolTip("One line per change, with what Undo puts back")
+        self.btn_view_files = QPushButton("Every file")
+        self.btn_view_files.setToolTip("Every file that moved, newest first")
+        for b in (self.btn_view_changes, self.btn_view_files):
+            b.setCheckable(True)
+            b.setObjectName("GhostButton")
+            view_row.addWidget(b)
+        view_row.addStretch(1)
+        act_layout.addLayout(view_row)
+        self.activity_stack = QStackedWidget()
+        self.recent_changes = RecentChangesPanel()
+        self.recent_changes.undo_requested.connect(self._on_undo_change)
+        self.activity_stack.addWidget(self.recent_changes)
+        self.activity_stack.addWidget(self.tbl_activity)
+        act_layout.addWidget(self.activity_stack, 1)
+
+        def _view(i: int) -> None:
+            self.activity_stack.setCurrentIndex(i)
+            self.btn_view_changes.setChecked(i == 0)
+            self.btn_view_files.setChecked(i == 1)
+
+        self.btn_view_changes.clicked.connect(lambda: _view(0))
+        self.btn_view_files.clicked.connect(lambda: _view(1))
+        _view(0)
         layout.addWidget(act_card, 2)
         return tab
 
@@ -3018,6 +3046,7 @@ class MainWindow(QMainWindow):
             "dup_bytes": sum(int(d.get("size_bytes", 0)) for d in dups),
             "simulation": service.simulate_top_level(),
             "activity": service.db.list_active_moves(limit=150),
+            "changes": service.db.recent_batch_moves(limit=20),
             "stats": service.db.stats(),
         }
 
@@ -3079,6 +3108,7 @@ class MainWindow(QMainWindow):
 
         self._run_simulation(snap["simulation"], hold_days=int(snap["hold_days"]))
         self._refresh_activity(snap["activity"], watch_dir=snap["watch_dir"])
+        self._refresh_recent_changes(snap.get("changes") or [], Path(snap["watch_dir"]))
         if hasattr(self, "folders_tab"):
             self.folders_tab.refresh()
             self.folders_tab.scan_disk()
@@ -3324,6 +3354,51 @@ class MainWindow(QMainWindow):
             cell_row.addWidget(btn_move)
             cell_row.addWidget(btn)
             self.tbl_activity.setCellWidget(r_idx, 4, cell)
+
+    def _refresh_recent_changes(self, batches: list[tuple[str, list[dict[str, Any]]]], watch_dir: Path) -> None:
+        from download_sorter.activity import RecentChange, describe_batch
+
+        entries: list[tuple[float, RecentChange]] = []
+        op_of: dict[str, str] = {}
+        ops = list(getattr(self.folders_tab, "_ops", {}).values()) if hasattr(self, "folders_tab") else []
+        for op in ops:
+            for b in op.batches:
+                op_of[b] = op.op_id
+        for bid, moves in batches:
+            if not moves:
+                continue
+            ch = describe_batch(bid, moves, watch_dir)
+            if bid in op_of:
+                ch.op_id = op_of[bid]
+            entries.append((max(float(m.get("moved_at") or 0) for m in moves), ch))
+        for op in ops:
+            if op.batches or op.pending or op.undone:
+                continue
+            entries.append(
+                (
+                    op.created_at,
+                    RecentChange(
+                        key=f"op:{op.op_id}",
+                        title=op.message or "Folder settings updated",
+                        subtitle="Folder settings updated · 0 files moved",
+                        op_id=op.op_id,
+                    ),
+                )
+            )
+        entries.sort(key=lambda e: e[0], reverse=True)
+        if hasattr(self, "recent_changes"):
+            self.recent_changes.set_changes([c for _t, c in entries[:30]])
+
+    def _on_undo_change(self, ch: Any) -> None:
+        """Undo one change from Activity: an edit's settings and moves, or one batch of moves."""
+        if ch.op_id and hasattr(self, "folders_tab"):
+            op = self.folders_tab.operation(ch.op_id)
+            if op is not None and not op.undone:
+                self.folders_tab.undo_operation(ch.op_id)
+                QTimer.singleShot(0, self.refresh_all)
+                return
+        if ch.batch_id:
+            self._undo_batches([ch.batch_id], ch.title)
 
     def _refresh_rules(self) -> None:
         if hasattr(self, "rules_page"):
@@ -4391,14 +4466,15 @@ class MainWindow(QMainWindow):
                 return
             names = ", ".join(r.replace("\\", " › ") for r in restored[:3])
             more = f" and {len(restored) - 3} more" if len(restored) > 3 else ""
-            n = int(res.get("moved_count", 0) or 0)
-            text = f"Put back type folders an earlier version dropped ({names}{more})"
-            if n:
-                self._folder_disk_batches = [str(res["batch_id"])]
-                text += f" and moved {n} loose file{'s' if n != 1 else ''} into them"
-                self._on_folders_notice(text, self._undo_folder_disk_change)
-            else:
-                self._on_folders_notice(text, None)
+            text = f"Put back type folders an earlier version dropped ({names}{more}). No files were moved"
+            self.banner.show_message(
+                text,
+                kind="info",
+                action_text="Review files",
+                action=lambda r=list(restored): self.offer_repair_moves(r),
+                timeout_ms=15000,
+            )
+            self.lbl_footer.setText(text)
 
         self._run_service_action(
             lambda: self.service.run_startup_repairs(),
@@ -4406,6 +4482,36 @@ class MainWindow(QMainWindow):
             busy_text="Checking your folders…",
             finish_text="Folders checked",
         )
+
+    def offer_repair_moves(self, restored: list[str]) -> None:
+        """Preview the loose files that belong in the type folders a repair put back, then move them."""
+        svc = self.service
+
+        def _work() -> Any:
+            return svc.plan_repair_moves(restored)
+
+        def _done(plan: Any) -> None:
+            if plan is None or not plan.moves:
+                self._on_folders_notice("No loose files need to move into those folders.", None)
+                return
+            if not self.confirm_move_plan(plan, "type folders"):
+                return
+
+            def _run(report: Callable[[int, int, str], None]) -> dict[str, Any]:
+                return svc.execute_move_plan(plan, on_progress=report, create_folders=False)
+
+            def _moved(res: dict[str, Any]) -> None:
+                n = int(res.get("moved_count", 0) or 0)
+                self.refresh_all()
+                if n:
+                    self._on_folders_notice(
+                        f"Moved {n} file{'s' if n != 1 else ''} into their type folders",
+                        self._undo_batches_action([str(res.get("batch_id") or "")]),
+                    )
+
+            QTimer.singleShot(0, lambda: self._run_service_action(_run, _moved, busy_text="Moving files…", pass_progress=True, finish_text="Done"))
+
+        self._run_service_action(_work, _done, busy_text="Checking your folders…", finish_text="Checked")
 
     # Narrow window: below the first width the header drops its status badge and
     # Undo / Open Folder / Guide show only their icons; below the second, Auto-Sort
@@ -4577,9 +4683,8 @@ class MainWindow(QMainWindow):
                     "That file could not be moved. It may be open in another app, or already there.", kind="warning"
                 )
                 return
-            self._folder_disk_batches = [str(res["batch_id"])]
             what = files[0].name if n == 1 and len(files) == 1 else f"{n} files"
-            self._on_folders_notice(f"Moved {what} to {leaf}", self._undo_folder_disk_change)
+            self._on_folders_notice(f"Moved {what} to {leaf}", self._undo_batches_action([str(res["batch_id"])]))
             if ask and len(files) == 1 and not os.environ.get("PYTEST_CURRENT_TEST"):
                 QTimer.singleShot(0, lambda: self.ask_to_remember_fix(files[0].name, from_dest, dest, url))
 
@@ -4651,10 +4756,13 @@ class MainWindow(QMainWindow):
         self.lbl_footer.setText(text)
 
     def _run_folder_disk_change(self, change: object) -> None:
-        """Move files on disk after a folder was renamed, moved, combined or removed.
+        """Move files on disk after a folder edit, then tie the moves to that edit's Undo.
 
-        Files are moved, never deleted, and every move is recorded so Undo can put
-        it back. The work runs off the GUI thread.
+        Files are moved, never deleted, and every move is recorded. A project folder
+        moves as one piece and its new settings are saved only once it has moved (or
+        there was nothing on disk to move). Filling a folder is planned first and the
+        plan is shown before anything moves; only the approved plan runs. All disk
+        work runs off the GUI thread.
         """
         if self._action_running:
             # Another file action is still running: try again shortly instead of dropping it.
@@ -4667,83 +4775,222 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(750, lambda c=change: self._run_folder_disk_change(c))
             else:
                 logging.warning("Folder change on disk was skipped: another action kept running")
+                self._settle_folder_op(change, [], committed=not getattr(change, "project_move", None))
+                self.banner.show_message("Those files were not moved: another action kept running.", kind="warning")
             return
         moves = list(getattr(change, "disk_moves", []) or [])
         removals = list(getattr(change, "disk_removals", []) or [])
+        project_move = getattr(change, "project_move", None)
         fills = list(change.all_fill_paths()) if hasattr(change, "all_fill_paths") else []
         if not fills and getattr(change, "fill_path", ""):
             fills = [str(change.fill_path)]
-        fill = fills[0] if fills else ""
+        fill_from = list(getattr(change, "fill_from", []) or [])
+        approved = getattr(change, "approved_plan", None)
         root = self.service.watch_root
-        if (
-            not fills
-            and not any((root / old).is_dir() for old, _new in moves)
-            and not any((root / old).is_dir() for old, _t in removals)
-        ):
-            return
         svc = self.service
 
         def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
-            batches: list[str] = []
-            moved = 0
-            filled = 0
-            for old, new in moves:
-                if not (root / old).is_dir():
-                    continue
-                res = svc.merge_folders_on_disk(old, new, on_progress=report)
-                moved += int(res.get("moved_count", 0))
-                if res.get("batch_id"):
-                    batches.append(str(res["batch_id"]))
-            for old, target in removals:
-                res = svc.evacuate_or_remove_folder_on_disk(old, target if target else "", on_progress=report)
-                moved += int(res.get("moved_count", 0))
-                if res.get("batch_id"):
-                    batches.append(str(res["batch_id"]))
-            fill_from = list(getattr(change, "fill_from", []) or [])
-            for one in fills:
-                res = svc.fill_folder_on_disk(one, on_progress=report, also_from=fill_from)
-                filled += int(res.get("moved_count", 0))
-                if res.get("batch_id"):
-                    batches.append(str(res["batch_id"]))
-            return {"batches": batches, "moved": moved, "filled": filled}
+            out: dict[str, Any] = {"batches": [], "moved": 0, "project": None, "plan": None, "error": ""}
+            try:
+                if project_move:
+                    old, new = project_move
+                    res = svc.relocate_project_folder(old, new)
+                    out["project"] = res
+                    if res.get("status") == "occupied":
+                        parts = [x for x in str(new).replace("/", "\\").split("\\") if x]
+                        target = root.joinpath(*parts)
+                        try:
+                            out["existing_files"] = sorted(
+                                (e.name for e in target.iterdir() if e.is_file()), key=str.lower
+                            )[:6]
+                        except OSError:
+                            out["existing_files"] = []
+                        return out
+                    if res.get("status") not in ("moved", "missing"):
+                        return out
+                    if res.get("batch_id"):
+                        out["batches"].append(str(res["batch_id"]))
+                for old, new in moves:
+                    if not (root / old).is_dir():
+                        continue
+                    res = svc.merge_folders_on_disk(old, new, on_progress=report)
+                    out["moved"] += int(res.get("moved_count", 0))
+                    if res.get("batch_id"):
+                        out["batches"].append(str(res["batch_id"]))
+                for old, target in removals:
+                    if not (root / old).is_dir():
+                        continue
+                    res = svc.evacuate_or_remove_folder_on_disk(old, target if target else "", on_progress=report)
+                    out["moved"] += int(res.get("moved_count", 0))
+                    if res.get("batch_id"):
+                        out["batches"].append(str(res["batch_id"]))
+                if fills and approved is None:
+                    cfg = getattr(change, "config", None) if project_move else None
+                    out["plan"] = svc.plan_fill(fills, also_from=fill_from, cfg=cfg)
+            except Exception as exc:  # noqa: BLE001 - reported, and the edit's Undo stays correct
+                logging.exception("Folder change on disk failed")
+                out["error"] = str(exc)
+            return out
 
         def _done(res: dict[str, Any]) -> None:
-            self._folder_disk_batches = list(res.get("batches", []))
-            filled = int(res.get("filled", 0) or 0)
+            proj = res.get("project")
+            if proj is not None:
+                status = str(proj.get("status") or "")
+                if status not in ("moved", "missing"):
+                    self._settle_folder_op(change, [], committed=False)
+                    self._project_move_refused(change, status, proj, list(res.get("existing_files") or []))
+                    self.refresh_all()
+                    return
+                # The folder moved (or there was none yet): now the settings may change.
+                op_id = getattr(change, "op_id", "")
+                self._commit_config(change.config)
+                message = getattr(change, "message", "") or "Done"
+                if hasattr(self, "folders_tab"):
+                    self.folders_tab.refresh()
+                    self._on_folders_notice(message, self.folders_tab.undo_for(op_id))
+            if res.get("error"):
+                self.banner.show_message(f"Some files were not moved: {res['error']}", kind="warning")
+            plan = approved if approved is not None else res.get("plan")
+            batches = list(res.get("batches") or [])
+            if fills and plan is not None:
+                self._settle_folder_op(change, batches, committed=True, still_pending=True)
+                QTimer.singleShot(0, lambda: self._confirm_and_run_plan(change, plan, fills, batches, approved is not None))
+                return
+            self._settle_folder_op(change, batches, committed=True)
             self.refresh_all()
             if hasattr(self, "folders_tab"):
                 QTimer.singleShot(0, self.folders_tab.scan_disk)
-            if not filled and fill and not getattr(change, "message", ""):
-                leaf = fill.replace("/", "\\").split("\\")[-1]
-                self._on_folders_notice(f"“{leaf}” is ready in Downloads", None)
-            if filled:
-                leaf = fill.replace("/", "\\").split("\\")[-1]
-                where = f"“{leaf}”" if len(fills) == 1 else f"{len(fills)} folders"
-                self._on_folders_notice(
-                    f"Moved {filled} matching file{'s' if filled != 1 else ''} into {where}",
-                    getattr(self.folders_tab, "last_undo", None),
-                )
 
-        busy = "Finding files that belong here…" if fill and not (moves or removals) else "Moving files…"
+        busy = "Finding files that belong here…" if fills and not (moves or removals or project_move) else "Moving files…"
         self._run_service_action(_work, _done, busy_text=busy, pass_progress=True, finish_text="Done")
 
-    def _undo_folder_disk_change(self) -> None:
+    def _settle_folder_op(self, change: object, batches: list[str], *, committed: bool, still_pending: bool = False) -> None:
+        op_id = getattr(change, "op_id", "")
+        if not op_id or not hasattr(self, "folders_tab"):
+            return
+        op = self.folders_tab.operation(op_id)
+        if op is None:
+            return
+        if still_pending:
+            op.batches = [b for b in batches if b]
+            return
+        self.folders_tab.operation_settled(op_id, batches, committed=committed)
+
+    def _project_move_refused(self, change: object, status: str, res: dict[str, Any], files: list[str]) -> None:
+        old, new = getattr(change, "project_move", ("", ""))
+        leaf = str(old).replace("/", "\\").split("\\")[-1]
+        if status == "occupied" and hasattr(self, "folders_tab"):
+            self.folders_tab.show_archive_conflict(str(old), str(new), files)
+            return
+        if status == "locked":
+            locked = Path(str(res.get("locked_file") or "")).name
+            what = f"“{locked}”" if locked else "A file in it"
+            self.banner.show_message(
+                f"{leaf} did not move: {what} is open in another program. Close it and try again.", kind="warning"
+            )
+            return
+        self.banner.show_message(f"{leaf} did not move. Nothing was changed.", kind="warning")
+
+    def confirm_move_plan(self, plan: Any, target: str) -> bool:
+        """Show the plan and return True when the person agrees. Tests replace this."""
+        from download_sorter.ui.folders.move_preview import MovePreviewDialog
+
+        dlg = MovePreviewDialog(plan, target, self, default_folder=self.service.config.default_folder)
+        return dlg.exec() == QDialog.DialogCode.Accepted
+
+    def _confirm_and_run_plan(
+        self, change: object, plan: Any, fills: list[str], batches: list[str], pre_approved: bool
+    ) -> None:
+        """Ask about the planned moves (unless the person already approved them), then run them."""
+        from download_sorter.move_plan import MovePlan
+
+        target = fills[0] if fills else ""
+        go = plan
+        if plan.moves and not pre_approved:
+            if not self.confirm_move_plan(plan, target):
+                go = MovePlan(root=plan.root, folders=list(plan.folders))  # make the folder, move nothing
+        elif not plan.moves:
+            go = MovePlan(root=plan.root, folders=list(plan.folders))
+        svc = self.service
+
+        def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
+            try:
+                return svc.execute_move_plan(go, on_progress=report)
+            except Exception as exc:  # noqa: BLE001
+                logging.exception("Planned moves failed")
+                return {"moved_count": 0, "batch_id": "", "skipped": [], "error": str(exc)}
+
+        def _done(res: dict[str, Any]) -> None:
+            all_batches = [*batches, str(res.get("batch_id") or "")]
+            op_id = getattr(change, "op_id", "")
+            self._settle_folder_op(change, all_batches, committed=True)
+            self.refresh_all()
+            if hasattr(self, "folders_tab"):
+                QTimer.singleShot(0, self.folders_tab.scan_disk)
+            n = int(res.get("moved_count", 0) or 0)
+            skipped = list(res.get("skipped") or [])
+            leaf = target.replace("/", "\\").split("\\")[-1] if target else "Downloads"
+            undo = self.folders_tab.undo_for(op_id) if (op_id and hasattr(self, "folders_tab")) else None
+            if n:
+                text = f"Moved {n} file{'s' if n != 1 else ''} into “{leaf}”"
+                if skipped:
+                    text += f". {len(skipped)} stayed where they were because they changed or went away."
+                self._on_folders_notice(text, undo)
+            elif skipped:
+                self._on_folders_notice(
+                    f"No files moved: {len(skipped)} changed or went away after the preview.", None
+                )
+            elif not getattr(change, "message", "") and not plan.moves:
+                self._on_folders_notice(f"“{leaf}” is ready in Downloads", None)
+
+        self._run_service_action(_work, _done, busy_text="Moving files…", pass_progress=True, finish_text="Done")
+
+    def _undo_batches_action(self, batches: list[str], label: str = "") -> Callable[[], None]:
+        """An Undo bound to exactly these move batches (nothing else is touched)."""
+        fixed = [b for b in batches if b]
+        return lambda: self._undo_batches(fixed, label)
+
+    def _undo_batches(self, batches: list[str], label: str = "", on_finished: Callable[[dict[str, Any]], None] | None = None) -> None:
         from download_sorter.fs_ops import undo_batch
 
-        batches = list(reversed(self._folder_disk_batches))
-        self._folder_disk_batches = []
-        if not batches:
+        todo = list(reversed([b for b in batches if b]))
+        if not todo:
             return
         db = self.service.db
 
         def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
             restored = 0
-            for bid in batches:
+            remaining: list[str] = []
+            locked: list[str] = []
+            blocked: list[str] = []
+            for bid in todo:
                 res = undo_batch(db, bid, on_progress=report)
                 restored += int(res.get("restored", 0) or 0)
-            return {"restored": restored}
+                locked += list(res.get("locked_files") or [])
+                blocked += list(res.get("blocked") or [])
+                if int(res.get("remaining", 0) or 0):
+                    remaining.append(bid)
+            return {"restored": restored, "remaining": remaining, "locked": locked, "blocked": blocked}
 
-        self._run_service_action(_work, lambda _r: self.refresh_all(), busy_text="Putting files back…", pass_progress=True, finish_text="Undone")
+        def _done(res: dict[str, Any]) -> None:
+            self.refresh_all()
+            if hasattr(self, "folders_tab"):
+                QTimer.singleShot(0, self.folders_tab.scan_disk)
+            n = int(res.get("restored", 0) or 0)
+            left = list(res.get("remaining") or [])
+            stuck = len(res.get("locked") or []) + len(res.get("blocked") or [])
+            if left:
+                text = f"Put back {n} item{'s' if n != 1 else ''}. {stuck or 'Some'} could not go back yet"
+                text += " (open in another program, or their old place is taken). Try again when ready."
+                self.banner.show_message(
+                    text, kind="warning", action_text="Try again", action=self._undo_batches_action(list(reversed(left)), label), timeout_ms=12000
+                )
+            elif n:
+                self._on_folders_notice(f"Put back {n} item{'s' if n != 1 else ''}", None)
+            if on_finished is not None:
+                on_finished(res)
+
+        self._run_service_action(_work, _done, busy_text="Putting files back…", pass_progress=True, finish_text="Undone")
 
     def _open_new_advanced_rule(self, folder_path: str) -> None:
         rule = Rule(id=f"rule_{uuid.uuid4().hex[:8]}", name=folder_path.split("\\")[-1] or "New rule", destination=folder_path)
@@ -4754,8 +5001,10 @@ class MainWindow(QMainWindow):
             self._commit_config(cfg)
 
     def _on_flow_action(self, action: str, arg: str) -> None:
-        if action == "folders:undo_disk":
-            self._undo_folder_disk_change()
+        if action == "folders:undo_op":
+            op = self.folders_tab.operation(arg) if hasattr(self, "folders_tab") else None
+            if op is not None and op.batches:
+                self._undo_batches(list(op.batches), op.message)
         elif action == "folders:new_advanced_rule" and arg:
             self._open_new_advanced_rule(arg)
         elif action == "accept_suggestion":

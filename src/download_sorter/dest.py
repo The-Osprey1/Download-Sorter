@@ -256,3 +256,24 @@ def is_under_watch_root(path: Path, watch_root: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+# Names Windows keeps for devices; a folder can't be called this, with or without an ending.
+WINDOWS_RESERVED_NAMES = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+)
+_BAD_NAME_CHARS = set('\\/:*?"<>|')
+
+
+def folder_name_problem(name: str) -> str:
+    """What makes ``name`` unusable as a Windows folder name, or "" when it is fine."""
+    clean = str(name or "").strip()
+    if not clean:
+        return "Give the folder a name."
+    if any(ch in _BAD_NAME_CHARS or ord(ch) < 32 for ch in clean) or clean.endswith("."):
+        return 'A folder name can\'t use \\ / : * ? " < > | or end with a dot.'
+    if clean.split(".")[0].strip().lower() in WINDOWS_RESERVED_NAMES:
+        return f"Windows keeps “{clean}” for itself. Try another name."
+    if len(clean) > 60:
+        return "Use a name of 60 characters or fewer."
+    return ""
