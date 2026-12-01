@@ -818,15 +818,23 @@ class SortyMascotWidget(QWidget):
         "scanning",
     )
     SORTY_TIPS: tuple[str, ...] = (
+        "There are two kinds of folders. Type folders hold one kind of file, like Images. Projects hold everything for one thing you're making.",
+        "All your projects live together in one Projects folder, so they're easy to find.",
+        "Projects win. If a file matches a project, it goes there even when a type folder wants it too.",
+        "Inside a project I still sort by kind, so a lamp's pictures land in Projects\\Desk Lamp\\Images.",
+        "Start a project from one word. Type “lamp” and I'll gather every file with lamp in its name.",
+        "Finished a project? Press Mark done and I'll put it away in Projects\\Done.",
+        "Got a second copy of a file? Show in Folder on the popup takes you straight to the one you already have.",
+        "Delete New sends the new copy to the Recycle Bin, so you can still get it back.",
+        "Moved a file yourself? I'll ask “Just this file, or always?”. Pick Always and it becomes a rule.",
+        "Changed your mind? Undo puts files back exactly where they were. Activity keeps every move.",
+        "Your rules live in Settings › Rules & Projects, written as plain sentences you can change.",
         "Press + on the Folders screen to make a folder. I'll create it in Downloads for you.",
-        "Click the blue words on a folder's page to say what goes in it. Matching loose files move in right away.",
         "Drag a folder onto another folder to put it inside. The blue outline shows where it will land.",
         "Not sure where a file would go? Type its name in “Where would a file go?” at the top left.",
         "Right-click a file under “Still in Downloads” to put it somewhere and teach me for next time.",
-        "Every move can be undone. Look for Undo in the message that slides in after a change.",
-        "Second copies of a file go into Duplicates. I never delete anything.",
         "Want Desktop kept tidy too? Click “Watched folders” under the title and choose “Watch another folder…”.",
-        "Psst... click me 5 times fast for a secret surprise!",
+        "Psst... I know a few secrets. Try clicking me 5 times fast.",
     )
 
     def __init__(self, size: int = 64, parent: QWidget | None = None) -> None:

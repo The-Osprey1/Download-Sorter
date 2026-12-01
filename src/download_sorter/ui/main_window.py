@@ -84,6 +84,7 @@ from download_sorter.ui.folders import FoldersTab
 from download_sorter.ui.text_scale import scaled_px
 from download_sorter.ui.chrome_setup_dialog import ChromeSetupDialog
 from download_sorter.ui.chrome_walkthrough import ChromeExtensionWalkthroughDialog
+from download_sorter.ui.sorty_scenes import KonamiWatcher, SortyStageOverlay, StartupSplash
 from download_sorter.ui.motion import (
     AnimatedBanner,
     AnimatedRibbon,
@@ -1806,6 +1807,11 @@ class MainWindow(QMainWindow):
         self._confetti = ConfettiOverlayWidget(self)
         self._sorty_toss = SortyTossOverlay(self)
         self._last_toss_label = ""
+        # Hidden fun: Sorty's Easter eggs and the opening animation.
+        self._sorty_stage = SortyStageOverlay(self)
+        self._konami = KonamiWatcher(self)
+        self._konami.matched.connect(lambda: self.play_sorty_egg("flip"))
+        self._splash: StartupSplash | None = None
         self.setWindowTitle(f"Download Sorter v{__version__}")
         self.resize(1100, 760)
         self.setStyleSheet(STYLESHEET)
@@ -1832,6 +1838,7 @@ class MainWindow(QMainWindow):
         self.folders_tab.action_requested.connect(self._on_flow_action)
         self.folders_tab.teach_move_requested.connect(self._on_flow_teach_move)
         self.folders_tab.disk_change_requested.connect(self._run_folder_disk_change)
+        self.folders_tab.easter_egg.connect(self.play_sorty_egg)
         self.folders_tab.notice.connect(self._on_folders_notice)
         self.folders_tab.tidy_requested.connect(self._on_sort_now)
         self.folders_tab.tidy_plan_requested.connect(self._on_tidy_plan)
@@ -2564,6 +2571,14 @@ class MainWindow(QMainWindow):
                 controls=self.chk_startup,
             )
         )
+        self.chk_startup_animation = MacToggle()
+        card_win.add_row(
+            SettingRow(
+                "Opening Animation",
+                "Play a short hello from Sorty when you open the app. Click or press any key to skip it.",
+                controls=self.chk_startup_animation,
+            )
+        )
         self.chk_context_menu = MacToggle()
         card_win.add_row(
             SettingRow(
@@ -2867,6 +2882,7 @@ class MainWindow(QMainWindow):
             self.chk_notifications,
             self.chk_quick_switcher,
             self.chk_startup,
+            self.chk_startup_animation,
             self.chk_context_menu,
             self.chk_check_updates,
         ):
@@ -3450,6 +3466,7 @@ class MainWindow(QMainWindow):
         self.chk_type_subfolders.setChecked(cfg.use_type_subfolders)
         self.chk_notifications.setChecked(cfg.notifications_enabled)
         self.chk_check_updates.setChecked(cfg.check_for_updates)
+        self.chk_startup_animation.setChecked(cfg.startup_animation)
         self.spin_ribbon_timeout.setValue(max(1.0, min(30.0, float(cfg.ribbon_timeout_seconds))))
         self.spin_ribbon_timeout.setEnabled(cfg.notifications_enabled)
         self.chk_quick_switcher.setChecked(cfg.quick_switcher_enabled)
@@ -3933,6 +3950,44 @@ class MainWindow(QMainWindow):
         self.banner.show_message(msg, kind="info")
         self.lbl_footer.setText(msg)
 
+    def play_startup_splash(self) -> bool:
+        """Play Sorty's opening animation over the window, once. Returns True if it plays.
+
+        Only for a window people opened themselves: the tray start never calls this.
+        Off in Settings, with reduced motion, and under tests.
+        """
+        if self._splash is not None or getattr(self, "_splash_played", False):
+            return False
+        self._splash_played = True
+        if not self.service.config.startup_animation:
+            return False
+        splash = StartupSplash(self)
+        self._splash = splash
+        splash.finished.connect(self._on_splash_finished)
+        return splash.play()
+
+    def _on_splash_finished(self) -> None:
+        self._splash = None
+        if not self._first_run_prompted and not self.service.config.tutorial_completed and self.isVisible():
+            QTimer.singleShot(150, self._maybe_show_first_run_walkthrough)
+
+    def play_sorty_egg(self, scene: str) -> None:
+        """Easter eggs: "benchy" (typed in the tester) and "flip" (the arrow-key code)."""
+        if self._splash is not None:
+            return
+        if not shiboken6.isValid(self._sorty_stage):
+            return
+        self._sorty_stage.play(scene)
+        if shiboken6.isValid(self.header_mascot):
+            self.header_mascot.celebrate(2600 if scene == "flip" else 3800)
+        msg = (
+            "Secret found! Sorty printed a Benchy. No supports needed."
+            if scene == "benchy"
+            else "Secret found! Sorty did a backflip."
+        )
+        self.banner.show_message(msg, kind="success")
+        self.lbl_footer.setText(msg)
+
     def trigger_easter_egg(self, *, from_tester: bool = False) -> None:
         """Activate Sorty Party Mode + confetti celebration Easter Egg."""
         if getattr(self, "_in_easter_egg", False):
@@ -4065,6 +4120,7 @@ class MainWindow(QMainWindow):
         cfg.use_type_subfolders = self.chk_type_subfolders.isChecked()
         cfg.notifications_enabled = self.chk_notifications.isChecked()
         cfg.check_for_updates = self.chk_check_updates.isChecked()
+        cfg.startup_animation = self.chk_startup_animation.isChecked()
         cfg.ribbon_timeout_seconds = float(self.spin_ribbon_timeout.value())
         self._preview_toast_mgr.default_duration_ms = int(cfg.ribbon_timeout_seconds * 1000)
         cfg.quick_switcher_enabled = self.chk_quick_switcher.isChecked()
@@ -4345,6 +4401,8 @@ class MainWindow(QMainWindow):
     def _maybe_show_first_run_walkthrough(self) -> None:
         if self._first_run_prompted or os.environ.get("PYTEST_CURRENT_TEST"):
             return
+        if self._splash is not None:
+            return  # asked again when the opening animation ends
         self._first_run_prompted = True
         if not self.service.config.tutorial_completed and self.isVisible():
             self.open_first_run_setup()
@@ -4454,6 +4512,8 @@ class MainWindow(QMainWindow):
         self._fit_to_window()
         if hasattr(self, "_confetti") and self._confetti.isVisible():
             self._confetti.setGeometry(self.rect())
+        if hasattr(self, "_sorty_stage") and self._sorty_stage.isVisible():
+            self._sorty_stage.setGeometry(self.rect())
 
     def closeEvent(self, event) -> None:
         breathe(self.lbl_status_dot, False)

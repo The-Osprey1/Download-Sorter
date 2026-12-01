@@ -141,6 +141,11 @@ def build_ipc_handler(
             return {"ok": True, "paused": service.paused, "watch_root": str(service.watch_root)}
         if cmd == "show_window":
             on_show_window()
+            # Opening the app again while it runs in the tray counts as opening it by
+            # hand, so the opening animation plays the first time.
+            play_splash = getattr(window, "play_startup_splash", None)
+            if callable(play_splash):
+                play_splash()
             return {"ok": True}
         if cmd == "setup_chrome":
             on_show_window()
@@ -404,6 +409,9 @@ def run_app(
             logging.debug("Could not sync Chrome Native Messaging host on startup: %s", exc)
     if show_window:
         _present_window(window)
+        # Only when someone opened the app: never for the quiet start with Windows.
+        if not setup_chrome:
+            window.play_startup_splash()
     if setup_chrome:
         QTimer.singleShot(1500, window.open_chrome_setup_when_ready)
 
