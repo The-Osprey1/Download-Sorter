@@ -168,12 +168,15 @@ def test_identical_file_arriving_at_the_name_still_goes_to_duplicates(tmp_path: 
 def test_watcher_and_move_to_racing_on_threads_keep_both(app_paths: AppPaths, monkeypatch) -> None:  # noqa: ANN001
     """The watcher's sorting path and Activity's Move to… at the same moment."""
     root = app_paths.downloads_dir
-    svc = _service(app_paths, Config.new_install())
+    cfg = Config.new_install()
+    cfg.rules.insert(0, Rule(id="inv", name="Invoices", destination="Invoices", keywords=["invoice"]))
+    svc = _service(app_paths, cfg)
     try:
         loose = _write(root / "invoice.pdf", b"loose download")
         sorted_dir = root / "Images"
         other = _write(sorted_dir / "invoice.pdf", b"already sorted, different")
         target = _dest(svc.config, "invoice.pdf")
+        assert target == "Invoices"
         barrier = threading.Barrier(2, timeout=5)
         real_commit = fs_ops._commit_no_clobber
         waited: set[int] = set()
@@ -193,6 +196,7 @@ def test_watcher_and_move_to_racing_on_threads_keep_both(app_paths: AppPaths, mo
         t2.start()
         t1.join(10)
         t2.join(10)
+        monkeypatch.setattr(fs_ops, "_commit_no_clobber", real_commit)
         dest_dir = root.joinpath(*target.split("\\"))
         contents = sorted(p.read_bytes() for p in dest_dir.iterdir() if p.is_file())
         assert contents == [b"already sorted, different", b"loose download"]
@@ -528,6 +532,7 @@ def test_sheet_drops_a_preview_for_old_input_and_after_closing(app_paths: AppPat
     sheet._update_preview()
     first = pending.pop(0)
     sheet.project_words.setText("shade")  # the input changes before the first result is back
+    sheet._update_preview()
     first_key, first_plan = first[0]()
     first[1]((first_key, first_plan))
     assert sheet._plan_key != ("project", "projects\\desk lamp", ("shade",))
@@ -623,12 +628,12 @@ def test_new_files_saved_inside_projects_stay_put(app_paths: AppPaths) -> None:
 def test_make_it_a_project_keeps_independent_rules(app_paths: AppPaths) -> None:
     cfg = fd.add_folder(Config.new_install(), "Desk Lamp", "", fd.FolderCues(keywords=["lamp"])).config
     cfg.rules.insert(0, Rule(id="site", name="From the shop", destination="Desk Lamp", domains=["lampshop.example"]))
-    cfg.rules.insert(0, Rule(id="ren", name="Renamed", destination="Desk Lamp", keywords=["bulb"], rename_template="{name}-bulb"))
+    cfg.rules.insert(0, Rule(id="ren", name="Renamed", destination="Desk Lamp", keywords=["bulb"], rename_template="{stem}-bulb"))
     cfg.rules.insert(0, Rule(id="same", name="Same words", destination="Desk Lamp", keywords=["lamp"]))
     change = fd.make_project(cfg, "Desk Lamp")
     by_id = {r.id: r for r in change.config.rules}
     assert by_id["site"].destination == "Projects\\Desk Lamp"
-    assert by_id["ren"].destination == "Projects\\Desk Lamp" and by_id["ren"].rename_template == "{name}-bulb"
+    assert by_id["ren"].destination == "Projects\\Desk Lamp" and by_id["ren"].rename_template == "{stem}-bulb"
     assert "same" not in by_id, "a rule that only repeats the project words goes"
 
 
@@ -637,8 +642,9 @@ def test_tidy_accepting_a_suggestion_keeps_rename_and_unzip(app_paths: AppPaths)
     cfg = Config.new_install()
     cfg.rules.insert(
         0,
-        Rule(id="kit", name="Kits", destination="Kits", keywords=["kit"], rename_template="kit-{name}", auto_unzip=True),
+        Rule(id="kit", name="Kits", destination="Kits", keywords=["kit"], rename_template="kit-{stem}", auto_unzip=True),
     )
+    cfg.settle_seconds = 0  # the file's change time can't be set back in a test
     svc = _service(app_paths, cfg)
     try:
         z = root / "lamp kit.zip"

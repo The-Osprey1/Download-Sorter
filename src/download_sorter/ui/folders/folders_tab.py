@@ -2253,6 +2253,7 @@ class FoldersTab(QWidget):
             op.pending = True
         if change is not None and change.project_move:
             # The window saves ``change.config`` once the folder has really moved.
+            self.last_undo = self.undo_for(op.op_id)
             self.disk_change_requested.emit(change)
             self.refresh()
             return

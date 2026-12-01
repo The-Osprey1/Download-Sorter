@@ -1365,7 +1365,7 @@ class SorterService:
             decision = evaluate(cand, cfg, include_trace=False)
             if decision.action != "move" or decision.relative_dest is None:
                 continue
-            dest_folder = "/".join(p for p in Path(decision.relative_dest).parent.parts if p not in ("", ".")).lower()
+            dest_folder = move_plan.rel_folder(decision.relative_dest).replace("\\", "/").lower()
             if not any(dest_folder == w or dest_folder.startswith(w + "/") for w in wants):
                 continue
             if dest_folder == from_rel.replace("\\", "/").lower():
@@ -1984,7 +1984,7 @@ class SorterService:
             if picked is not None and not nested:
                 routed = evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
                 routed_folder = (
-                    "\\".join(p for p in Path(routed.relative_dest).parent.parts if p not in ("", "."))
+                    move_plan.rel_folder(routed.relative_dest)
                     if routed.action == "move" and routed.relative_dest is not None
                     else None
                 )

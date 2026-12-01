@@ -742,7 +742,10 @@ def execute_move(
         # move was allowed to touch: leave it alone.
         logging.warning("Not moving %s: it is outside the watched folder", src)
         return None
-    planned_dest = (watch_root / decision.relative_dest).resolve()
+    # Settings write folders with backslashes (Windows); split on both so a path
+    # means the same folder on any system.
+    rel_parts = [p for p in re.split(r"[\\/]", str(decision.relative_dest)) if p not in ("", ".")]
+    planned_dest = watch_root.joinpath(*rel_parts).resolve()
     if not is_under_watch_root(planned_dest, watch_root):
         # Last line of defence: settings are cleaned when they load (dest.py), so
         # this only trips on a hand-made decision. Never move a file out of the folder.

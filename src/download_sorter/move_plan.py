@@ -66,7 +66,7 @@ class PlannedMove:
         rel = self.decision.relative_dest
         if rel is None:
             return ""
-        return "\\".join(p for p in Path(rel).parent.parts if p not in ("", "."))
+        return rel_folder(rel)
 
     @property
     def dest_name(self) -> str:
@@ -110,6 +110,12 @@ class MovePlan:
                 out.held.append(m)
                 seen.add(m.src.lower())
         return out
+
+
+def rel_folder(rel_dest: object) -> str:
+    """The folder of a relative destination, with backslashes, on any system."""
+    parts = str(rel_dest).replace("/", "\\").split("\\")[:-1]
+    return "\\".join(p for p in parts if p not in ("", "."))
 
 
 def crumb(rel: str, *, top: str = "Downloads") -> str:
