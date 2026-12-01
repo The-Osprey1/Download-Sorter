@@ -588,8 +588,47 @@ def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> Q
         p.drawRoundedRect(QRectF(5.6, 2.6, 7.4, 8.6), 1.4, 1.4)
         p.setBrush(QColor("#1C1C1E"))
         p.drawRoundedRect(QRectF(3.0, 5.2, 7.4, 8.6), 1.4, 1.4)
+    elif name == "bell":
+        path = QPainterPath()
+        path.moveTo(3.5, 11.5)
+        path.lineTo(4.5, 10.2)
+        path.lineTo(4.5, 7.0)
+        path.cubicTo(4.5, 4.6, 6.0, 2.8, 8.0, 2.8)
+        path.cubicTo(10.0, 2.8, 11.5, 4.6, 11.5, 7.0)
+        path.lineTo(11.5, 10.2)
+        path.lineTo(12.5, 11.5)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QPointF(6.6, 13.6), QPointF(9.4, 13.6))
+    elif name == "globe":
+        p.drawEllipse(QRectF(2.5, 2.5, 11.0, 11.0))
+        p.drawEllipse(QRectF(5.6, 2.5, 4.8, 11.0))
+        p.drawLine(QPointF(2.5, 8.0), QPointF(13.5, 8.0))
+    elif name == "archive":
+        p.drawRoundedRect(QRectF(2.5, 3.0, 11.0, 3.2), 1.0, 1.0)
+        p.drawRoundedRect(QRectF(3.5, 6.2, 9.0, 7.3), 1.0, 1.0)
+        p.drawLine(QPointF(6.5, 8.8), QPointF(9.5, 8.8))
 
     p.end()
+    return QIcon(px)
+
+
+def make_icon_tile(name: str, tile_hex: str, size: int = 22) -> QIcon:
+    """A white glyph on a rounded colored square, like the icons in a settings sidebar."""
+    px = QPixmap(size * 2, size * 2)
+    px.setDevicePixelRatio(2.0)
+    px.fill(Qt.GlobalColor.transparent)
+    p = QPainter(px)
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(tile_hex))
+        p.drawRoundedRect(QRectF(0.0, 0.0, float(size), float(size)), size * 0.26, size * 0.26)
+        glyph = max(10, int(size * 0.62))
+        offset = (size - glyph) / 2.0
+        p.drawPixmap(QPointF(offset, offset), make_vector_icon(name, "#FFFFFF", glyph).pixmap(glyph, glyph))
+    finally:
+        p.end()
     return QIcon(px)
 
 
@@ -828,7 +867,7 @@ class SortyMascotWidget(QWidget):
         "Delete New sends the new copy to the Recycle Bin, so you can still get it back.",
         "Moved a file yourself? I'll ask “Just this file, or always?”. Pick Always and it becomes a rule.",
         "Changed your mind? Undo puts files back exactly where they were. Activity keeps every move.",
-        "Your rules live in Settings › Rules & Projects, written as plain sentences you can change.",
+        "Your rules live in Settings › Rules and projects, written as plain sentences you can change.",
         "Press + on the Folders screen to make a folder. I'll create it in Downloads for you.",
         "Drag a folder onto another folder to put it inside. The blue outline shows where it will land.",
         "Not sure where a file would go? Type its name in “Where would a file go?” at the top left.",

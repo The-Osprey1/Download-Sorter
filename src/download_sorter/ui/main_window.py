@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
@@ -101,12 +101,14 @@ from download_sorter.ui.motion import (
     install_global_button_feedback,
     fade_in,
     flash_rows,
+    flash_routed_widget,
     make_badge as _make_badge,
     make_vector_icon,
     play_window_open_animation,
     slide_toggle,
 )
 from download_sorter.ui.theme import STYLESHEET
+from download_sorter.ui.settings_search import SettingsEntry, match_settings
 from download_sorter.ui.toasts import ToastManager
 from download_sorter.ui.workers import run_async
 
@@ -2371,13 +2373,13 @@ class MainWindow(QMainWindow):
     def _build_settings_tab(self) -> QWidget:
         from PySide6.QtWidgets import QStackedWidget
 
+        from download_sorter.ui.motion import make_icon_tile
         from download_sorter.ui.settings_widgets import (
             DependentSubGroup,
             MacToggle,
             SettingCard,
             SettingRow,
         )
-        from download_sorter.ui.theme import PALETTE
 
         container = QWidget()
         container.setObjectName("PreferencesRoot")
@@ -2386,31 +2388,49 @@ class MainWindow(QMainWindow):
         root_h.setSpacing(14)
 
         # ------------------------------------------------------------------
-        # Native 2-Pane Sidebar (Apple System Settings / Windows 11 Fluent)
+        # Sidebar: search box, one row per section, and a quiet "saved" note.
+        # Every change saves by itself, so there is no Save button.
         # ------------------------------------------------------------------
         sidebar = QFrame()
         sidebar.setObjectName("SurfaceCard")
-        sidebar.setFixedWidth(scaled_px(190))
+        sidebar.setFixedWidth(scaled_px(212))
         sb_layout = QVBoxLayout(sidebar)
         sb_layout.setContentsMargins(8, 10, 8, 10)
-        sb_layout.setSpacing(4)
+        sb_layout.setSpacing(3)
 
-        lbl_nav = QLabel("SETTINGS")
-        lbl_nav.setStyleSheet(
-            "color: #636366; font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px; padding: 2px 8px 6px 8px;"
+        self.edit_settings_search = QLineEdit()
+        self.edit_settings_search.setPlaceholderText("Search settings")
+        self.edit_settings_search.setAccessibleName("Search settings")
+        self.edit_settings_search.setToolTip("Type a word, like zip, alert or Windows, to find a setting")
+        self.edit_settings_search.setClearButtonEnabled(True)
+        self.edit_settings_search.addAction(
+            make_vector_icon("search", "#8E8E93", 14), QLineEdit.ActionPosition.LeadingPosition
         )
-        sb_layout.addWidget(lbl_nav)
+        from PySide6.QtWidgets import QToolButton
 
-        self._prefs_nav_keys = ("general", "rules", "sorting", "notifications", "advanced")
+        for tool_btn in self.edit_settings_search.findChildren(QToolButton):
+            action = tool_btn.defaultAction()
+            is_clear = action is not None and action.objectName() == "_q_qlineeditclearaction"
+            tool_btn.setAccessibleName("Clear search" if is_clear else "Search")
+            tool_btn.setToolTip("Clear search" if is_clear else "Search settings")
+        self.edit_settings_search.textChanged.connect(self._on_settings_search)
+        sb_layout.addWidget(self.edit_settings_search)
+        sb_layout.addSpacing(6)
+
+        self._prefs_nav_keys = ("general", "sorting", "rules", "special", "alerts", "chrome", "backup")
         nav_items = [
-            ("general", "General", "folder"),
-            ("rules", "Rules && Projects", "bolt"),
-            ("sorting", "Sorting && Holds", "layers"),
-            ("notifications", "Alerts && Browser", "bolt"),
-            ("advanced", "Advanced", "settings"),
+            ("general", "General", "settings", "#8E8E93"),
+            ("sorting", "Sorting", "folder", "#0A84FF"),
+            ("rules", "Rules and projects", "rules", "#AF52DE"),
+            ("special", "ZIP and 3D files", "archive", "#C76A00"),
+            ("alerts", "Alerts and shortcuts", "bell", "#E0352B"),
+            ("chrome", "Chrome", "globe", "#1F9D45"),
+            ("backup", "Backup and updates", "refresh", "#3A7BD5"),
         ]
+        self._prefs_titles = {key: label for key, label, _i, _c in nav_items}
         self._prefs_nav_buttons: dict[str, QPushButton] = {}
         self._prefs_stack = QStackedWidget()
+        self._prefs_scrolls: dict[str, QScrollArea] = {}
 
         def _make_scroll_page(title: str, subtitle: str) -> tuple[QScrollArea, QVBoxLayout]:
             sc = QScrollArea()
@@ -2428,20 +2448,22 @@ class MainWindow(QMainWindow):
             vp = QWidget()
             vp.setObjectName("SettingsViewport")
             outer = QHBoxLayout(vp)
-            outer.setContentsMargins(2, 0, 8, 14)
+            outer.setContentsMargins(6, 4, 10, 16)
             col = QWidget()
-            col.setMaximumWidth(860)
+            col.setMaximumWidth(720)
             vl = QVBoxLayout(col)
             vl.setContentsMargins(0, 0, 0, 0)
-            vl.setSpacing(12)
+            vl.setSpacing(16)
 
             hdr = QVBoxLayout()
-            hdr.setSpacing(2)
+            hdr.setSpacing(3)
             t_lbl = QLabel(title)
-            t_lbl.setStyleSheet("color: #F5F5F7; font-size: 16px; font-weight: 700;")
+            t_lbl.setObjectName("SettingsPageTitle")
+            t_lbl.setStyleSheet("color: #F5F5F7; font-size: 20px; font-weight: 700;")
             s_lbl = QLabel(subtitle)
             s_lbl.setObjectName("MutedText")
             s_lbl.setWordWrap(True)
+            s_lbl.setVisible(bool(subtitle))
             hdr.addWidget(t_lbl)
             hdr.addWidget(s_lbl)
             vl.addLayout(hdr)
@@ -2452,55 +2474,35 @@ class MainWindow(QMainWindow):
             return sc, vl
 
         # ==================================================================
-        # Page 1: General (Watched Folder, Sorting Behavior, Startup)
+        # General: the main switch, which folders, and Windows start-up
         # ==================================================================
-        page_general, lay_gen = _make_scroll_page(
-            "General",
-            "Choose what folders to organize and how Download Sorter runs with Windows.",
-        )
+        page_general, lay_gen = _make_scroll_page("General", "Which folders get sorted, and how the app starts.")
 
-        card_watch = SettingCard(
-            "Watched Folder",
-            "Primary folder monitored for incoming downloads.",
-        )
+        card_main = SettingCard("Automatic sorting")
         self.chk_auto_sort = MacToggle()
-        card_watch.add_row(
-            SettingRow(
-                "Automatic Sorting",
-                "Sort new downloads automatically in the background.",
-                controls=self.chk_auto_sort,
-            )
+        row_auto = SettingRow(
+            "Sort new downloads automatically",
+            "New files are filed as soon as they finish downloading. Turn off to pause.",
+            controls=self.chk_auto_sort,
+            search_words="pause watch on off",
         )
+        row_auto.lbl_title.setStyleSheet("font-size: 14px; font-weight: 600; color: #F5F5F7; background: transparent;")
+        card_main.add_row(row_auto)
+        lay_gen.addWidget(card_main)
 
-        self.chk_auto_align_existing = MacToggle()
-        card_watch.add_row(
-            SettingRow(
-                "Tidy Existing Files When Folders Change",
-                "Automatically organize existing loose files in Downloads whenever your rules change.",
-                controls=self.chk_auto_align_existing,
-            )
-        )
-        self.chk_sort_subfolders = MacToggle()
-        self.chk_sort_subfolders.setAccessibleName("Sort new files in folders inside Downloads")
-        card_watch.add_row(
-            SettingRow(
-                "Sort New Files in Folders Inside Downloads",
-                "When an app saves a new file into the wrong folder inside Downloads, move it to the right one. "
-                "Files you move yourself, and folders of your own, are left alone.",
-                controls=self.chk_sort_subfolders,
-            )
-        )
-
+        card_folders = SettingCard("Folders to keep tidy")
         self.edit_watch_folder = QLineEdit()
         self.edit_watch_folder.setMinimumWidth(180)
-        btn_browse = InteractiveRibbonBtn("Browse...")
-        btn_browse.setToolTip("Choose which folder Download Sorter monitors and organizes")
+        self.edit_watch_folder.editingFinished.connect(self._autosave_settings)
+        btn_browse = InteractiveRibbonBtn("Change...")
+        btn_browse.setToolTip("Choose which folder Download Sorter keeps tidy")
         btn_browse.clicked.connect(self._browse_watch_folder)
-        card_watch.add_row(
+        card_folders.add_row(
             SettingRow(
-                "Folder to Organize",
-                "Default is your Windows Downloads folder.",
+                "Main folder",
+                "Usually your Downloads folder.",
                 controls=[self.edit_watch_folder, btn_browse],
+                search_words="downloads watch folder organize",
             )
         )
 
@@ -2517,317 +2519,119 @@ class MainWindow(QMainWindow):
         btn_add_extra.clicked.connect(self._browse_extra_folder)
         btn_remove_extra = InteractiveRibbonBtn("Remove")
         btn_remove_extra.setToolTip("Stop tidying the selected folder (files already sorted stay where they are)")
-        btn_remove_extra.clicked.connect(self._remove_extra_folder)
-        card_watch.add_row(
+        btn_remove_extra.clicked.connect(self._remove_extra_folder_and_save)
+        card_folders.add_row(
             SettingRow(
-                "Also Tidy These Folders",
-                "Apply the same rules to extra folders like Desktop or Screenshots.",
+                "Also keep these folders tidy",
+                "The same folders and rules, used on places like Desktop or Screenshots.",
                 controls=[self.list_extra_folders, btn_add_extra, btn_remove_extra],
+                search_words="extra desktop screenshots watch more folders",
             )
         )
+        lay_gen.addWidget(card_folders)
 
-        self.chk_type_subfolders = MacToggle()
-        card_watch.add_row(
-            SettingRow(
-                "File-Type Subfolders",
-                "Group files into tidy subfolders like Documents › PDF or Images › PNG.",
-                controls=self.chk_type_subfolders,
-            )
-        )
-
-        self.combo_fallback = QComboBox()
-        self.combo_fallback.addItem("Put them in an 'Other' folder", "other")
-        self.combo_fallback.addItem("Leave them in Downloads", "leave")
-        card_watch.add_row(
-            SettingRow(
-                "Unrecognized File Types",
-                "What to do when a file doesn't match any rule or common format.",
-                controls=self.combo_fallback,
-            )
-        )
-
-        self.spin_settle = QDoubleSpinBox()
-        self.spin_settle.setRange(0.0, 60.0)
-        self.spin_settle.setSingleStep(0.5)
-        self.spin_settle.setSuffix(" s")
-        card_watch.add_row(
-            SettingRow(
-                "Safety Delay",
-                "Wait briefly after a download finishes before moving it.",
-                controls=self.spin_settle,
-            )
-        )
-        lay_gen.addWidget(card_watch)
-
-        card_win = SettingCard(
-            "Startup & Windows Integration",
-            "Keep Download Sorter ready quietly in the background.",
-        )
+        card_win = SettingCard("With Windows")
         self.chk_startup = MacToggle()
         card_win.add_row(
             SettingRow(
-                "Start at Windows Sign-In",
-                "Launch quietly in the system tray when you sign in.",
+                "Start when I sign in to Windows",
+                "Opens quietly in the tray, next to the clock.",
                 controls=self.chk_startup,
+                search_words="startup boot launch tray",
             )
         )
         self.chk_startup_animation = MacToggle()
         card_win.add_row(
             SettingRow(
-                "Opening Animation",
-                "Play a short hello from Sorty when you open the app. Click or press any key to skip it.",
+                "Play Sorty's hello when the app opens",
+                "A two-second animation. Click or press any key to skip it.",
                 controls=self.chk_startup_animation,
+                search_words="opening animation splash intro",
             )
         )
         self.chk_context_menu = MacToggle()
         card_win.add_row(
             SettingRow(
-                "Explorer Right-Click Menu",
-                "Add 'Sort with Download Sorter' when right-clicking a folder in File Explorer.",
+                "Add “Sort with Download Sorter” to the right-click menu",
+                "Shows when you right-click a folder in File Explorer.",
                 controls=self.chk_context_menu,
+                search_words="context menu explorer right click",
             )
         )
         lay_gen.addWidget(card_win)
         lay_gen.addStretch(1)
 
         # ==================================================================
-        # Page 2: Sorting & Holds (Opt-in Holds/Grouping, Archives)
+        # Sorting: where files go and when they move
         # ==================================================================
-        page_sorting, lay_sort = _make_scroll_page(
-            "Sorting & Holds",
-            "Optional file holds and ZIP files.",
-        )
+        page_sorting, lay_sort = _make_scroll_page("Sorting", "How files are filed, and when they move.")
 
-        card_holds = SettingCard(
-            "Holds (Optional)",
-            "Off by default. Turn this on only if you want to keep new 3D print files in place for a while.",
-        )
-        self.chk_hold_3mf = MacToggle()
-        card_holds.add_row(
+        card_where = SettingCard("Where files go")
+        self.chk_type_subfolders = MacToggle()
+        card_where.add_row(
             SettingRow(
-                "Hold 3D print files (.3MF) before sorting",
-                "Keep new .3MF files at the top of Downloads while you slice them.",
-                controls=self.chk_hold_3mf,
+                "Make a folder for each file type",
+                "For example Documents › PDF and Images › PNG.",
+                controls=self.chk_type_subfolders,
+                search_words="type subfolders extension",
             )
         )
-        hold_sub = DependentSubGroup(self.chk_hold_3mf, collapse_when_off=True)
-        self.spin_hold_days = QSpinBox()
-        self.spin_hold_days.setRange(1, 60)
-        self.spin_hold_days.setSuffix(" days")
-        hold_sub.add_row(
+        self.combo_fallback = QComboBox()
+        self.combo_fallback.addItem("Put them in Other", "other")
+        self.combo_fallback.addItem("Leave them in Downloads", "leave")
+        self.combo_fallback.activated.connect(lambda _i: self._autosave_settings())
+        card_where.add_row(
             SettingRow(
-                "Hold Duration",
-                "Days to keep .3MF files in Downloads before filing them automatically.",
-                controls=self.spin_hold_days,
-                compact=True,
+                "Files the app doesn't recognize",
+                "What happens when no folder or rule fits a file.",
+                controls=self.combo_fallback,
+                search_words="unknown unrecognized other fallback",
             )
         )
-        card_holds.add_row(hold_sub, with_divider=False)
-        lay_sort.addWidget(card_holds)
+        lay_sort.addWidget(card_where)
 
-        card_archives = SettingCard(
-            "Archives",
-            "Safely unpack downloaded .zip archives into their own folders.",
-        )
-        self.chk_auto_unzip_all = MacToggle()
-        card_archives.add_row(
+        card_when = SettingCard("When files move")
+        self.spin_settle = QDoubleSpinBox()
+        self.spin_settle.setRange(0.0, 60.0)
+        self.spin_settle.setDecimals(1)
+        self.spin_settle.setSingleStep(0.5)
+        self.spin_settle.setSuffix(" s")
+        card_when.add_row(
             SettingRow(
-                "Automatically extract .zip archives",
-                "Unpacks sorted .zip files into a subfolder named after the archive. Protected extraction enabled.",
-                controls=self.chk_auto_unzip_all,
+                "Wait after a download finishes",
+                "Gives your browser time to let go of the file.",
+                controls=self.spin_settle,
+                search_words="delay safety seconds settle",
             )
         )
-        zip_sub = DependentSubGroup(self.chk_auto_unzip_all, collapse_when_off=True)
-        self.chk_zip_keep_original = MacToggle()
-        self.chk_zip_keep_original.setToolTip(
-            "Safety guard streams archives in 64 KB chunks, caps expansion at 500 MB / 100:1 ratio, and blocks symlinks & path traversal."
-        )
-        zip_sub.add_row(
+        self.chk_auto_align_existing = MacToggle()
+        card_when.add_row(
             SettingRow(
-                "Keep original .zip alongside extracted folder",
-                "When off, the original .zip is safely moved to Archives › _Extracted.",
-                controls=self.chk_zip_keep_original,
-                compact=True,
+                "Tidy loose files when I change my folders",
+                "Files already in Downloads move into a new or changed folder.",
+                controls=self.chk_auto_align_existing,
+                search_words="existing loose tidy",
             )
         )
-        card_archives.add_row(zip_sub)
-        self.chk_zip_peek = MacToggle()
-        card_archives.add_row(
+        self.chk_sort_subfolders = MacToggle()
+        self.chk_sort_subfolders.setAccessibleName("Sort new files in folders inside Downloads")
+        card_when.add_row(
             SettingRow(
-                "Sort .zip files by what is inside",
-                "A .zip full of STL files goes with your 3D models instead of Archives. The .zip is only looked into, never unpacked.",
-                controls=self.chk_zip_peek,
-            ),
-            with_divider=False,
+                "Fix new files saved into the wrong folder",
+                "When an app saves into a folder inside Downloads. Files you move yourself are left alone.",
+                controls=self.chk_sort_subfolders,
+                search_words="subfolders inside downloads",
+            )
         )
-        lay_sort.addWidget(card_archives)
-
+        lay_sort.addWidget(card_when)
         lay_sort.addStretch(1)
 
         # ==================================================================
-        # Page 3: Notifications & Browser
+        # Rules and projects
         # ==================================================================
-        page_notif, lay_notif = _make_scroll_page(
-            "Alerts & Browser",
-            "Undo alerts, recent-file picker shortcuts, and browser website detection.",
-        )
-
-        card_hud = SettingCard(
-            "Edge Notifications & Quick Switcher",
-            "Brief alerts with 1-click Undo and instant file picking in Open/Upload dialogs.",
-        )
-        self.chk_notifications = MacToggle()
-        card_hud.add_row(
-            SettingRow(
-                "Edge Notifications",
-                "Show a compact alert in the top-right corner with 1-click Undo when files are sorted.",
-                controls=self.chk_notifications,
-            )
-        )
-        notif_sub = DependentSubGroup(self.chk_notifications, collapse_when_off=True)
-        self.spin_ribbon_timeout = QDoubleSpinBox()
-        self.spin_ribbon_timeout.setRange(1.0, 30.0)
-        self.spin_ribbon_timeout.setDecimals(0)
-        self.spin_ribbon_timeout.setSingleStep(1.0)
-        self.spin_ribbon_timeout.setSuffix(" s")
-        self.spin_ribbon_timeout.setFixedWidth(80)
-        self.btn_preview_ribbon = InteractiveRibbonBtn("Preview")
-        self.btn_preview_ribbon.setToolTip("Display a sample alert in the top-right corner")
-        self.btn_preview_ribbon.clicked.connect(self._on_preview_ribbon)
-        self.btn_close_ribbons = InteractiveRibbonBtn("Dismiss All")
-        self.btn_close_ribbons.setObjectName("GhostButton")
-        self.btn_close_ribbons.clicked.connect(self._on_close_all_ribbons)
-        notif_sub.add_row(
-            SettingRow(
-                "Auto-Dismiss && Preview",
-                "Seconds before alerts fade away.",
-                controls=[self.spin_ribbon_timeout, self.btn_preview_ribbon, self.btn_close_ribbons],
-                compact=True,
-            )
-        )
-        card_hud.add_row(notif_sub, with_divider=False)
-
-        self.chk_quick_switcher = MacToggle()
-        card_hud.add_row(
-            SettingRow(
-                "Quick Switcher",
-                "Offer recently sorted files inside Windows Open and Upload dialogs.",
-                controls=self.chk_quick_switcher,
-            )
-        )
-        qs_sub = DependentSubGroup(self.chk_quick_switcher, collapse_when_off=True)
-        self.spin_qs_timeout = QDoubleSpinBox()
-        self.spin_qs_timeout.setRange(10.0, 3600.0)
-        self.spin_qs_timeout.setDecimals(0)
-        self.spin_qs_timeout.setSingleStep(30.0)
-        self.spin_qs_timeout.setSuffix(" s")
-        self.spin_qs_timeout.setFixedWidth(94)
-        self.spin_qs_3d_hours = QDoubleSpinBox()
-        self.spin_qs_3d_hours.setRange(0.5, 72.0)
-        self.spin_qs_3d_hours.setDecimals(1)
-        self.spin_qs_3d_hours.setSingleStep(1.0)
-        self.spin_qs_3d_hours.setSuffix(" hrs")
-        self.spin_qs_3d_hours.setFixedWidth(104)
-        self.edit_qs_hotkey = QLineEdit()
-        self.edit_qs_hotkey.setFixedWidth(78)
-        qs_sub.add_row(
-            SettingRow(
-                "Offer Window && Hotkey",
-                "General seconds, 3D/CAD hours, and keyboard shortcut (e.g. Ctrl+G).",
-                controls=[self.spin_qs_timeout, self.spin_qs_3d_hours, self.edit_qs_hotkey],
-                compact=True,
-            )
-        )
-        card_hud.add_row(qs_sub, with_divider=False)
-        lay_notif.addWidget(card_hud)
-
-        self.lbl_chrome_status = _make_badge("NOT ADDED YET", "neutral")
-        card_chrome = SettingCard(
-            "Chrome Extension",
-            "Lets Chrome save straight into sorted folders so your download bubble stays draggable.",
-            header_right_widget=self.lbl_chrome_status,
-        )
-        chrome_body = QWidget()
-        chrome_col = QVBoxLayout(chrome_body)
-        chrome_col.setContentsMargins(14, 10, 14, 10)
-        chrome_col.setSpacing(8)
-        chrome_row = QHBoxLayout()
-        chrome_row.setSpacing(6)
-        self.btn_add_to_chrome = InteractiveRibbonBtn("Add to Chrome", make_vector_icon("bolt", "#FFFFFF", 13))
-        self.btn_add_to_chrome.setObjectName("PrimaryButton")
-        self.btn_add_to_chrome.setToolTip(
-            "Connects the app, opens Chrome's Extensions page and the extension folder, all in one click"
-        )
-        self.btn_add_to_chrome.clicked.connect(self.open_chrome_setup)
-        self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension Folder", make_vector_icon("folder", "#F5F5F7", 13))
-        self.btn_open_chrome_ext.setObjectName("GhostButton")
-        self.btn_open_chrome_ext.clicked.connect(self._on_open_chrome_extension)
-        self.btn_chrome_guide = InteractiveRibbonBtn("Picture Guide", make_vector_icon("help", "#69E6AD", 14))
-        self.btn_chrome_guide.setToolTip("Step-by-step pictures of adding the extension by hand")
-        self.btn_chrome_guide.clicked.connect(self.open_chrome_walkthrough)
-        chrome_row.addWidget(self.btn_add_to_chrome)
-        chrome_row.addWidget(self.btn_open_chrome_ext)
-        chrome_row.addWidget(self.btn_chrome_guide)
-        chrome_row.addStretch(1)
-        chrome_col.addLayout(chrome_row)
-
-        self.lbl_chrome_hint = QLabel(
-            '<span style="color: #AEAEB2;">One click gets everything ready and opens Chrome. '
-            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
-            f'<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Show me with pictures →</b></a>  '
-            f'<span style="color: #636366;">(Extension ID: {CHROME_EXTENSION_ID})</span>'
-        )
-        self.lbl_chrome_hint.setObjectName("MutedText")
-        self.lbl_chrome_hint.setWordWrap(True)
-        self.lbl_chrome_hint.setOpenExternalLinks(False)
-        self.lbl_chrome_hint.linkActivated.connect(lambda _href: self.open_chrome_walkthrough())
-        chrome_col.addWidget(self.lbl_chrome_hint)
-        card_chrome.add_row(chrome_body)
-        lay_notif.addWidget(card_chrome)
-        lay_notif.addStretch(1)
-
-        # ==================================================================
-        # Page 4: Advanced (Power Tools, Updates, Backup)
-        # ==================================================================
-        page_adv, lay_adv = _make_scroll_page(
-            "Advanced",
-            "Power-user tools, software updates, and portable backups.",
-        )
-        card_adv = SettingCard(
-            "Tools, Updates & Backup",
-            "Optional power tools and configuration portability.",
-        )
-        self.chk_check_updates = MacToggle()
-        self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
-        self.btn_check_updates = InteractiveRibbonBtn("Check Now", make_vector_icon("refresh", "#F5F5F7", 13))
-        self.btn_check_updates.clicked.connect(self._on_check_updates_now)
-        card_adv.add_row(
-            SettingRow(
-                "Automatic Update Checks",
-                "Check GitHub once a day for a newer release.",
-                controls=[self.btn_check_updates, self.chk_check_updates],
-            )
-        )
-
-        self.btn_carry_over_settings = InteractiveRibbonBtn("Import / Carry Over...", make_vector_icon("layers", "#F5F5F7", 13))
-        self.btn_carry_over_settings.clicked.connect(self.open_carry_over_dialog)
-        self.btn_export_setup = InteractiveRibbonBtn("Export Setup...", make_vector_icon("folder", "#F5F5F7", 13))
-        self.btn_export_setup.setObjectName("GhostButton")
-        self.btn_export_setup.clicked.connect(self._export_current_setup)
-        card_adv.add_row(
-            SettingRow(
-                "Backup & Migration",
-                "Import rules from an earlier setup or save your complete configuration to JSON.",
-                controls=[self.btn_carry_over_settings, self.btn_export_setup],
-            ),
-            with_divider=False,
-        )
-        lay_adv.addWidget(card_adv)
-        lay_adv.addStretch(1)
-
         page_rules, lay_rules = _make_scroll_page(
-            "Rules & Projects",
-            "Projects are checked first, then your rules, then the built-in sorting by file type.",
+            "Rules and projects",
+            "Projects are checked first, then your rules, then the file type.",
         )
         from download_sorter.ui.rules_page import RulesPage
 
@@ -2841,20 +2645,314 @@ class MainWindow(QMainWindow):
         lay_rules.addWidget(self.rules_page)
         lay_rules.addStretch(1)
 
-        for pg in (page_general, page_rules, page_sorting, page_notif, page_adv):
-            self._prefs_stack.addWidget(pg)
+        # ==================================================================
+        # ZIP and 3D files (all optional)
+        # ==================================================================
+        page_special, lay_special = _make_scroll_page(
+            "ZIP and 3D files",
+            "Extra care for archives and 3D print files. Each one is off until you turn it on.",
+        )
+        card_archives = SettingCard("ZIP files")
+        self.chk_zip_peek = MacToggle()
+        card_archives.add_row(
+            SettingRow(
+                "Sort a ZIP by what's inside",
+                "A ZIP full of STL files goes with your 3D models. It is only looked into, never unpacked.",
+                controls=self.chk_zip_peek,
+                search_words="zip archive peek inside",
+            )
+        )
+        self.chk_auto_unzip_all = MacToggle()
+        card_archives.add_row(
+            SettingRow(
+                "Unzip automatically",
+                "Unpacks each sorted ZIP into a folder named after it.",
+                controls=self.chk_auto_unzip_all,
+                search_words="zip extract archive unpack",
+            )
+        )
+        zip_sub = DependentSubGroup(self.chk_auto_unzip_all, collapse_when_off=True)
+        self.chk_zip_keep_original = MacToggle()
+        self.chk_zip_keep_original.setToolTip(
+            "Safety guard streams archives in 64 KB chunks, caps expansion at 500 MB / 100:1 ratio, and blocks symlinks & path traversal."
+        )
+        zip_sub.add_row(
+            SettingRow(
+                "Keep the original ZIP",
+                "When off, it moves to Archives › _Extracted.",
+                controls=self.chk_zip_keep_original,
+                compact=True,
+                search_words="zip original keep",
+            )
+        )
+        card_archives.add_row(zip_sub, with_divider=False)
+        lay_special.addWidget(card_archives)
 
-        for idx, (key, label, icon_name) in enumerate(nav_items):
+        card_holds = SettingCard("3D print files")
+        self.chk_hold_3mf = MacToggle()
+        card_holds.add_row(
+            SettingRow(
+                "Keep new .3MF files in Downloads for a while",
+                "Handy while you slice them. They are filed when the time is up.",
+                controls=self.chk_hold_3mf,
+                search_words="3mf 3d print hold slice slicer",
+            )
+        )
+        hold_sub = DependentSubGroup(self.chk_hold_3mf, collapse_when_off=True)
+        self.spin_hold_days = QSpinBox()
+        self.spin_hold_days.setRange(1, 60)
+        self.spin_hold_days.setSuffix(" days")
+        hold_sub.add_row(
+            SettingRow(
+                "Keep .3MF files for",
+                "Days before new .3MF files are filed.",
+                controls=self.spin_hold_days,
+                compact=True,
+                search_words="3mf days hold",
+            )
+        )
+        card_holds.add_row(hold_sub, with_divider=False)
+        lay_special.addWidget(card_holds)
+        lay_special.addStretch(1)
+
+        # ==================================================================
+        # Alerts and shortcuts
+        # ==================================================================
+        page_alerts, lay_alerts = _make_scroll_page(
+            "Alerts and shortcuts",
+            "What you see after a file is sorted, and how to find it again fast.",
+        )
+        card_hud = SettingCard("After a file is sorted")
+        self.chk_notifications = MacToggle()
+        card_hud.add_row(
+            SettingRow(
+                "Show an alert with Undo",
+                "A small card in the top-right corner of the screen.",
+                controls=self.chk_notifications,
+                search_words="notification toast undo popup",
+            )
+        )
+        notif_sub = DependentSubGroup(self.chk_notifications, collapse_when_off=True)
+        self.spin_ribbon_timeout = QDoubleSpinBox()
+        self.spin_ribbon_timeout.setRange(1.0, 30.0)
+        self.spin_ribbon_timeout.setDecimals(0)
+        self.spin_ribbon_timeout.setSingleStep(1.0)
+        self.spin_ribbon_timeout.setSuffix(" s")
+        self.spin_ribbon_timeout.setFixedWidth(80)
+        self.btn_preview_ribbon = InteractiveRibbonBtn("Show a Sample")
+        self.btn_preview_ribbon.setToolTip("Display a sample alert in the top-right corner")
+        self.btn_preview_ribbon.clicked.connect(self._on_preview_ribbon)
+        self.btn_close_ribbons = InteractiveRibbonBtn("Close Alerts")
+        self.btn_close_ribbons.setObjectName("GhostButton")
+        self.btn_close_ribbons.setToolTip("Close every alert that is showing now")
+        self.btn_close_ribbons.clicked.connect(self._on_close_all_ribbons)
+        notif_sub.add_row(
+            SettingRow(
+                "Hide the alert after",
+                "Seconds before an alert fades away.",
+                controls=[self.spin_ribbon_timeout, self.btn_preview_ribbon, self.btn_close_ribbons],
+                compact=True,
+                search_words="alert seconds timeout preview sample",
+            )
+        )
+        card_hud.add_row(notif_sub, with_divider=False)
+        lay_alerts.addWidget(card_hud)
+
+        card_qs = SettingCard("Recent files in Open and Upload windows")
+        self.chk_quick_switcher = MacToggle()
+        card_qs.add_row(
+            SettingRow(
+                "Offer files I just downloaded",
+                "When a website or app asks you to pick a file, the ones just sorted are one click away.",
+                controls=self.chk_quick_switcher,
+                search_words="quick switcher recent open upload dialog",
+            )
+        )
+        qs_sub = DependentSubGroup(self.chk_quick_switcher, collapse_when_off=True)
+        self.edit_qs_hotkey = QLineEdit()
+        self.edit_qs_hotkey.setFixedWidth(90)
+        self.edit_qs_hotkey.editingFinished.connect(self._autosave_settings)
+        qs_sub.add_row(
+            SettingRow(
+                "Keyboard shortcut",
+                "Ctrl or Alt plus a letter, number or F-key, like Ctrl+G.",
+                controls=self.edit_qs_hotkey,
+                compact=True,
+                search_words="hotkey shortcut keyboard",
+            )
+        )
+        self.spin_qs_timeout = QDoubleSpinBox()
+        self.spin_qs_timeout.setRange(10.0, 3600.0)
+        self.spin_qs_timeout.setDecimals(0)
+        self.spin_qs_timeout.setSingleStep(30.0)
+        self.spin_qs_timeout.setSuffix(" s")
+        self.spin_qs_timeout.setFixedWidth(94)
+        qs_sub.add_row(
+            SettingRow(
+                "Offer recent files for",
+                "Seconds after a file was sorted.",
+                controls=self.spin_qs_timeout,
+                compact=True,
+                search_words="seconds recent",
+            )
+        )
+        self.spin_qs_3d_hours = QDoubleSpinBox()
+        self.spin_qs_3d_hours.setRange(0.5, 72.0)
+        self.spin_qs_3d_hours.setDecimals(1)
+        self.spin_qs_3d_hours.setSingleStep(1.0)
+        self.spin_qs_3d_hours.setSuffix(" hrs")
+        self.spin_qs_3d_hours.setFixedWidth(104)
+        qs_sub.add_row(
+            SettingRow(
+                "Offer 3D and CAD files for",
+                "Longer, since you often open them in a slicer later.",
+                controls=self.spin_qs_3d_hours,
+                compact=True,
+                search_words="3d cad hours slicer",
+            )
+        )
+        card_qs.add_row(qs_sub, with_divider=False)
+        lay_alerts.addWidget(card_qs)
+        lay_alerts.addStretch(1)
+
+        # ==================================================================
+        # Chrome
+        # ==================================================================
+        page_chrome, lay_chrome = _make_scroll_page(
+            "Chrome",
+            "Let Chrome save straight into the right folder, so the download bubble still works.",
+        )
+        self.lbl_chrome_status = _make_badge("NOT ADDED YET", "neutral")
+        card_chrome = SettingCard("Chrome extension", header_right_widget=self.lbl_chrome_status)
+        chrome_body = QWidget()
+        chrome_col = QVBoxLayout(chrome_body)
+        chrome_col.setContentsMargins(14, 10, 14, 10)
+        chrome_col.setSpacing(8)
+        chrome_row = QHBoxLayout()
+        chrome_row.setSpacing(6)
+        self.btn_add_to_chrome = InteractiveRibbonBtn("Add to Chrome", make_vector_icon("bolt", "#FFFFFF", 13))
+        self.btn_add_to_chrome.setObjectName("PrimaryButton")
+        self.btn_add_to_chrome.setToolTip(
+            "Connects the app, opens Chrome's Extensions page and the extension folder, all in one click"
+        )
+        self.btn_add_to_chrome.clicked.connect(self.open_chrome_setup)
+        self.btn_chrome_guide = InteractiveRibbonBtn("Show Me with Pictures", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide.setToolTip("Step-by-step pictures of adding the extension by hand")
+        self.btn_chrome_guide.clicked.connect(self.open_chrome_walkthrough)
+        self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension Folder", make_vector_icon("folder", "#F5F5F7", 13))
+        self.btn_open_chrome_ext.setObjectName("GhostButton")
+        self.btn_open_chrome_ext.setToolTip("Open the folder Chrome asks for when you add the extension by hand")
+        self.btn_open_chrome_ext.clicked.connect(self._on_open_chrome_extension)
+        chrome_row.addWidget(self.btn_add_to_chrome)
+        chrome_row.addWidget(self.btn_chrome_guide)
+        chrome_row.addWidget(self.btn_open_chrome_ext)
+        chrome_row.addStretch(1)
+        chrome_col.addLayout(chrome_row)
+
+        self.lbl_chrome_hint = QLabel(
+            '<span style="color: #AEAEB2;">One click gets everything ready and opens Chrome. '
+            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
+            f'<span style="color: #8E8E93;">(Extension ID: {CHROME_EXTENSION_ID})</span>'
+        )
+        self.lbl_chrome_hint.setObjectName("MutedText")
+        self.lbl_chrome_hint.setWordWrap(True)
+        chrome_col.addWidget(self.lbl_chrome_hint)
+        card_chrome.add_row(chrome_body)
+        lay_chrome.addWidget(card_chrome)
+        lay_chrome.addStretch(1)
+
+        # ==================================================================
+        # Backup and updates
+        # ==================================================================
+        page_backup, lay_backup = _make_scroll_page(
+            "Backup and updates",
+            "Keep the app up to date, and take your setup to another PC.",
+        )
+        card_updates = SettingCard("Updates")
+        self.chk_check_updates = MacToggle()
+        self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
+        self.btn_check_updates = InteractiveRibbonBtn("Check Now", make_vector_icon("refresh", "#F5F5F7", 13))
+        self.btn_check_updates.clicked.connect(self._on_check_updates_now)
+        card_updates.add_row(
+            SettingRow(
+                "Check for updates once a day",
+                "Asks GitHub for a newer version. Nothing about your files is sent.",
+                controls=[self.btn_check_updates, self.chk_check_updates],
+                search_words="update version github",
+            )
+        )
+        lay_backup.addWidget(card_updates)
+
+        card_setup = SettingCard("Your setup")
+        self.btn_export_setup = InteractiveRibbonBtn("Save...", make_vector_icon("folder", "#F5F5F7", 13))
+        self.btn_export_setup.setToolTip("Save your folders, rules and settings to one file")
+        self.btn_export_setup.clicked.connect(self._export_current_setup)
+        card_setup.add_row(
+            SettingRow(
+                "Save my setup to a file",
+                "Folders, rules and settings, in one file you can keep.",
+                controls=self.btn_export_setup,
+                search_words="export backup json",
+            )
+        )
+        self.btn_carry_over_settings = InteractiveRibbonBtn("Bring In...", make_vector_icon("layers", "#F5F5F7", 13))
+        self.btn_carry_over_settings.setToolTip("Bring in a saved setup, or one from an earlier version of Download Sorter")
+        self.btn_carry_over_settings.clicked.connect(self.open_carry_over_dialog)
+        card_setup.add_row(
+            SettingRow(
+                "Bring in a setup",
+                "From a saved file or an earlier version of Download Sorter.",
+                controls=self.btn_carry_over_settings,
+                search_words="import carry over migrate restore",
+            )
+        )
+        lay_backup.addWidget(card_setup)
+        lay_backup.addStretch(1)
+
+        # ==================================================================
+        # Search results (shown while the search box has text)
+        # ==================================================================
+        page_search, lay_search = _make_scroll_page("Search", "")
+        self._settings_search_title = page_search.widget().findChild(QLabel, "SettingsPageTitle")
+        self._settings_results_card = QFrame()
+        self._settings_results_card.setObjectName("Card")
+        self._settings_results_layout = QVBoxLayout(self._settings_results_card)
+        self._settings_results_layout.setContentsMargins(0, 4, 0, 4)
+        self._settings_results_layout.setSpacing(0)
+        lay_search.addWidget(self._settings_results_card)
+        self.lbl_settings_no_results = QLabel("No setting matches. Try a word like zip, alert or Windows.")
+        self.lbl_settings_no_results.setObjectName("MutedText")
+        lay_search.addWidget(self.lbl_settings_no_results)
+        lay_search.addStretch(1)
+        self._settings_result_buttons: list[QPushButton] = []
+
+        pages = {
+            "general": page_general,
+            "sorting": page_sorting,
+            "rules": page_rules,
+            "special": page_special,
+            "alerts": page_alerts,
+            "chrome": page_chrome,
+            "backup": page_backup,
+        }
+        for key in self._prefs_nav_keys:
+            self._prefs_scrolls[key] = pages[key]
+            self._prefs_stack.addWidget(pages[key])
+        self._prefs_search_page = page_search
+        self._prefs_stack.addWidget(page_search)
+
+        for key, label, icon_name, tile in nav_items:
             btn = QPushButton(label)
-            btn.setIcon(make_vector_icon(icon_name, "#AEAEB2", 14))
+            btn.setIcon(make_icon_tile(icon_name, tile, 20))
+            btn.setIconSize(QSize(20, 20))
             btn.setCheckable(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"Show the {label} settings")
             btn.setStyleSheet(
-                "QPushButton { text-align: left; padding: 8px 10px; border-radius: 8px; "
-                "border: 1px solid transparent; background: transparent; color: #AEAEB2; font-size: 12.5px; font-weight: 500; }"
-                "QPushButton:hover { background-color: rgba(255, 255, 255, 0.05); color: #F5F5F7; }"
-                "QPushButton:checked { background-color: rgba(59, 130, 246, 0.16); "
-                "border: 1px solid rgba(59, 130, 246, 0.35); color: #F5F5F7; font-weight: 600; }"
+                "QPushButton { text-align: left; padding: 6px 8px; border-radius: 8px; "
+                "border: 1px solid transparent; background: transparent; color: #E5E5EA; font-size: 12.5px; font-weight: 500; }"
+                "QPushButton:hover { background-color: rgba(255, 255, 255, 0.06); color: #F5F5F7; }"
+                "QPushButton:checked { background-color: #0A84FF; color: #FFFFFF; font-weight: 600; }"
             )
             btn.clicked.connect(lambda _c=False, k=key: self.select_preferences_section(k))
             self._prefs_nav_buttons[key] = btn
@@ -2862,14 +2960,18 @@ class MainWindow(QMainWindow):
 
         sb_layout.addStretch(1)
 
-        # Save CTA pinned quietly at bottom of sidebar (toggles also auto-apply on user click)
-        btn_save = InteractiveRibbonBtn("Save Settings", make_vector_icon("check", "#FFFFFF", 13))
-        btn_save.setObjectName("PrimaryButton")
-        btn_save.setToolTip("Apply and save all Preferences to disk")
-        btn_save.clicked.connect(self._save_settings_form)
-        sb_layout.addWidget(btn_save)
+        # Everything saves the moment it changes; this note says so.
+        self.lbl_prefs_saved = QLabel()
+        self.lbl_prefs_saved.setObjectName("MutedText")
+        self.lbl_prefs_saved.setWordWrap(True)
+        self.lbl_prefs_saved.setStyleSheet("font-size: 11.5px; padding: 6px 8px;")
+        sb_layout.addWidget(self.lbl_prefs_saved)
+        self._prefs_saved_timer = QTimer(self)
+        self._prefs_saved_timer.setSingleShot(True)
+        self._prefs_saved_timer.timeout.connect(lambda: self._show_prefs_saved(False))
+        self._show_prefs_saved(False)
 
-        # Instant-apply when user clicks any toggle switch directly (programmatic setChecked is unaffected)
+        # Switches save on click (programmatic setChecked is unaffected).
         for sw in (
             self.chk_auto_sort,
             self.chk_auto_align_existing,
@@ -2888,20 +2990,136 @@ class MainWindow(QMainWindow):
         ):
             sw.clicked.connect(self._save_settings_form)
 
+        # Number boxes save a moment after they stop changing. Values the app
+        # puts there itself match what is saved, so they write nothing.
+        self._settings_autosave_timer = QTimer(self)
+        self._settings_autosave_timer.setSingleShot(True)
+        self._settings_autosave_timer.setInterval(700)
+        self._settings_autosave_timer.timeout.connect(self._autosave_settings)
+        for spin in (
+            self.spin_settle,
+            self.spin_hold_days,
+            self.spin_ribbon_timeout,
+            self.spin_qs_timeout,
+            self.spin_qs_3d_hours,
+        ):
+            spin.valueChanged.connect(lambda _v: self._settings_autosave_timer.start())
+
         root_h.addWidget(sidebar)
         root_h.addWidget(self._prefs_stack, 1)
         self.select_preferences_section("general")
-        _ = PALETTE  # keep local import crisp
         return container
 
+    # Older names for sections, still used by links elsewhere in the app.
+    _PREFS_SECTION_ALIASES = {
+        "notifications": "alerts",
+        "advanced": "backup",
+        "holds": "special",
+        "browser": "chrome",
+    }
+
     def select_preferences_section(self, key: str) -> None:
-        """Switch the 2-pane Preferences sidebar to ``key`` ('general', 'sorting', 'notifications', 'advanced')."""
+        """Show one Settings section: general, sorting, rules, special, alerts, chrome or backup."""
+        key = self._PREFS_SECTION_ALIASES.get(key, key)
         if key not in self._prefs_nav_keys:
             key = "general"
-        idx = self._prefs_nav_keys.index(key)
-        self._prefs_stack.setCurrentIndex(idx)
+        if self.edit_settings_search.text():
+            self.edit_settings_search.blockSignals(True)
+            self.edit_settings_search.clear()
+            self.edit_settings_search.blockSignals(False)
+        self._prefs_stack.setCurrentWidget(self._prefs_scrolls[key])
         for k, btn in self._prefs_nav_buttons.items():
             btn.setChecked(k == key)
+
+    def current_preferences_section(self) -> str:
+        """The section on screen, or "search" while search results show."""
+        page = self._prefs_stack.currentWidget()
+        for key, scroll in self._prefs_scrolls.items():
+            if scroll is page:
+                return key
+        return "search"
+
+    def _settings_search_entries(self) -> list[SettingsEntry]:
+        from download_sorter.ui.settings_widgets import SettingRow
+
+        entries: list[SettingsEntry] = []
+        for key in self._prefs_nav_keys:
+            section = self._prefs_titles[key]
+            entries.append(SettingsEntry(section, "", "", key, section))
+            for row in self._prefs_scrolls[key].findChildren(SettingRow):
+                entries.append(
+                    SettingsEntry(row.title_text, row.subtitle_text, row.search_words, key, section, row)
+                )
+        entries.append(
+            SettingsEntry(
+                "Chrome extension", "", "browser add extension", "chrome", self._prefs_titles["chrome"]
+            )
+        )
+        return entries
+
+    def _on_settings_search(self, text: str) -> None:
+        for btn in self._settings_result_buttons:
+            btn.hide()
+            btn.setParent(None)
+            btn.deleteLater()
+        self._settings_result_buttons = []
+        query = text.strip()
+        if not query:
+            current = next((k for k, b in self._prefs_nav_buttons.items() if b.isChecked()), "general")
+            self._prefs_stack.setCurrentWidget(self._prefs_scrolls[current])
+            return
+        for btn in self._prefs_nav_buttons.values():
+            btn.setChecked(False)
+        if self._settings_search_title is not None:
+            self._settings_search_title.setText(f"Results for “{query}”")
+        found = match_settings(self._settings_search_entries(), query)
+        for entry in found:
+            btn = QPushButton()
+            btn.setAccessibleName(f"{entry.title}, in {entry.section_title}")
+            btn.setToolTip(entry.subtitle or f"Go to {entry.title}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setMinimumHeight(scaled_px(48))
+            btn.setStyleSheet(
+                "QPushButton { border: none; border-radius: 0px; background: transparent; }"
+                "QPushButton:hover { background-color: rgba(255, 255, 255, 0.06); }"
+            )
+            inner = QVBoxLayout(btn)
+            inner.setContentsMargins(14, 7, 14, 7)
+            inner.setSpacing(1)
+            for text, style in (
+                (entry.title, "color: #F5F5F7; font-size: 13px; font-weight: 500;"),
+                (f"In {entry.section_title}", "color: #98989D; font-size: 11.5px;"),
+            ):
+                lbl = QLabel(text)
+                lbl.setStyleSheet(style + " background: transparent;")
+                lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                inner.addWidget(lbl)
+            btn.clicked.connect(lambda _c=False, e=entry: self._open_settings_result(e))
+            self._settings_results_layout.addWidget(btn)
+            self._settings_result_buttons.append(btn)
+        self._settings_results_card.setVisible(bool(found))
+        self.lbl_settings_no_results.setVisible(not found)
+        self._prefs_stack.setCurrentWidget(self._prefs_search_page)
+
+    def _open_settings_result(self, entry: SettingsEntry) -> None:
+        self.select_preferences_section(entry.section)
+        row = entry.widget
+        if row is None or not shiboken6.isValid(row):
+            return
+        target = row if row.isVisible() or row.parentWidget() is None else row.parentWidget()
+        scroll = self._prefs_scrolls[entry.section]
+        QTimer.singleShot(0, lambda: shiboken6.isValid(target) and scroll.ensureWidgetVisible(target, 0, 40))
+        if row.isVisible():
+            flash_routed_widget(row, "#0A84FF", 1100)
+
+    def _show_prefs_saved(self, just_saved: bool) -> None:
+        if not hasattr(self, "lbl_prefs_saved"):
+            return
+        if just_saved:
+            self.lbl_prefs_saved.setText('<span style="color: #30D158;">✓</span>  Saved')
+            self._prefs_saved_timer.start(2500)
+        else:
+            self.lbl_prefs_saved.setText('<span style="color: #30D158;">✓</span>  Changes save by themselves')
 
     # ------------------------------------------------------------------
     # Refresh & Actions
@@ -4088,6 +4306,7 @@ class MainWindow(QMainWindow):
         chosen = QFileDialog.getExistingDirectory(self, "Choose a Folder to Keep Tidy", str(Path.home()))
         if chosen:
             self._add_extra_folder(chosen)
+            self._autosave_settings()
 
     def _add_extra_folder(self, folder: str) -> None:
         folder = str(folder).strip()
@@ -4100,18 +4319,42 @@ class MainWindow(QMainWindow):
         if row >= 0:
             self.list_extra_folders.takeItem(row)
 
+    def _remove_extra_folder_and_save(self) -> None:
+        self._remove_extra_folder()
+        self._autosave_settings()
+
     def _browse_watch_folder(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Select Folder to Organize", str(self.service.watch_root))
         if chosen:
             self.edit_watch_folder.setText(chosen)
+            self._autosave_settings()
 
-    def _save_settings_form(self) -> None:
+    def _settings_form_changed(self) -> bool:
+        """True when what the Settings tab shows differs from what is saved."""
+        cfg, _note = self._settings_form_config()
+        if cfg != self.service.config:
+            return True
+        return (
+            self.chk_startup.isChecked() != is_startup_enabled()
+            or self.chk_context_menu.isChecked() != is_context_menu_enabled()
+        )
+
+    def _autosave_settings(self) -> None:
+        """Save the Settings tab if anything on it changed. Settings has no Save button."""
+        if not hasattr(self, "chk_auto_sort") or not shiboken6.isValid(self.chk_auto_sort):
+            return
+        if self._settings_form_changed():
+            self._save_settings_form()
+
+    def _settings_form_config(self) -> tuple[Config, str]:
+        """The config the Settings tab describes, and a note if the typed hotkey can't be used."""
         cfg = copy.deepcopy(self.service.config)
         cfg.paused = not self.chk_auto_sort.isChecked()
         cfg.auto_align_existing = self.chk_auto_align_existing.isChecked()
         cfg.sort_new_files_in_subfolders = self.chk_sort_subfolders.isChecked()
         typed = self.edit_watch_folder.text().strip()
-        cfg.watch_folder = stored_watch_folder(typed)
+        if typed != display_watch_folder(cfg.watch_folder):
+            cfg.watch_folder = stored_watch_folder(typed)
         cfg.extra_watch_folders = [
             self.list_extra_folders.item(i).text() for i in range(self.list_extra_folders.count())
         ]
@@ -4122,7 +4365,6 @@ class MainWindow(QMainWindow):
         cfg.check_for_updates = self.chk_check_updates.isChecked()
         cfg.startup_animation = self.chk_startup_animation.isChecked()
         cfg.ribbon_timeout_seconds = float(self.spin_ribbon_timeout.value())
-        self._preview_toast_mgr.default_duration_ms = int(cfg.ribbon_timeout_seconds * 1000)
         cfg.quick_switcher_enabled = self.chk_quick_switcher.isChecked()
         cfg.quick_switcher_timeout_seconds = float(self.spin_qs_timeout.value())
         cfg.quick_switcher_3d_timeout_hours = float(self.spin_qs_3d_hours.value())
@@ -4135,12 +4377,17 @@ class MainWindow(QMainWindow):
             )
         else:
             cfg.quick_switcher_hotkey = normalize_hotkey(typed_hotkey, "Ctrl+G")
-        self.edit_qs_hotkey.setText(cfg.quick_switcher_hotkey)
         cfg.zip_peek_enabled = self.chk_zip_peek.isChecked()
         cfg.hold_3mf_enabled = self.chk_hold_3mf.isChecked()
         cfg.hold_3mf_days = int(self.spin_hold_days.value())
         cfg.auto_unzip_all = self.chk_auto_unzip_all.isChecked()
         cfg.zip_keep_original = self.chk_zip_keep_original.isChecked()
+        return cfg, hotkey_note
+
+    def _save_settings_form(self) -> None:
+        cfg, hotkey_note = self._settings_form_config()
+        self._preview_toast_mgr.default_duration_ms = int(cfg.ribbon_timeout_seconds * 1000)
+        self.edit_qs_hotkey.setText(cfg.quick_switcher_hotkey)
         self._commit_config(cfg)
         if cfg.auto_align_existing and not cfg.paused and not os.environ.get("PYTEST_CURRENT_TEST"):
             QTimer.singleShot(150, self._on_sort_now)
@@ -4161,7 +4408,8 @@ class MainWindow(QMainWindow):
             self.banner.show_message(hotkey_note, kind="warning")
             self.lbl_footer.setText(hotkey_note)
         else:
-            self.banner.show_message("Settings saved.", kind="success")
+            # Every change saves by itself, so a quiet "Saved" beats a banner each time.
+            self._show_prefs_saved(True)
             self.lbl_footer.setText("Settings saved.")
 
     def _run_simulation(
