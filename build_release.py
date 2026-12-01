@@ -296,11 +296,18 @@ def build_app_stage() -> int:
         print(f"[ERROR] Spec file not found at {spec_file}")
         return 1
 
-    # 2. Ensure application icon is generated
+    # 2. Use the committed icon and wizard images; draw them only when missing.
+    # Redrawing every build changed the tracked files' bytes (Pillow versions
+    # encode the same picture differently) and left the checkout modified.
     ico_path = ROOT / "DownloadSorter.ico"
-    print(f"[*] Generating application icon: {ico_path.name}...")
-    installer_builder.generate_app_icon(ico_path)
-    installer_builder.generate_wizard_images(ROOT / "packaging")
+    if ico_path.is_file():
+        print(f"[*] Using committed application icon: {ico_path.name}")
+    else:
+        print(f"[*] Generating application icon: {ico_path.name}...")
+        installer_builder.generate_app_icon(ico_path)
+    wizard_dir = ROOT / "packaging"
+    if not ((wizard_dir / "wizard-large.bmp").is_file() and (wizard_dir / "wizard-small.bmp").is_file()):
+        installer_builder.generate_wizard_images(wizard_dir)
 
     # 3. Invoke PyInstaller
     print("[*] Running PyInstaller...")
