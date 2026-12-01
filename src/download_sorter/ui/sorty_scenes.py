@@ -9,6 +9,7 @@ A click or any key skips it. It never plays when animations are off.
 
 * ``"benchy"``: Sorty wears a nozzle hat and prints the little test boat.
 * ``"flip"``: Sorty does a backflip while little files rain down.
+* ``"senpai"``: Sorty bows politely while cherry blossom petals fall.
 
 Both widgets draw everything themselves with ``QPainter`` and are never
 translucent windows. Each frame is a pure function of the time, so tests can
@@ -26,9 +27,10 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, 
 from PySide6.QtWidgets import QApplication, QWidget
 
 from download_sorter.ui.logo import LOGO_INK, LOGO_MINT, draw_arrow, draw_folder
-from download_sorter.ui.motion import SortyMascotWidget, animations_enabled
+from download_sorter.ui.motion import SortyMascotWidget, animations_enabled, sorty_skin
 
 CARD_COLORS = (("#5AC8FA", "PDF"), ("#30D158", "PNG"), ("#FFD60A", "3MF"))
+PETAL_COLORS = ("#FFB7C5", "#FFC8D6", "#FF9EB5", "#FFE1E8")
 RAIN_COLORS = ("#0A84FF", "#30D158", "#FFD60A", "#FF9F0A", "#BF5AF2", "#64D2FF")
 KONAMI: tuple[int, ...] = tuple(
     int(k.value) if hasattr(k, "value") else int(k)
@@ -89,8 +91,11 @@ class _SortyPuppet:
         self._sorty = SortyMascotWidget(size=64, parent=owner)
         self._sorty.hide()
 
-    def draw(self, p: QPainter, size: float, *, happy: bool = False, blink: bool = False) -> None:
+    def draw(
+        self, p: QPainter, size: float, *, happy: bool = False, blink: bool = False, skin: str | None = None
+    ) -> None:
         s = self._sorty
+        s._skin = skin
         s._pose = "happy" if happy else "smart"
         s._blinking = blink and not happy
         s._cute_prog = 0.0
@@ -408,7 +413,7 @@ class StartupSplash(QWidget):
 class SortyStageOverlay(QWidget):
     """Click-through overlay that plays Sorty's Easter eggs over the window."""
 
-    SCENES = {"benchy": 3900, "flip": 2600}
+    SCENES = {"benchy": 3900, "flip": 2600, "senpai": 3400}
     BENCHY_LAYERS = 30
 
     def __init__(self, parent: QWidget) -> None:
@@ -427,6 +432,10 @@ class SortyStageOverlay(QWidget):
             (rng.random(), rng.uniform(0, 700), rng.uniform(0, 360), RAIN_COLORS[i % len(RAIN_COLORS)])
             for i in range(28)
         ]
+        self._petals = [
+            (rng.random(), rng.uniform(0, 1400), rng.uniform(0, 360), rng.uniform(0.7, 1.3), PETAL_COLORS[i % 4])
+            for i in range(34)
+        ]
         self.played: list[str] = []
         self.hide()
 
@@ -435,7 +444,7 @@ class SortyStageOverlay(QWidget):
         return self._scene
 
     def play(self, scene: str) -> bool:
-        """Play ``"benchy"`` or ``"flip"``. Returns True when it is animating."""
+        """Play ``"benchy"``, ``"flip"`` or ``"senpai"``. Returns True when it is animating."""
         if scene not in self.SCENES:
             return False
         self.played.append(scene)
@@ -490,6 +499,8 @@ class SortyStageOverlay(QWidget):
             self._draw_benchy(p, ms, fade, width, height)
         elif scene == "flip":
             self._draw_flip(p, ms, fade, width, height)
+        elif scene == "senpai":
+            self._draw_senpai(p, ms, fade, width, height)
 
     def _draw_benchy(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
         # A small card near the bottom of the window, like a print bed in a window.
@@ -545,7 +556,9 @@ class SortyStageOverlay(QWidget):
             sx, sy = nx - size / 2.0, (146.0 - h) - 80.0
         p.save()
         p.translate(sx, sy)
-        self._puppet.draw(p, size, happy=done)
+        # While printing, the nozzle hat replaces any hat Sorty is wearing.
+        hatless = None if done or sorty_skin() not in ("party", "captain", "school") else "classic"
+        self._puppet.draw(p, size, happy=done, skin=hatless)
         if not done:
             p.scale(size / 64.0, size / 64.0)
             p.setPen(QPen(QColor("#7B8594"), 1.0))
@@ -598,6 +611,55 @@ class SortyStageOverlay(QWidget):
                 [(cx - size * 0.6, base_y + 10), (cx + size * 0.6, base_y), (cx + size * 0.7, base_y + 60)],
                 10.0 * math.sin(k * math.pi),
             )
+
+
+    def _draw_senpai(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        p.setOpacity(fade)
+        # Cherry blossom petals drift down, swaying side to side.
+        p.setPen(Qt.PenStyle.NoPen)
+        for fx, delay, spin, scale, color in self._petals:
+            t = _seg(ms, 100 + delay, 2100 + delay)
+            if not 0.0 < t < 1.0:
+                continue
+            p.save()
+            p.setOpacity(fade * (1.0 - _seg(t, 0.85, 1.0)))
+            x = fx * width + 28.0 * math.sin(t * math.pi * 3.0 + spin)
+            p.translate(x, -16 + (height + 32) * t)
+            p.rotate(spin + t * 220.0)
+            p.scale(scale, scale)
+            p.setBrush(QColor(color))
+            petal = QPainterPath()
+            petal.moveTo(0, -7)
+            petal.cubicTo(6, -6, 6, 5, 0, 7)
+            petal.cubicTo(-6, 5, -6, -6, 0, -7)
+            p.drawPath(petal)
+            p.restore()
+        # Sorty steps up, bows from the bottom edge, and stands back up.
+        size = 64 * 1.7
+        rise = _out_back(_seg(ms, 0, 450))
+        base_y = height - size - 34 + (1.0 - rise) * (size + 40)
+        bow = math.sin(_seg(ms, 700, 1900) * math.pi)
+        cx = width / 2.0
+        p.save()
+        p.translate(cx, base_y + size * 0.86)
+        p.rotate(24.0 * bow)
+        p.translate(-size / 2.0, -size * 0.86)
+        self._puppet.draw(p, size, happy=bow > 0.15, blink=0.0 < bow <= 0.15)
+        p.restore()
+        k = _seg(ms, 1500, 1900)
+        if k > 0.0:
+            p.setOpacity(fade * k)
+            p.setFont(_ui_font(15, bold=True))
+            text = "Senpai noticed you!"
+            tw = QFontMetricsF(p.font()).horizontalAdvance(text)
+            bubble = QRectF(cx + size * 0.45, base_y - 18, tw + 28, 34)
+            p.setPen(QPen(QColor("#FF9EB5"), 1.5))
+            p.setBrush(QColor("#FFF5F8"))
+            p.drawRoundedRect(bubble, 17, 17)
+            p.setPen(QColor("#B0234F"))
+            p.drawText(bubble, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
 
 
 class KonamiWatcher(QObject):

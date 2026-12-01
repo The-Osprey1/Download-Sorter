@@ -1871,7 +1871,7 @@ class FoldersTab(QWidget):
     tidy_requested = Signal()
     tidy_plan_requested = Signal(object)  # {file path: folder} checked in the Tidy review
     refile_requested = Signal(object, str, str)  # ([paths], folder, original folder)
-    easter_egg = Signal(str)  # a hidden word typed in the tester, e.g. "benchy"
+    easter_egg = Signal(str)  # a hidden word typed in the tester: "benchy" or "senpai"
     _scan_ready = Signal(object)
 
     def __init__(
@@ -2605,8 +2605,8 @@ class FoldersTab(QWidget):
     # ------------------------------------------------------------------
     def _on_tester(self, text: str) -> None:
         text = text.strip()
-        if text.lower() == "benchy":
-            self.easter_egg.emit("benchy")
+        if text.lower() in ("benchy", "senpai"):
+            self.easter_egg.emit(text.lower())
         if not text:
             self.tester_result.hide()
             self.tester_reason.hide()
