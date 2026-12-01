@@ -775,3 +775,37 @@ def test_activity_lists_changes_with_an_undo_preview(app_paths: AppPaths, v3_qap
         assert sorted((r.filename, r.restore_to) for r in ch.rows) == [("lamp-shade.stl", "Downloads"), ("lamp-spec.pdf", "Other")]
     finally:
         svc.stop(timeout=1.0)
+
+
+def test_containment_holds_while_another_move_is_making_the_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Windows, resolving a folder that another move is creating can fail for a moment.
+
+    That must not make a path inside Downloads look like it is outside (which
+    refused the second move when the watcher and Move to… raced).
+    """
+    from download_sorter import dest as dest_mod
+
+    root = tmp_path / "Downloads"
+    root.mkdir()
+    busy = root / "Invoices"
+    real_resolve = Path.resolve
+
+    def flaky(self: Path, strict: bool = False) -> Path:
+        if busy in (self, *self.parents):
+            raise PermissionError(5, "Access is denied")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", flaky)
+    target = busy / "invoice.pdf"
+    assert dest_mod.steady_resolve(target) == real_resolve(root) / "Invoices" / "invoice.pdf"
+    assert dest_mod.is_under_watch_root(target, root)
+    assert not dest_mod.is_under_watch_root(busy / ".." / ".." / "elsewhere.pdf", root)
+
+
+def test_long_path_prefix_is_the_same_place() -> None:
+    """Windows can hand back ``\\\\?\\C:\\...`` mid-race; it must still count as inside Downloads."""
+    from download_sorter.dest import _plain_windows_path
+
+    assert str(_plain_windows_path(Path("\\\\?\\C:\\Users\\me\\Downloads\\a.pdf"))) == "C:\\Users\\me\\Downloads\\a.pdf"
+    assert str(_plain_windows_path(Path("\\\\?\\UNC\\server\\share\\a.pdf"))) == "\\\\server\\share\\a.pdf"
+    assert str(_plain_windows_path(Path("C:\\plain.pdf"))) == "C:\\plain.pdf"
