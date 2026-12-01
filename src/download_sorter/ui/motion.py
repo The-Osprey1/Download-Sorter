@@ -530,7 +530,12 @@ def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> Q
     elif name == "fit":
         for cx, cy, dx, dy in ((3.0, 3.0, 3.2, 3.2), (13.0, 3.0, -3.2, 3.2), (3.0, 13.0, 3.2, -3.2), (13.0, 13.0, -3.2, -3.2)):
             p.drawPolyline([QPointF(cx + dx, cy), QPointF(cx, cy), QPointF(cx, cy + dy)])
-    elif name == "folder":
+    elif name in ("folder", "folder_dashed"):
+        if name == "folder_dashed":
+            # A folder that is planned but not made on disk yet: same outline, dashed.
+            dashed = QPen(col, 1.4, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            dashed.setDashPattern([1.6, 1.6])
+            p.setPen(dashed)
         path = QPainterPath()
         path.moveTo(2.0, 4.5)
         path.lineTo(2.0, 13.0)

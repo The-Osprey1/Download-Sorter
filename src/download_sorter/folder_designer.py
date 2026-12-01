@@ -397,21 +397,74 @@ def set_cues(cfg: Config, path: str, cues: FolderCues) -> Change:
         "" if node.premade_key == MANUAL_KEY else node.premade_key
     )
     released: list[str] = []
+    disk_moves: list[tuple[str, str]] = []
     if exts and not (node.keywords or node.domains):
         # Each type lives in one place. Take it from any other type-only folder.
         want = set(exts)
-        for other in arch.nodes:
+        followers = []
+        for other in list(arch.nodes):
             if other.id == node.id or other.keywords or other.domains:
                 continue
             lost = [e for e in other.extensions if e in want]
-            if lost:
-                other.extensions = [e for e in other.extensions if e not in want]
-                released.append(other.name)
+            if not lost:
+                continue
+            if _is_type_subfolder_of_types(arch, other, node, want):
+                followers.append(other)
+                continue
+            other.extensions = [e for e in other.extensions if e not in want]
+            released.append(other.name)
+        # A type folder (like STEP) whose every type now belongs here never stays
+        # behind next to a new copy of itself. Taking one such folder's types makes
+        # this folder its replacement: its files move straight in. Taking several
+        # (STEP, SolidWorks and Fusion 360 for a CAD folder) brings them along inside.
+        if len(followers) == 1:
+            other = followers[0]
+            old_path = path_of(arch, other)
+            released.append(arch.get_node(other.parent_id).name if other.parent_id else "Downloads")
+            arch.remove_node(other.id)
+            disk_moves.append((old_path, path_of(arch, node)))
+            followers = []
+        for other in followers:
+            old_path = path_of(arch, other)
+            parent_name = arch.get_node(other.parent_id).name if other.parent_id else "Downloads"
+            same = next((c for c in arch.children_of(node.id) if c.name.lower() == other.name.lower()), None)
+            if same is not None:
+                if not arch.merge_nodes(other.id, same.id):
+                    continue
+                new_path = path_of(arch, same)
+            else:
+                if not arch.reparent_node(other.id, node.id):
+                    other.extensions = [e for e in other.extensions if e not in want]
+                    released.append(other.name)
+                    continue
+                new_path = path_of(arch, other)
+            released.append(parent_name)
+            disk_moves.append((old_path, new_path))
     msg = f"Updated “{node.name}”"
     if released:
         msg += " (moved those types here from " + ", ".join(dict.fromkeys(released)) + ")"
     node_path = path_of(arch, node)
-    return Change(_compile(arch, work), msg, selected_path=node_path, fill_path=node_path)
+    return Change(
+        _compile(arch, work), msg, disk_moves=disk_moves, selected_path=node_path, fill_path=node_path
+    )
+
+
+def _is_type_subfolder_of_types(arch: FolderArchitecture, other: ArchNode, node: ArchNode, want: set[str]) -> bool:
+    """True for a folder like ``CAD\\STEP`` that only holds types now taken by ``node``.
+
+    Such a folder should move along under ``node`` rather than stay behind, empty of
+    types, next to a new copy of itself.
+    """
+    if not other.extensions or not set(other.extensions) <= want:
+        return False
+    if other.premade_key == MANUAL_KEY or not other.parent_id:
+        return False
+    if arch.children_of(other.id):
+        return False
+    # Never move a folder that holds ``node`` itself, or one already inside ``node``.
+    if arch.is_descendant_of(node.id, other.id) or arch.is_descendant_of(other.id, node.id):
+        return False
+    return not in_projects_area(path_of(arch, other))
 
 
 def rename_folder(cfg: Config, path: str, new_name: str) -> Change:
@@ -690,6 +743,27 @@ def is_fixed_projects_folder(path: str) -> bool:
 def project_at(cfg: Config, path: str) -> Project | None:
     """The project whose folder is ``path``, if any."""
     return next((p for p in getattr(cfg, "projects", []) if _same(p.folder, path)), None)
+
+
+def leftover_folders(cfg: Config) -> set[str]:
+    """Lower-case paths of folders that catch nothing and were not made on purpose.
+
+    These are left behind when their types moved to another folder in older
+    versions (for example an empty ``CAD\\STEP`` after STEP files went elsewhere).
+    They must never be made in Downloads in bulk, or the same folder would sit in
+    two places.
+    """
+    arch = working_architecture(cfg)
+    project_paths = {norm_path(p.folder).lower() for p in getattr(cfg, "projects", [])}
+    out: set[str] = set()
+    for node in arch.nodes:
+        path = path_of(arch, node)
+        if node.premade_key == MANUAL_KEY or node.extensions or node.keywords or node.domains:
+            continue
+        if arch.children_of(node.id) or path.lower() in project_paths or in_projects_area(path):
+            continue
+        out.add(path.lower())
+    return out
 
 
 def folder_kind(cfg: Config, path: str) -> str:

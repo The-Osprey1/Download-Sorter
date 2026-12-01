@@ -1170,8 +1170,10 @@ class SorterService:
         dst_clean = to_relative_dest(target_rel, fallback="")
         if not src_clean or not dst_clean:
             return {"ok": False, "error": "Invalid source or target folder", "moved": [], "moved_count": 0}
-        src_dir = (watch_dir / src_clean).resolve()
-        dst_dir = (watch_dir / dst_clean).resolve()
+        src_parts = [x for x in str(src_clean).replace("/", "\\").split("\\") if x]
+        dst_parts = [x for x in str(dst_clean).replace("/", "\\").split("\\") if x]
+        src_dir = watch_dir.joinpath(*src_parts).resolve()
+        dst_dir = watch_dir.joinpath(*dst_parts).resolve()
         if (
             src_dir == watch_dir
             or not is_under_watch_root(src_dir, watch_dir)
@@ -1193,7 +1195,7 @@ class SorterService:
             sub_rel = fp.relative_to(src_dir)
             decision = RouteDecision(
                 action="move",
-                relative_dest=Path(dst_clean) / sub_rel,
+                relative_dest=Path(*dst_parts) / sub_rel,
                 reason=f"Merged folder '{src_clean}' into '{dst_clean}'",
                 matched_rule="Folder Merge",
                 match_type="merge",
