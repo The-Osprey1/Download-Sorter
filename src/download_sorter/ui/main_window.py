@@ -5293,6 +5293,8 @@ class MainWindow(QMainWindow):
             undo = self.folders_tab.undo_for(op_id) if (op_id and hasattr(self, "folders_tab")) else None
             if n:
                 text = f"Moved {n} file{'s' if n != 1 else ''} into “{leaf}”"
+                if len(fills) > 1:
+                    text = f"Made {len(fills)} folders and moved {n} file{'s' if n != 1 else ''} into them"
                 if skipped:
                     text += f". {len(skipped)} stayed where they were because they changed or went away."
                 self._on_folders_notice(text, undo)
