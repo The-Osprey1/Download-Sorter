@@ -2836,7 +2836,7 @@ class MainWindow(QMainWindow):
             "Connects the app, opens Chrome's Extensions page and the extension folder, all in one click"
         )
         self.btn_add_to_chrome.clicked.connect(self.open_chrome_setup)
-        self.btn_chrome_guide = InteractiveRibbonBtn("Show Me with Pictures", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide = InteractiveRibbonBtn("Picture Guide", make_vector_icon("help", "#69E6AD", 14))
         self.btn_chrome_guide.setToolTip("Step-by-step pictures of adding the extension by hand")
         self.btn_chrome_guide.clicked.connect(self.open_chrome_walkthrough)
         self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension Folder", make_vector_icon("folder", "#F5F5F7", 13))
@@ -2852,10 +2852,13 @@ class MainWindow(QMainWindow):
         self.lbl_chrome_hint = QLabel(
             '<span style="color: #AEAEB2;">One click gets everything ready and opens Chrome. '
             "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
+            '<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Show me with pictures →</b></a>  '
             f'<span style="color: #8E8E93;">(Extension ID: {CHROME_EXTENSION_ID})</span>'
         )
         self.lbl_chrome_hint.setObjectName("MutedText")
         self.lbl_chrome_hint.setWordWrap(True)
+        self.lbl_chrome_hint.setOpenExternalLinks(False)
+        self.lbl_chrome_hint.linkActivated.connect(lambda _href: self.open_chrome_walkthrough())
         chrome_col.addWidget(self.lbl_chrome_hint)
         card_chrome.add_row(chrome_body)
         lay_chrome.addWidget(card_chrome)
