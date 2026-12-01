@@ -175,7 +175,9 @@ class StartupSplash(QWidget):
             app.installEventFilter(self)
         self._playing = True
         self._ms = 0.0
-        self._clock.start()
+        # Draw one tiny frame first so fonts are loaded before anything is on screen,
+        # and start the clock at the first real paint, so no frame is lost to setup.
+        self.render_frame(1300, 80, 50)
         self.show()
         self.raise_()
         self._timer.start()
@@ -187,6 +189,9 @@ class StartupSplash(QWidget):
             self.skipped = True
 
     def _tick(self) -> None:
+        if not self._clock.isValid():
+            self.update()
+            return
         self._ms = float(self._clock.elapsed())
         ended = self._ms >= self.DURATION_MS or (
             self._skip_at is not None and self._ms >= self._skip_at + self.SKIP_FADE_MS
@@ -242,6 +247,8 @@ class StartupSplash(QWidget):
         return px
 
     def paintEvent(self, event) -> None:  # noqa: ANN001
+        if self._playing and not self._clock.isValid():
+            self._clock.start()
         p = QPainter(self)
         try:
             self._draw(p, self.width(), self.height(), self._ms, self._skip_at)
@@ -251,18 +258,34 @@ class StartupSplash(QWidget):
     def _draw(self, p: QPainter, width: int, height: int, ms: float, skip_at: float | None) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        fade = 1.0 - _out_cubic(_seg(ms, 1600, self.DURATION_MS))
-        if skip_at is not None:
-            fade = min(fade, 1.0 - _seg(ms, skip_at, skip_at + self.SKIP_FADE_MS))
+        if ms >= self.DURATION_MS:
+            return
+        # A skip fades everything out quickly.
+        skip_fade = 1.0 if skip_at is None else 1.0 - _seg(ms, skip_at, skip_at + self.SKIP_FADE_MS)
+        if skip_fade <= 0.0:
+            return
+        # At the end the content fades and lifts, then a circle opens from the
+        # middle to show the app, so the window never turns a flat grey.
+        content = 1.0 - _out_cubic(_seg(ms, 1550, 1750))
+        fade = skip_fade * content
+        radius = _out_cubic(_seg(ms, 1700, self.DURATION_MS)) * math.hypot(width, height) / 2.0 * 1.04
+        ground = QPainterPath()
+        ground.addRect(QRectF(0, 0, width, height))
+        if radius > 0.5:
+            ground.addEllipse(QPointF(width / 2.0, height / 2.0), radius, radius)
+        ground.setFillRule(Qt.FillRule.OddEvenFill)
+        p.setOpacity(skip_fade)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.fillPath(ground, QColor(LOGO_INK))
         if fade <= 0.0:
             return
+        p.setClipPath(ground)
         p.setOpacity(fade)
-        p.fillRect(QRectF(0, 0, width, height), QColor(LOGO_INK))
 
         # Scale the 800x500 design to fit, centred, and lift it a little as it fades.
         scale = min(width / self.DESIGN_W, height / self.DESIGN_H)
         scale = max(0.45, min(1.35, scale))
-        lift = 1.0 + 0.04 * (1.0 - fade)
+        lift = 1.0 + 0.04 * (1.0 - content)
         p.save()
         p.translate(width / 2.0, height / 2.0)
         p.scale(scale * lift, scale * lift)
