@@ -25,6 +25,8 @@ _BAD_CHARS = set('<>:"|?*')
 _UNSAFE_TOKEN_CHARS_RE = re.compile(r'[^A-Za-z0-9._-]+')
 # Like the above, but keeps letters and digits from every language (for name text).
 _UNSAFE_NAME_CHARS_RE = re.compile(r"[^\w.-]+")
+# A rename template that ends in its own extension: ".{ext}" or a literal like ".txt".
+_TEMPLATE_EXT_RE = re.compile(r"\.(?:\{ext\}|[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*)$")
 _EXIF_DATE_RE = re.compile(rb"(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})")
 
 
@@ -119,15 +121,25 @@ def apply_rename_template(
                 tokens[f"{{{k}}}"] = safe_val
 
     out = tmpl
+    left_empty = False
     for tok, val in tokens.items():
         if tok in out:
             out = out.replace(tok, val)
+            left_empty = left_empty or not val
     # Strip any path separators or Windows-illegal characters
     out = out.replace("/", "_").replace("\\", "_")
     out = "".join(ch for ch in out if ch not in _BAD_CHARS).strip(". ")
+    if left_empty:
+        # A pattern part that took nothing ("{acct}-{stem}" with no account number)
+        # would leave a dangling "-" or "_" at the start or end of the name.
+        out = out.strip(" ._-")
     if not out:
         return filename
-    if p.suffix and "." not in out:
+    # Keep the file's own extension unless the template writes one itself
+    # ("{stem}.txt", "{client}_{stem_slug}.{ext}"). A dot anywhere else, such as
+    # in "Invoice No.123" or "{stem}_v1.2", is part of the name: checking for any
+    # dot dropped ".pdf" from "Invoice No.123.pdf" and ".gz" from "archive.tar.gz".
+    if p.suffix and not _TEMPLATE_EXT_RE.search(tmpl) and not out.lower().endswith(p.suffix.lower()):
         out = f"{out}{p.suffix}"
     return out
 
