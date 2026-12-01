@@ -588,7 +588,9 @@ def test_sorty_party_easter_egg(v3_qapp, app_paths: AppPaths) -> None:
     assert win.header_mascot._party_mode is True
     assert win._confetti.isVisible()
     assert "EASTER EGG" in win.lbl_test_result.text()
-    assert "Easter Egg" in win.banner.text()
+    assert "Secret found" in win.banner.text()
+    assert "New look unlocked: Party King" in win.banner.text()
+    assert svc.config.found_secrets == ["party"]
 
     # Reset mascot & confetti cleanly, then trigger via 5 rapid clicks on Sorty
     win.header_mascot._end_party_mode()
@@ -600,7 +602,8 @@ def test_sorty_party_easter_egg(v3_qapp, app_paths: AppPaths) -> None:
     v3_qapp.processEvents()
     assert win.header_mascot._party_mode is True
     assert win._confetti.isVisible()
-    assert "Easter Egg" in win.banner.text()
+    assert "Secret found" in win.banner.text()
+    assert "New look" not in win.banner.text()  # already found once
     px = win.header_mascot.to_pixmap(54, 54)
     assert not px.isNull()
     win.close()
