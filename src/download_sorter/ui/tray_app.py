@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 
 from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QIcon, QPixmap, QPainter, QColor
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from download_sorter import quiet_time
@@ -24,27 +24,10 @@ from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
 from download_sorter.ui.accessibility import install_screen_reader_names
 from download_sorter.ui.text_scale import install_text_scaling, read_windows_text_scale
+from download_sorter.ui.logo import app_icon
 from download_sorter.ui.main_window import MainWindow, _reveal_in_explorer
 from download_sorter.ui.toasts import ToastManager
 from download_sorter.ui.workers import run_async
-
-
-def _build_default_icon() -> QIcon:
-    pix = QPixmap(64, 64)
-    pix.fill(QColor(0, 0, 0, 0))
-    painter = QPainter(pix)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor("#2D6CDF"))
-    painter.setPen(QColor("#6FA3FF"))
-    painter.drawRoundedRect(4, 4, 56, 56, 14, 14)
-    painter.setPen(QColor("#FFFFFF"))
-    font = painter.font()
-    font.setBold(True)
-    font.setPointSize(20)
-    painter.setFont(font)
-    painter.drawText(pix.rect(), 0x84, "v3")  # AlignCenter
-    painter.end()
-    return QIcon(pix)
 
 
 def _open_folder(folder: Path) -> None:
@@ -281,7 +264,7 @@ def run_app(
     install_screen_reader_names(app)
     # Before any window is built: every style set from here on follows Windows' text size.
     install_text_scaling(read_windows_text_scale())
-    icon = _build_default_icon()
+    icon = app_icon()
     app.setWindowIcon(icon)
 
     service = SorterService(app_paths)
@@ -353,7 +336,7 @@ def run_app(
     ipc.start()
 
     tray = QSystemTrayIcon(icon, app)
-    tray.setToolTip("Download Sorter v3.0")
+    tray.setToolTip("Download Sorter")
     menu = QMenu()
     act_open = QAction("Open Download Sorter", menu)
     act_open.triggered.connect(lambda: _present_window(window))
@@ -377,6 +360,8 @@ def run_app(
         app.quit()
 
     act_quit.triggered.connect(_cleanup_and_quit)
+    # Settings › Uninstall started the uninstaller: quit so it can remove the files.
+    window.uninstall_started.connect(_cleanup_and_quit)
 
     menu.addAction(act_open)
     menu.addSeparator()
