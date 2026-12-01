@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.6] - 2026-12-01
+
+Everything from the v4 work since beta.5 in one build: projects from one word, type folders that sort by type only, a simpler Settings tab that saves by itself, Sorty's opening animation, Easter eggs and looks, the v4 logo, Uninstall in Settings, folders not made yet with Create all folders, and the file safety fixes from the code review.
+
 ### Added
 - **Activity › Recent changes.** One line per change; picking one shows each file and where Undo puts it back, with **Undo these 2 moves**. A settings edit that moved no files is listed on its own, and "Kept both versions" appears only once both files are in place under different names.
 - **Opening animation with Sorty (`ui/sorty_scenes.py`).** When you open the app yourself, the logo's arrow drops into its folder, Sorty hops up and catches three files, and "Download Sorter" slides in, then a circle opens from the middle to show the app, all in about two seconds. A click or any key skips it. It never plays when the app starts quietly with Windows or in the tray, with Windows animations turned off, or when **Settings › General › Play Sorty's hello when the app opens** is off. The first-run screen waits until it ends.
