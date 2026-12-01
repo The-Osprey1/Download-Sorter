@@ -797,3 +797,12 @@ def test_containment_holds_while_another_move_is_making_the_folder(tmp_path: Pat
     assert dest_mod.steady_resolve(target) == real_resolve(root) / "Invoices" / "invoice.pdf"
     assert dest_mod.is_under_watch_root(target, root)
     assert not dest_mod.is_under_watch_root(busy / ".." / ".." / "elsewhere.pdf", root)
+
+
+def test_long_path_prefix_is_the_same_place() -> None:
+    """Windows can hand back ``\\\\?\\C:\\...`` mid-race; it must still count as inside Downloads."""
+    from download_sorter.dest import _plain_windows_path
+
+    assert str(_plain_windows_path(Path("\\\\?\\C:\\Users\\me\\Downloads\\a.pdf"))) == "C:\\Users\\me\\Downloads\\a.pdf"
+    assert str(_plain_windows_path(Path("\\\\?\\UNC\\server\\share\\a.pdf"))) == "\\\\server\\share\\a.pdf"
+    assert str(_plain_windows_path(Path("C:\\plain.pdf"))) == "C:\\plain.pdf"

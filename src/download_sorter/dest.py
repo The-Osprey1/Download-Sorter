@@ -245,6 +245,19 @@ def to_relative_dest(
     return "\\".join(parts)
 
 
+def _plain_windows_path(path: Path) -> Path:
+    """Drop a ``\\\\?\\`` long-path prefix, which Windows adds when a path can't be confirmed in time.
+
+    ``\\\\?\\C:\\x`` and ``C:\\x`` are the same place; ``\\\\?\\UNC\\server\\share`` is ``\\\\server\\share``.
+    """
+    text = str(path)
+    if text.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + text[8:])
+    if text.startswith("\\\\?\\"):
+        return Path(text[4:])
+    return path
+
+
 def steady_resolve(path: Path, *, tries: int = 3) -> Path:
     """``path.resolve()`` that holds up while another thread is creating or renaming on it.
 
@@ -255,7 +268,7 @@ def steady_resolve(path: Path, *, tries: int = 3) -> Path:
     """
     for attempt in range(tries):
         try:
-            return path.resolve()
+            return _plain_windows_path(path.resolve())
         except OSError:
             if attempt + 1 < tries:
                 time.sleep(0.02)
@@ -272,7 +285,7 @@ def steady_resolve(path: Path, *, tries: int = 3) -> Path:
             continue
         if any(part in ("..", ".") or not part for part in tail):
             raise OSError(f"Cannot resolve {path}")
-        return base.joinpath(*reversed(tail))
+        return _plain_windows_path(base).joinpath(*reversed(tail))
 
 
 def is_under_watch_root(path: Path, watch_root: Path) -> bool:
