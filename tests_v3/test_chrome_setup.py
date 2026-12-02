@@ -114,6 +114,16 @@ def test_browser_has_extension_reads_profile_preferences(tmp_path: Path) -> None
     assert browser_has_extension(env) == "Google Chrome"
 
 
+def test_developer_mode_is_read_from_the_profile(tmp_path: Path) -> None:
+    local = tmp_path / "local"
+    env = {"LOCALAPPDATA": str(local)}
+    assert chrome_setup.browser_developer_mode_on(env) is False
+    _fake_profile(local, "chrome", {"extensions": {"ui": {"developer_mode": False}}})
+    assert chrome_setup.browser_developer_mode_on(env) is False
+    _fake_profile(local, "edge", {"extensions": {"ui": {"developer_mode": True}}})
+    assert chrome_setup.browser_developer_mode_on(env) is True
+
+
 def test_seen_note_marks_connected_only_after_setup_started(tmp_path: Path) -> None:
     env = {"LOCALAPPDATA": str(tmp_path / "none")}
     assert last_seen_time(tmp_path) is None
@@ -201,10 +211,11 @@ def test_dialog_waits_then_turns_connected(v3_qapp, tmp_path: Path) -> None:
         tmp_path,
         setup_fn=_fake_setup,
         connected_fn=lambda _d, since=None: state["connected"],
+        devmode_fn=lambda: state["devmode"],
         on_connected=lambda: connected_events.append(True),
-        on_show_pictures=lambda: None,
         auto_start=False,
     )
+    state["devmode"] = False
     dlg.start()
     assert calls == [tmp_path]
     assert QApplication.clipboard().text() == str(ext_dir)
@@ -212,9 +223,28 @@ def test_dialog_waits_then_turns_connected(v3_qapp, tmp_path: Path) -> None:
     assert not dlg.steps_box.isHidden()
     assert dlg.lbl_status.text() == "WAITING"
     assert dlg.btn_reopen.isEnabled()
+    assert dlg.btn_show_folder.isEnabled()
+    # Chrome opened on its Extensions page, so step 1 is ticked and step 2 is showing.
+    assert dlg.done_steps == {0}
+    assert dlg.current_step == 1
+    assert dlg.picture.picture == "devmode"
 
     dlg.check_connection()
     assert not dlg.connected
+    assert dlg.current_step == 1
+    # Turning on Developer mode ticks step 2 by itself and moves on to dragging the folder.
+    state["devmode"] = True
+    dlg.check_connection()
+    assert dlg.done_steps == {0, 1}
+    assert dlg.current_step == 2
+    assert dlg.picture.picture == "drag"
+    dlg.show_unpacked()
+    assert dlg.picture.picture == "unpacked"
+    dlg.btn_next.click()
+    assert dlg.current_step == 3
+    assert not dlg.btn_next.isEnabled()
+    dlg.go_to_step(0)
+    assert dlg.picture.picture == "page"
     state["connected"] = True
     dlg.check_connection()
     assert dlg.connected
@@ -236,7 +266,7 @@ def test_dialog_shows_problem_when_setup_fails(v3_qapp, tmp_path: Path) -> None:
     dlg.start()
     assert dlg.lbl_status.text() == "PROBLEM"
     assert "missing" in dlg.lbl_status_text.text()
-    assert dlg.btn_pictures.isHidden()
+    assert dlg.steps_box.isHidden()
     dlg.close()
 
 
@@ -267,6 +297,8 @@ def test_settings_add_to_chrome_button_opens_setup(v3_qapp, app_paths: AppPaths,
     monkeypatch.setattr(mw, "is_chrome_host_registered", lambda *a, **k: True)
     monkeypatch.setattr(mw, "is_extension_connected", lambda *a, **k: False)
     opened: list[Path] = []
+    # The dialog starts setup on a zero-delay timer; that would register the browser host.
+    monkeypatch.setattr(mw.ChromeSetupDialog, "start", lambda self: None)
     monkeypatch.setattr(
         mw.ChromeSetupDialog,
         "exec",
@@ -294,3 +326,15 @@ def test_cli_setup_chrome_flag_opens_app_with_setup(monkeypatch) -> None:
     monkeypatch.setattr(tray_app, "run_app", lambda paths, **kw: calls.append(kw) or 0)
     assert cli.main(["--setup-chrome"]) == 0
     assert calls == [{"show_window": True, "setup_chrome": True}]
+
+
+def test_tests_never_touch_the_real_browser_host_keys() -> None:
+    from download_sorter import chrome_bridge, windows_integration
+
+    keys = (
+        *chrome_bridge._REGISTRY_HOST_KEYS,
+        windows_integration.RUN_KEY,
+        windows_integration.SORT_MENU_KEY,
+        windows_integration.UNDO_MENU_KEY,
+    )
+    assert all(k.startswith("Software\\DownloadSorterTests\\") for k in keys)

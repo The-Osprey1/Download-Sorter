@@ -556,6 +556,17 @@ def _keyword_matches(filename: str, keyword: str) -> bool:
     return False
 
 
+def name_has_word(filename: str, word: str) -> bool:
+    """True when ``filename`` holds ``word`` the way a rule's filename words match."""
+    return _keyword_matches(filename, word)
+
+
+def rule_matches_file(rule: Rule, filename: str, source_url: str = "") -> bool:
+    """True when ``rule`` would match a file with this name and source website."""
+    ok, _detail = _evaluate_rule(rule, FileCandidate(filename=filename, source_url=source_url or ""))
+    return ok
+
+
 def rule_specificity_score(rule: Rule) -> int:
     """Score a rule by how specific its conditions are (higher = narrower/more specific)."""
     score = 0
@@ -1074,6 +1085,25 @@ def evaluate(candidate: FileCandidate, config: Config, *, include_trace: bool = 
         if any("{exif_" in t for t in templates) and candidate.path is not None:
             return read_exif_date(candidate.path)
         return None
+
+    # Step 1.5: Projects come first. A file whose name holds a project word goes to
+    # that project, whatever its type.
+    for project in getattr(config, "projects", ()) or ():
+        if not project.enabled:
+            continue
+        word = next((k for k in project.keywords if _keyword_matches(candidate.filename, k)), "")
+        if word:
+            detail = f"Name has “{word}”"
+            if include_trace:
+                trace.append(RouteStep("Projects", project.name, True, detail))
+            return RouteDecision(
+                action="move",
+                relative_dest=Path(to_relative_dest(project.folder)) / candidate.filename,
+                reason=f"Project “{project.name}”: {detail.lower()}",
+                matched_rule=f"Project: {project.name}",
+                match_type="rule",
+                trace=trace,
+            )
 
     # Step 2: Explicit Ordered User Rules (First Match Wins)
     for idx, rule in enumerate(config.rules, start=1):
