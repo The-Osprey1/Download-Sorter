@@ -146,7 +146,7 @@ def install_chrome_native_host(
 
     manifest_payload = {
         "name": NATIVE_HOST_NAME,
-        "description": "Download Sorter Native Messaging Host for direct Chrome download routing",
+        "description": "Lets the Download Sorter Chrome extension save downloads straight into your folders",
         "path": str(host_exe),
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{eid}/" for eid in ext_ids],
@@ -918,6 +918,7 @@ def run_native_host(
     in_stream = stdin if stdin is not None else sys.stdin.buffer
     out_stream = stdout if stdout is not None else sys.stdout.buffer
 
+    seen_recorded = False
     while True:
         try:
             req = read_native_message(in_stream)
@@ -932,4 +933,13 @@ def run_native_host(
             logging.exception("Chrome native host request error")
             resp = {"ok": False, "error": str(exc)}
         write_native_message(out_stream, resp)
+        if not seen_recorded:
+            # Lets "Add to Chrome" in the app tell that the extension is really connected.
+            seen_recorded = True
+            try:
+                from download_sorter.chrome_setup import record_extension_seen
+
+                record_extension_seen(app_paths.data_dir)
+            except Exception:
+                logging.debug("Could not record Chrome extension contact", exc_info=True)
     return 0

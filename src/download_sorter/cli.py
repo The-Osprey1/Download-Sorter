@@ -75,6 +75,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tray", "-t", action="store_true", help="Start single-process tray in background")
     parser.add_argument("--dialog", type=int, help="Target dialog HWND to dock Quick Switcher against")
     parser.add_argument("--native-host", action="store_true", help="Run Chrome Native Messaging host over stdio")
+    parser.add_argument(
+        "--setup-chrome",
+        action="store_true",
+        help="Open the app and start the one-click Chrome extension setup",
+    )
     parser.add_argument("--quit", action="store_true", help="Stop running Download Sorter v3 process")
     parser.add_argument("--data-dir", type=Path, help="Override state directory")
     parser.add_argument("--watch-dir", type=Path, help="Override watched Downloads directory")
@@ -174,7 +179,11 @@ def main(argv: list[str] | None = None) -> int:
 
     from download_sorter.ui.tray_app import run_app
 
-    return run_app(paths, show_window=(not args.tray or bool(args.home)))
+    return run_app(
+        paths,
+        show_window=(not args.tray or bool(args.home) or bool(args.setup_chrome)),
+        setup_chrome=bool(args.setup_chrome),
+    )
 
 
 if __name__ == "__main__":

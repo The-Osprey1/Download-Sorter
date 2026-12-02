@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.3] - 2026-11-28
+
+Phase 1 of the v4.0 launch plan: no click lands in an old v3 screen any more, and each feature has one plain name. This beta also adds one-click Add to Chrome and fixes Bambu Studio and OrcaSlicer recent lists after a move.
+
+### Added
+- **Find projects inside (`ui/folders/folders_tab.py`).** A folder's ⋯ menu and its page look for groups of files that belong together (for example several `WolfBracket_*.stl` files) and offer a folder for each. The ticked projects get their own folder and their files move in, as one Undo.
+- **Use my existing folders, on the Folders screen.** Lists the folders already in Downloads (project and bundle folders, and names starting with `_` or `.`, are left out), and adds the ticked ones. Nothing moves.
+- **Sort .zip files by what is inside** is now a switch in Settings › Sorting (it was a hidden setting).
+- A test fails the build if an old feature name comes back in text people see (`tests_v3/test_plain_words.py`).
+- **Add to Chrome, in one click (`chrome_setup.py`, `ui/chrome_setup_dialog.py`).** Settings › Chrome Extension has an **Add to Chrome** button, and the installer has a "Add the Download Sorter extension to Google Chrome" box. One click connects the app to Chrome, Edge and Brave, copies the extension to a fixed folder that never moves when the app is updated (`%LOCALAPPDATA%\download-sorter\chrome_extension`), opens Chrome on its Extensions page and opens File Explorer with the folder selected. Chrome only lets the person add an extension that is not in the Chrome Web Store, so the window then shows the two steps left (turn on Developer mode, drag the folder in) and turns green by itself once the extension connects. `DownloadSorter.exe --setup-chrome` does the same from the command line.
+- The extension now leaves a small "seen" note when it talks to the app, so Settings can say **Connected** instead of only "host registered".
+
+### Changed
+- **First run opens the Folders screen** and offers the folders already in Downloads, instead of the Folder Setup dialog.
+- **One name per feature.** "Clean Up Now" is now **Tidy**, "Detox" is **Old Files**, "Custom Rules" is **Rules**, and the words Sorting Flow, Folder Architecture, Tier, Align and Shift Files are gone from the app. Jargon such as "Naive Bayes & TF-IDF" and "Native Messaging Host" is replaced with plain words.
+- **Tidy Files Inside Folders is always in Settings.** The "Show Advanced Tools" switch only hid that one button, so it is gone.
+- A folder change can now create and fill several folders in one step (`folder_designer.Change.fill_paths`).
+
+### Removed
+- The hidden Sorting Flow screen (`ui/flow/`), the Folder Architecture canvas (`ui/architecture_canvas.py`) and the dialogs only they used: Guided Folder, Folder Setup Studio and Align Preview. About 16,000 lines of app code. Downloads is now scanned once per refresh instead of three times.
+- The "Group multi-file downloads" switch, which changed nothing outside the hidden screen. Use **Find projects inside** instead.
+- Shared helpers moved out of the removed screens into `rule_text.py` (token cleanup and plain-English rule text) and `architecture.scan_existing_folders`.
+
+### Fixed
+- **Bambu Studio and OrcaSlicer keep finding moved files.** The recent-projects update never worked: the slicers end their settings file with an MD5 checksum line, so the file never read as JSON and was skipped. It now reads and writes that format, with a correct checksum, and checks the new file before it replaces the old one. It covers Bambu Studio, Bambu Studio Beta and OrcaSlicer, and every file type in their recent lists (.3mf, .stl, .step and others), not only .3mf. Undo and duplicate handling update the lists too.
+- **No edits while a slicer is open.** A running slicer would overwrite the change when it saves its settings, so updates wait in a queue (kept across restarts) and are written once the slicer closes.
+- **Files open in a slicer wait.** While Bambu Studio or OrcaSlicer is open, a new file it lists as a recent project stays in Downloads and moves after the slicer closes.
+
 ## [4.0.0-beta.2] - 2026-11-27
 
 A simpler, single-screen way to design your folders, built from feedback that 4.0.0-beta.1 had too many overlapping panels and too much jargon.
