@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-rc.2] - 2026-12-02
+
+The second release candidate. It fixes glitches found while testing rc.1 on a laptop. Like rc.1, it is a test release that no one is offered automatically.
+
 ### Changed
 - **CAD lives inside 3D Models.** On a new install, STEP, IGES, Fusion 360, SolidWorks, Inventor and 2D drawing files go to type folders inside 3D Models (3D Models › STEP, 3D Models › Fusion 360, …). There is no separate CAD top folder any more. Existing setups keep the folders they have.
 - **Folders you fill by hand keep a blue folder** with a small "by hand" label in the sidebar. Grey is only for real folders in Downloads that aren't set up, so the two no longer look alike.
