@@ -88,7 +88,7 @@ QFrame#SegControl {
 QPushButton#SegButton {
     background: transparent;
     color: #A1A1A6;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 7px;
     padding: 5px 16px;
     font-weight: 500;

@@ -112,8 +112,8 @@ def test_mp4_style_box_is_sorted_by_what_it_holds(
 @pytest.mark.parametrize(
     ("filename", "expected_folder"),
     [
-        ("bracket.scad", "CAD/OpenSCAD"),
-        ("housing.FCStd", "CAD/FreeCAD"),
+        ("bracket.scad", "3D Models/OpenSCAD"),
+        ("housing.FCStd", "3D Models/FreeCAD"),
         ("IMG_0042.HEIF", "Images/HEIC"),
         ("poster.psd", "Images/PSD"),
         ("DSC_0042.NEF", "Images/RAW"),

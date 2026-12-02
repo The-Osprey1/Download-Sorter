@@ -19,6 +19,18 @@ def _route(cfg: Config, tmp: Path, name: str) -> str:
     return str(Path(str(dec.relative_dest)).parent).replace("/", "\\")
 
 
+CAD_TYPES = [
+    ".step", ".stp", ".iges", ".igs", ".f3d", ".f3z", ".ipt", ".iam", ".sldprt", ".sldasm", ".slddrw",
+    ".dwg", ".dxf", ".lac", ".lbrn", ".lbrn2", ".scad", ".fcstd",
+]
+
+
+def _with_cad_on_top() -> Config:
+    """A setup from before 4.0.0-rc.2, when CAD was its own top folder (still supported)."""
+    cfg = Config.with_starter_defaults()
+    return fd.add_folder(cfg, "CAD", "", fd.FolderCues(extensions=list(CAD_TYPES))).config
+
+
 def _paths(cfg: Config) -> list[str]:
     arch = fd.working_architecture(cfg)
     return [fd.path_of(arch, n) for n in arch.nodes]
@@ -28,7 +40,7 @@ def _paths(cfg: Config) -> list[str]:
 # The bug: STEP, SolidWorks and Fusion 360 left behind in one place and made again in another
 # ---------------------------------------------------------------------------
 def test_taking_types_brings_their_type_folders_along(tmp_path: Path) -> None:
-    cfg = Config.with_starter_defaults()
+    cfg = _with_cad_on_top()
     assert "CAD\\STEP" in _paths(cfg)
     change = fd.add_folder(cfg, "Engineering", "", fd.FolderCues(extensions=[".step", ".stp", ".f3d", ".f3z"]))
     paths = _paths(change.config)
@@ -43,7 +55,7 @@ def test_taking_types_brings_their_type_folders_along(tmp_path: Path) -> None:
 
 
 def test_cad_inside_3d_models_does_not_leave_copies_behind(tmp_path: Path) -> None:
-    cfg = Config.with_starter_defaults()
+    cfg = _with_cad_on_top()
     merged = fd.merge_folder(cfg, "CAD", "3D Models").config
     assert _route(merged, tmp_path, "a.step") == "3D Models\\STEP"
     change = fd.add_folder(
@@ -61,7 +73,7 @@ def test_cad_inside_3d_models_does_not_leave_copies_behind(tmp_path: Path) -> No
 
 
 def test_taking_types_moves_the_files_already_sorted(app_paths: AppPaths) -> None:
-    cfg = Config.with_starter_defaults()
+    cfg = _with_cad_on_top()
     save_config(cfg, app_paths)
     svc = SorterService(app_paths)
     try:
@@ -81,7 +93,7 @@ def test_taking_types_moves_the_files_already_sorted(app_paths: AppPaths) -> Non
 
 
 def test_leftover_folders_are_never_offered() -> None:
-    cfg = Config.with_starter_defaults()
+    cfg = _with_cad_on_top()
     arch = fd.working_architecture(cfg)
     step = fd.find_node(arch, "CAD\\STEP")
     assert step is not None
@@ -221,7 +233,6 @@ def test_real_folders_show_even_when_not_set_up(app_paths: AppPaths, v3_qapp, mo
     (dl / "3D Models" / "STEP" / "old.step").write_bytes(b"x")
     (dl / "3D Models" / "Cast in Steel" / "Horsemans Axe" / "axe.stl").write_bytes(b"x")
     (dl / ".staging").mkdir()
-    cfg = fd.merge_folder(cfg, "CAD", "3D Models").config
     cfg = fd.add_folder(
         cfg,
         "CAD",

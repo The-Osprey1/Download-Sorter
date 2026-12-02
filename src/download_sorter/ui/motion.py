@@ -1727,6 +1727,7 @@ class ConfettiOverlayWidget(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(30)
         self._timer.timeout.connect(self._tick)
+        self._hide_generation = 0
         self.hide()
 
     def burst(self, duration_ms: int = 2600) -> None:
@@ -1752,11 +1753,31 @@ class ConfettiOverlayWidget(QWidget):
             )
         self._elapsed_ms = 0
         self._duration_ms = max(600, int(duration_ms))
+        self._hide_generation += 1
         self.show()
         self.raise_()
         if animations_enabled() and not os.environ.get("PYTEST_CURRENT_TEST"):
             self._timer.start()
+        else:
+            # No animation (Windows animations off, or reduced motion): the
+            # pieces stand still, so take them away after a short moment
+            # instead of leaving them painted over the window for good.
+            gen = self._hide_generation
+            QTimer.singleShot(min(self._duration_ms, 1500), lambda: self._finish(gen))
+        # Safety net: whatever happens to the timer, the overlay always goes away.
+        gen = self._hide_generation
+        QTimer.singleShot(self._duration_ms + 1000, lambda: self._finish(gen))
         self.update()
+
+    def _finish(self, generation: int | None = None) -> None:
+        """Stop and hide the burst (ignores calls left over from an older burst)."""
+        if generation is not None and generation != self._hide_generation:
+            return
+        if not shiboken6.isValid(self):
+            return
+        self._timer.stop()
+        self._pieces = []
+        self.hide()
 
     def _tick(self) -> None:
         self._elapsed_ms += 30
@@ -1770,29 +1791,30 @@ class ConfettiOverlayWidget(QWidget):
                 piece["y"] = h + 20
         self.update()
         if self._elapsed_ms >= self._duration_ms:
-            self._timer.stop()
-            self.hide()
+            self._finish()
 
     def paintEvent(self, event) -> None:  # noqa: ANN001
         if not self._pieces:
             return
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        fade = max(0.0, 1.0 - max(0.0, (self._elapsed_ms - self._duration_ms * 0.65) / max(1.0, self._duration_ms * 0.35)))
-        p.setOpacity(fade)
-        p.setPen(Qt.PenStyle.NoPen)
-        for piece in self._pieces:
-            p.save()
-            p.translate(piece["x"], piece["y"])
-            p.rotate(piece["rot"])
-            p.setBrush(QColor(piece["color"]))
-            p.drawRoundedRect(
-                QRectF(-piece["w"] / 2.0, -piece["h"] / 2.0, piece["w"], piece["h"]),
-                2.0,
-                2.0,
-            )
-            p.restore()
-        p.end()
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            fade = max(0.0, 1.0 - max(0.0, (self._elapsed_ms - self._duration_ms * 0.65) / max(1.0, self._duration_ms * 0.35)))
+            p.setOpacity(fade)
+            p.setPen(Qt.PenStyle.NoPen)
+            for piece in self._pieces:
+                p.save()
+                p.translate(piece["x"], piece["y"])
+                p.rotate(piece["rot"])
+                p.setBrush(QColor(piece["color"]))
+                p.drawRoundedRect(
+                    QRectF(-piece["w"] / 2.0, -piece["h"] / 2.0, piece["w"], piece["h"]),
+                    2.0,
+                    2.0,
+                )
+                p.restore()
+        finally:
+            p.end()
 
 
 def _sub_progress(prog: float, start: float, end: float) -> float:
