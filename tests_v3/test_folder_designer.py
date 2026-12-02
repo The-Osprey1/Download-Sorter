@@ -69,12 +69,12 @@ def test_rename_and_move_keep_user_rules_pointing_at_the_folder() -> None:
     ch = fd.rename_folder(cfg, "Work", "Jobs")
     assert ch.disk_moves == [("Work", "Jobs")]
     assert any(r.id == "u1" and r.destination == "Jobs" for r in ch.config.rules)
-    cfg2 = fd.add_folder(ch.config, "Projects").config
-    assert "Projects" in fd.valid_move_targets(cfg2, "Jobs")
-    ch2 = fd.move_folder(cfg2, "Jobs", "Projects")
-    assert ch2.selected_path == "Projects\\Jobs"
-    assert any(r.id == "u1" and r.destination == "Projects\\Jobs" for r in ch2.config.rules)
-    assert "Projects\\Jobs" in fd.advanced_rules_for(ch2.config, "Projects\\Jobs")[0].destination
+    cfg2 = fd.add_folder(ch.config, "Clients").config
+    assert "Clients" in fd.valid_move_targets(cfg2, "Jobs")
+    ch2 = fd.move_folder(cfg2, "Jobs", "Clients")
+    assert ch2.selected_path == "Clients\\Jobs"
+    assert any(r.id == "u1" and r.destination == "Clients\\Jobs" for r in ch2.config.rules)
+    assert "Clients\\Jobs" in fd.advanced_rules_for(ch2.config, "Clients\\Jobs")[0].destination
 
 
 def test_move_refuses_loops_and_name_clashes() -> None:

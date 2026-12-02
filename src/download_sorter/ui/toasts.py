@@ -41,6 +41,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
+from download_sorter.ui.motion import animations_enabled
+
 
 CATEGORY_COLORS: dict[str, str] = {
     "cad": "#69E6AD",
@@ -214,7 +217,7 @@ class CategoryArtWidget(QWidget):
         super().__init__(parent)
         self.setFixedSize(46, 46)
         self._kind = kind
-        self._accent = QColor(accent_hex)
+        self._accent = qcolor(accent_hex)
         self.art_progress = 1.0
 
         self._anim = QVariantAnimation(self)
@@ -263,9 +266,9 @@ class CategoryArtWidget(QWidget):
             p.setClipPath(clip)
             sx = -28.0 + (prog * 84.0)
             grad = QLinearGradient(sx, 0.0, sx + 18.0, 22.0)
-            grad.setColorAt(0.0, QColor(255, 255, 255, 0))
-            grad.setColorAt(0.5, QColor(255, 255, 255, 58))
-            grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            grad.setColorAt(0.0, qcolor(255, 255, 255, 0))
+            grad.setColorAt(0.5, qcolor(255, 255, 255, 58))
+            grad.setColorAt(1.0, qcolor(255, 255, 255, 0))
             p.fillRect(rect, grad)
 
     def _paint_glyph(self, p: QPainter, col: QColor, kind: str) -> None:
@@ -363,6 +366,7 @@ class ToastNotification(QFrame):
         on_replace_old: Callable[[Path, Path | None], None] | None = None,
         on_delete_locate_old: Callable[[Path, Path | None], None] | None = None,
         on_keep_both: Callable[[Path, Path | None], None] | None = None,
+        on_show_file: Callable[[Path], None] | None = None,
         duration_ms: int = 6000,
         kind: str = "default",
         accent_hex: str = "#0A84FF",
@@ -383,6 +387,7 @@ class ToastNotification(QFrame):
         self._on_replace_old = on_replace_old
         self._on_delete_locate_old = on_delete_locate_old
         self._on_keep_both = on_keep_both
+        self._on_show_file = on_show_file
         self._duration_ms = max(250, int(duration_ms))
         self._elapsed_ms = 0.0
         self._remaining_fraction = 1.0
@@ -397,7 +402,7 @@ class ToastNotification(QFrame):
             accent_hex = "#FF9F0A"
 
         self._kind = kind
-        self._accent = QColor(accent_hex)
+        self._accent = qcolor(accent_hex)
         self._badge_label = badge_label
 
         self.setObjectName("SideRibbon")
@@ -487,7 +492,8 @@ class ToastNotification(QFrame):
             "color: #98989D; font-size: 11px; background: transparent;"
         )
         fm_sub = QFontMetrics(QFont("Segoe UI", 11))
-        sub_max_w = 320 if self.is_duplicate else 148
+        # A duplicate's subtitle shares its row with "Show in Folder".
+        sub_max_w = 230 if self.is_duplicate else 148
         self.subtitle_lbl.setText(fm_sub.elidedText(subtitle, Qt.TextElideMode.ElideRight, sub_max_w))
         self.subtitle_lbl.setToolTip(subtitle)
 
@@ -500,7 +506,14 @@ class ToastNotification(QFrame):
             "font-size: 11px; font-weight: 600; padding: 2px 4px; }"
             "QPushButton:hover { text-decoration: underline; }"
         )
-        if self._folder_to_open is None or self.is_duplicate:
+        if self.is_duplicate:
+            # Show where the copy you already have lives, selected in File Explorer.
+            if self._existing_path is None:
+                self.open_btn.setVisible(False)
+            else:
+                self.open_btn.setToolTip("Show the copy you already have in File Explorer")
+                self.open_btn.clicked.connect(self._handle_show_existing)
+        elif self._folder_to_open is None:
             self.open_btn.setVisible(False)
         else:
             self.open_btn.clicked.connect(self._handle_open)
@@ -536,11 +549,13 @@ class ToastNotification(QFrame):
                 "Recycle the older sorted file and replace it with this newly downloaded duplicate."
             )
 
-        self.delete_locate_btn = QPushButton("Delete & Locate Old", self)
+        # Plain text with no "&": Qt reads "&" as a shortcut marker and drops it,
+        # which made the old "Delete & Locate Old" label read "Delete  Locate Old".
+        self.delete_locate_btn = QPushButton("Delete New", self)
         self.delete_locate_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.delete_locate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_locate_btn.setToolTip(
-            "Move the new duplicate to the Recycle Bin and highlight the older file in File Explorer."
+            "Move the new copy to the Recycle Bin and show the copy you already have in File Explorer."
         )
         self.delete_locate_btn.setStyleSheet(
             "QPushButton { background: #2C2C2E; color: #F5F5F7; border: 1px solid #48484A; "
@@ -563,7 +578,12 @@ class ToastNotification(QFrame):
         self.keep_both_btn.clicked.connect(self._handle_keep_both)
 
         if self.is_duplicate:
-            right_col.addWidget(self.subtitle_lbl)
+            sub_row = QHBoxLayout()
+            sub_row.setContentsMargins(0, 0, 0, 0)
+            sub_row.setSpacing(6)
+            sub_row.addWidget(self.subtitle_lbl, 1)
+            sub_row.addWidget(self.open_btn, 0)
+            right_col.addLayout(sub_row)
             dup_actions_row = QHBoxLayout()
             dup_actions_row.setContentsMargins(0, 4, 0, 0)
             dup_actions_row.setSpacing(6)
@@ -609,9 +629,17 @@ class ToastNotification(QFrame):
         self.show()
         self.raise_()
 
-        self.art_widget.start_entrance()
         if not self.is_duplicate:
             self.sorty.celebrate(1800)
+        self._step_clock.start()
+        self._tick_timer.start()
+        self._hard_timeout_timer.start(self._duration_ms + 250)
+        if not animations_enabled():
+            # Windows' "Animation effects" is off: appear in place, nothing slides.
+            self.move(target)
+            self.setWindowOpacity(1.0)
+            return
+        self.art_widget.start_entrance()
 
         group = QParallelAnimationGroup(self)
         pos_anim = QPropertyAnimation(self, b"pos", group)
@@ -632,15 +660,14 @@ class ToastNotification(QFrame):
         self._slide_group = group
         group.start()
 
-        self._step_clock.start()
-        self._tick_timer.start()
-        self._hard_timeout_timer.start(self._duration_ms + 250)
-
     def move_to_slot(self, slot: int) -> None:
         self._slot = max(0, int(slot))
         if self._closing:
             return
         target = self._anchor_top_right(self._slot)
+        if not animations_enabled():
+            self.move(target)
+            return
         anim = QPropertyAnimation(self, b"pos", self)
         anim.setDuration(220)
         anim.setStartValue(self.pos())
@@ -716,12 +743,12 @@ class ToastNotification(QFrame):
         p.setClipPath(clip)
 
         # Apple Dark Elevated Surface (#1C1C1E)
-        p.setBrush(QColor(28, 28, 30, 246))
+        p.setBrush(qcolor(28, 28, 30, 246))
         if self._hovered:
             border_col = QColor(self._accent)
             border_col.setAlpha(155)
         else:
-            border_col = QColor("#2C2C2E")
+            border_col = qcolor("#2C2C2E")
         p.setPen(QPen(border_col, 1.0))
         p.drawRoundedRect(body, 13.0, 13.0)
 
@@ -731,7 +758,7 @@ class ToastNotification(QFrame):
         p.drawRoundedRect(QRectF(0.0, 10.0, 4.0, self.height() - 20.0), 2.0, 2.0)
 
         # Bottom Timeout Track + Depleting Progress Bar
-        p.setBrush(QColor(44, 44, 46, 180))
+        p.setBrush(qcolor(44, 44, 46, 180))
         p.drawRect(QRectF(0.0, self.height() - 3.0, float(self.width()), 3.0))
 
         bar_col = QColor(self._accent)
@@ -758,6 +785,17 @@ class ToastNotification(QFrame):
         self._hard_timeout_timer.stop()
         if self._on_open_folder is not None and self._folder_to_open is not None:
             self._on_open_folder(self._folder_to_open)
+        self.dismiss(immediate=True)
+
+    def _handle_show_existing(self) -> None:
+        self._tick_timer.stop()
+        self._hard_timeout_timer.stop()
+        existing = self._existing_path
+        if existing is not None:
+            if self._on_show_file is not None:
+                self._on_show_file(existing)
+            elif self._on_open_folder is not None:
+                self._on_open_folder(existing.parent)
         self.dismiss(immediate=True)
 
     def _handle_replace_old(self) -> None:
@@ -827,6 +865,7 @@ class ToastManager(QObject):
         on_replace_old: Callable[[Path, Path | None], None] | None = None,
         on_delete_locate_old: Callable[[Path, Path | None], None] | None = None,
         on_keep_both: Callable[[Path, Path | None], None] | None = None,
+        on_show_file: Callable[[Path], None] | None = None,
         default_duration_ms: int = 6000,
         parent: QObject | None = None,
     ) -> None:
@@ -836,6 +875,7 @@ class ToastManager(QObject):
         self._on_replace_old = on_replace_old
         self._on_delete_locate_old = on_delete_locate_old
         self._on_keep_both = on_keep_both
+        self._on_show_file = on_show_file
         self.default_duration_ms = max(500, int(default_duration_ms))
         self._active: list[ToastNotification] = []
         self._current: ToastNotification | None = None
@@ -890,6 +930,7 @@ class ToastManager(QObject):
             on_replace_old=self._on_replace_old,
             on_delete_locate_old=self._on_delete_locate_old,
             on_keep_both=self._on_keep_both,
+            on_show_file=self._on_show_file,
             duration_ms=use_ms,
             kind=kind,
             accent_hex="#FF9F0A",

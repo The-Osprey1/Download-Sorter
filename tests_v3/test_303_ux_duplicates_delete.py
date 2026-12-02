@@ -87,7 +87,7 @@ def test_sorting_progress_hud_and_mascot_working_render(v3_qapp) -> None:  # noq
 
     hud.finish("Cleaned up Downloads", detail="Moved 10 file(s)", kind="success")
     assert hud.mode == "success"
-    assert hud._pct_pill.text() == "100%"
+    assert hud._pct_pill.text() == "Done"
     px3 = QPixmap(hud.size())
     hud.render(px3)
 

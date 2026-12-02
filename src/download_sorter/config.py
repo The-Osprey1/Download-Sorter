@@ -367,6 +367,8 @@ class Rule:
 
 
 PROJECTS_FOLDER = "Projects"
+# Finished projects are put away here, inside the Projects folder.
+DONE_FOLDER = "Done"
 # Marks for one-time repairs that already ran on this setup (see repairs.py).
 REPAIR_TYPE_SUBFOLDERS = "type-subfolders-1"
 # A type the person has their own folder for (like Code\\G-Code) stops being listed
@@ -380,12 +382,19 @@ class Project:
     """A named project: files whose names hold one of its words go to its folder, whatever their type.
 
     Projects are checked before every rule and before the file-type folders.
+    Inside a project, files go into the same type folders as the rest of Downloads
+    (``by_type``). A project marked ``done`` is put away in ``Projects\\Done`` and
+    stops catching new files.
     """
 
     name: str
     keywords: list[str] = field(default_factory=list)
     folder: str = ""
     enabled: bool = True
+    done: bool = False
+    # New projects sort their files into type folders inside. Projects saved by
+    # 4.0.0-beta.4 load with this off, so nothing about them changes on its own.
+    by_type: bool = True
 
     def __post_init__(self) -> None:
         self.name = str(self.name or "").strip()
@@ -393,6 +402,13 @@ class Project:
         raw = str(self.folder or "").strip() or f"{PROJECTS_FOLDER}\\{self.name}"
         self.folder = to_relative_dest(raw, fallback=f"{PROJECTS_FOLDER}\\{self.name or 'Project'}")
         self.enabled = bool(self.enabled)
+        self.done = bool(self.done)
+        self.by_type = bool(self.by_type)
+
+    @property
+    def catches_files(self) -> bool:
+        """True when new downloads with its words go to this project."""
+        return self.enabled and not self.done
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -404,6 +420,8 @@ class Project:
             keywords=list(data.get("keywords") or []),
             folder=str(data.get("folder", "")),
             enabled=bool(data.get("enabled", True)),
+            done=bool(data.get("done", False)),
+            by_type=bool(data.get("by_type", False)),
         )
 
 
@@ -616,6 +634,16 @@ class Config:
     paused: bool = False
     tutorial_completed: bool = False
     check_for_updates: bool = True
+    # Sorty's short opening animation when the app is opened by hand.
+    startup_animation: bool = True
+    # Light or dark: "system" follows Windows, or "light" / "dark".
+    appearance: str = "system"
+    # Sorty's Easter eggs found so far, the look Sorty wears, and the hidden
+    # Customization section (opens after the first secret).
+    found_eggs: list[str] = field(default_factory=list)
+    sorty_skin: str = "classic"
+    customization_seen: bool = False
+    skin_hints: bool = True
     # Folder Architecture and Sort Lower Tiers. Setups saved before this existed keep them.
     show_advanced_tools: bool = True
     rules: list[Rule] = field(default_factory=list)
@@ -623,6 +651,9 @@ class Config:
     projects: list[Project] = field(default_factory=list)
     # One-time repairs that already ran (or were never needed) for this setup.
     repairs_done: list[str] = field(default_factory=list)
+    # Type folders the person chose to keep sorting by name or website too, so the
+    # Folders screen stops offering to make them sort by file type only.
+    kept_name_folders: list[str] = field(default_factory=list)
     category_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_CATEGORY_MAP))
     type_subfolders: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TYPE_SUBFOLDERS))
     ignore_extensions: list[str] = field(default_factory=lambda: list(DEFAULT_IGNORE_EXTENSIONS))
@@ -653,11 +684,21 @@ class Config:
         self.paused = bool(self.paused)
         self.tutorial_completed = bool(self.tutorial_completed)
         self.check_for_updates = bool(self.check_for_updates)
+        self.startup_animation = bool(self.startup_animation)
+        if self.appearance not in ("system", "light", "dark"):
+            self.appearance = "system"
+        from download_sorter.sorty_skins import normalize_eggs, normalize_skin
+
+        self.found_eggs = normalize_eggs(self.found_eggs)
+        self.sorty_skin = normalize_skin(self.sorty_skin, self.found_eggs)
+        self.customization_seen = bool(self.customization_seen)
+        self.skin_hints = bool(self.skin_hints)
         self.show_advanced_tools = bool(self.show_advanced_tools)
         self.rules = [r if isinstance(r, Rule) else Rule.from_dict(r) for r in self.rules]
         projects = [p if isinstance(p, Project) else Project.from_dict(p) for p in (self.projects or [])]
         self.projects = [p for p in projects if p.name and p.keywords]
         self.repairs_done = _normalize_str_list(self.repairs_done)
+        self.kept_name_folders = _normalize_str_list(self.kept_name_folders)
         self.category_map = {
             (k if k.startswith(".") else "." + k).lower(): str(v).strip().replace("/", "\\").strip("\\")
             for k, v in (self.category_map or DEFAULT_CATEGORY_MAP).items()
@@ -778,10 +819,17 @@ class Config:
             "paused": self.paused,
             "tutorial_completed": self.tutorial_completed,
             "check_for_updates": self.check_for_updates,
+            "startup_animation": self.startup_animation,
+            "appearance": self.appearance,
+            "found_eggs": list(self.found_eggs),
+            "sorty_skin": self.sorty_skin,
+            "customization_seen": self.customization_seen,
+            "skin_hints": self.skin_hints,
             "show_advanced_tools": self.show_advanced_tools,
             "rules": [r.to_dict() for r in self.rules],
             "projects": [p.to_dict() for p in self.projects],
             "repairs_done": list(self.repairs_done),
+            "kept_name_folders": list(self.kept_name_folders),
             "category_map": dict(self.category_map),
             "type_subfolders": dict(self.type_subfolders),
             "ignore_extensions": list(self.ignore_extensions),
@@ -819,10 +867,17 @@ class Config:
             paused=data.get("paused", False),
             tutorial_completed=data.get("tutorial_completed", False),
             check_for_updates=data.get("check_for_updates", True),
+            startup_animation=bool(data.get("startup_animation", True)),
+            appearance=str(data.get("appearance") or "system"),
+            found_eggs=list(data.get("found_eggs") or []),
+            sorty_skin=str(data.get("sorty_skin") or "classic"),
+            customization_seen=bool(data.get("customization_seen", False)),
+            skin_hints=bool(data.get("skin_hints", True)),
             show_advanced_tools=bool(data.get("show_advanced_tools", True)),
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],
             projects=[Project.from_dict(item) for item in data.get("projects") or [] if isinstance(item, dict)],
             repairs_done=list(data.get("repairs_done") or []),
+            kept_name_folders=list(data.get("kept_name_folders") or []),
             category_map=data.get("category_map") or dict(DEFAULT_CATEGORY_MAP),
             type_subfolders=(
                 dict(DEFAULT_TYPE_SUBFOLDERS)

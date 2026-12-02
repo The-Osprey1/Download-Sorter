@@ -19,8 +19,16 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from download_sorter.config import PROJECTS_FOLDER, Config, Project, Rule
-from download_sorter.router import FileCandidate, RouteDecision, extract_host, name_has_word, rule_matches_file
+from download_sorter.config import DONE_FOLDER, PROJECTS_FOLDER, Config, Project, Rule
+from download_sorter.dest import folder_name_problem
+from download_sorter.router import (
+    FileCandidate,
+    RouteDecision,
+    extract_host,
+    name_has_word,
+    normalize_tokens,
+    rule_matches_file,
+)
 from download_sorter.rule_text import describe_rule_plain_english
 
 FIX_RULE_PREFIX = "fix-"
@@ -345,6 +353,14 @@ def clean_words(raw: str | list[str]) -> list[str]:
     return out
 
 
+def word_strength(word: str) -> int:
+    """How many letters and digits of ``word`` the matcher actually looks for.
+
+    The matcher drops punctuation and spaces, so “a!!” is the one-letter word “a”.
+    """
+    return len(normalize_tokens(str(word or "")).replace(" ", ""))
+
+
 def project_folder(name: str) -> str:
     return f"{PROJECTS_FOLDER}\\{name.strip()}"
 
@@ -356,12 +372,22 @@ def check_project(cfg: Config, name: str, words: list[str], *, ignore: str = "")
         return "Give the project a name."
     if _BAD_NAME.search(clean) or clean.endswith(".") or len(clean) > 60:
         return 'A project name can\'t use \\ / : * ? " < > | or end with a dot.'
+    name_problem = folder_name_problem(clean)
+    if name_problem:
+        return name_problem
+    if clean.startswith(("_", ".")):
+        return "Names that start with _ or . are kept for the app. Try another name."
+    if clean.lower() == DONE_FOLDER.lower():
+        return f"“{DONE_FOLDER}” is where finished projects go. Pick another name."
     if any(p.name.lower() == clean.lower() and p.name.lower() != ignore.lower() for p in cfg.projects):
         return f"There is already a project called {clean}."
     if not clean_words(words):
         return "Add at least one word that appears in the file names."
-    if any(len(w) < 3 for w in clean_words(words)):
-        return "Use words of three letters or more, so the project doesn't catch everything."
+    for w in clean_words(words):
+        if word_strength(w) == 0:
+            return f"“{w}” has no letters or numbers to look for. Use a word from the file names."
+        if word_strength(w) < 3:
+            return "Use words of three letters or more, so the project doesn't catch everything."
     return ""
 
 
@@ -399,7 +425,7 @@ def remove_project(cfg: Config, name: str) -> Config:
 
 
 def project_matches(words: list[str], filenames: list[str]) -> list[str]:
-    word_list = [w for w in clean_words(words) if len(w) >= 3]
+    word_list = [w for w in clean_words(words) if word_strength(w) >= 3]
     return [f for f in filenames if any(name_has_word(f, w) for w in word_list)]
 
 

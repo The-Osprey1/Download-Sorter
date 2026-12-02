@@ -8,9 +8,11 @@ import os
 import random
 import sys
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
+import shiboken6
 from PySide6.QtCore import (
     Property,
     QAbstractAnimation,
@@ -30,6 +32,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QFont,
     QFontMetrics,
     QIcon,
     QLinearGradient,
@@ -51,6 +54,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from download_sorter.ui.appearance import qcolor
 
 REDUCED_MOTION_ENV = "DOWNLOAD_SORTER_REDUCED_MOTION"
 _SPI_GETCLIENTAREAANIMATION = 0x1042
@@ -282,11 +287,11 @@ class AnimatedBanner(QFrame):
         bg, border, accent, symbol = _BANNER_STYLES.get(kind, _BANNER_STYLES["info"])
         self.setStyleSheet(
             f"QFrame#animatedBanner {{ background-color: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
-            "QFrame#animatedBanner QLabel { color: #EFF3FA; }"
+            "QFrame#animatedBanner QLabel { color: #F5F5F7; }"
             f"QFrame#animatedBanner QPushButton {{ background: transparent; color: {accent}; border: 1px solid {border}; "
             "border-radius: 6px; padding: 3px 10px; font-weight: 600; }"
             "QFrame#animatedBanner QPushButton:hover { background-color: rgba(255,255,255,0.08); }"
-            "QFrame#animatedBanner QPushButton#bannerCloseBtn { border: none; color: #B4C0D4; padding: 0; font-size: 13px; font-weight: 700; }"
+            "QFrame#animatedBanner QPushButton#bannerCloseBtn { border: none; color: #AEAEB2; padding: 0; font-size: 13px; font-weight: 700; }"
             "QFrame#animatedBanner QPushButton#bannerCloseBtn:hover { background-color: rgba(255,255,255,0.14); color: #FFFFFF; }"
         )
         self._icon.setText(symbol)
@@ -483,6 +488,20 @@ def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> Q
                 QPointF(8.0 + math.cos(angle) * 4.4, 8.0 + math.sin(angle) * 4.4),
                 QPointF(8.0 + math.cos(angle) * 6.3, 8.0 + math.sin(angle) * 6.3),
             )
+    elif name == "star":
+        path = QPainterPath()
+        for i in range(10):
+            r = 6.6 if i % 2 == 0 else 2.9
+            a = -math.pi / 2.0 + i * math.pi / 5.0
+            pt = QPointF(8.0 + math.cos(a) * r, 8.4 + math.sin(a) * r)
+            if i == 0:
+                path.moveTo(pt)
+            else:
+                path.lineTo(pt)
+        path.closeSubpath()
+        p.setPen(QPen(col, 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(col)
+        p.drawPath(path)
     elif name in ("bolt", "sparkle"):
         path = QPainterPath()
         path.moveTo(9.2, 1.5)
@@ -513,7 +532,12 @@ def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> Q
     elif name == "fit":
         for cx, cy, dx, dy in ((3.0, 3.0, 3.2, 3.2), (13.0, 3.0, -3.2, 3.2), (3.0, 13.0, 3.2, -3.2), (13.0, 13.0, -3.2, -3.2)):
             p.drawPolyline([QPointF(cx + dx, cy), QPointF(cx, cy), QPointF(cx, cy + dy)])
-    elif name == "folder":
+    elif name in ("folder", "folder_dashed"):
+        if name == "folder_dashed":
+            # A folder that is planned but not made on disk yet: same outline, dashed.
+            dashed = QPen(col, 1.4, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            dashed.setDashPattern([1.6, 1.6])
+            p.setPen(dashed)
         path = QPainterPath()
         path.moveTo(2.0, 4.5)
         path.lineTo(2.0, 13.0)
@@ -588,8 +612,47 @@ def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> Q
         p.drawRoundedRect(QRectF(5.6, 2.6, 7.4, 8.6), 1.4, 1.4)
         p.setBrush(QColor("#1C1C1E"))
         p.drawRoundedRect(QRectF(3.0, 5.2, 7.4, 8.6), 1.4, 1.4)
+    elif name == "bell":
+        path = QPainterPath()
+        path.moveTo(3.5, 11.5)
+        path.lineTo(4.5, 10.2)
+        path.lineTo(4.5, 7.0)
+        path.cubicTo(4.5, 4.6, 6.0, 2.8, 8.0, 2.8)
+        path.cubicTo(10.0, 2.8, 11.5, 4.6, 11.5, 7.0)
+        path.lineTo(11.5, 10.2)
+        path.lineTo(12.5, 11.5)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QPointF(6.6, 13.6), QPointF(9.4, 13.6))
+    elif name == "globe":
+        p.drawEllipse(QRectF(2.5, 2.5, 11.0, 11.0))
+        p.drawEllipse(QRectF(5.6, 2.5, 4.8, 11.0))
+        p.drawLine(QPointF(2.5, 8.0), QPointF(13.5, 8.0))
+    elif name == "archive":
+        p.drawRoundedRect(QRectF(2.5, 3.0, 11.0, 3.2), 1.0, 1.0)
+        p.drawRoundedRect(QRectF(3.5, 6.2, 9.0, 7.3), 1.0, 1.0)
+        p.drawLine(QPointF(6.5, 8.8), QPointF(9.5, 8.8))
 
     p.end()
+    return QIcon(px)
+
+
+def make_icon_tile(name: str, tile_hex: str, size: int = 22) -> QIcon:
+    """A white glyph on a rounded colored square, like the icons in a settings sidebar."""
+    px = QPixmap(size * 2, size * 2)
+    px.setDevicePixelRatio(2.0)
+    px.fill(Qt.GlobalColor.transparent)
+    p = QPainter(px)
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(tile_hex))
+        p.drawRoundedRect(QRectF(0.0, 0.0, float(size), float(size)), size * 0.26, size * 0.26)
+        glyph = max(10, int(size * 0.62))
+        offset = (size - glyph) / 2.0
+        p.drawPixmap(QPointF(offset, offset), make_vector_icon(name, "#FFFFFF", glyph).pixmap(glyph, glyph))
+    finally:
+        p.end()
     return QIcon(px)
 
 
@@ -799,6 +862,229 @@ class CollapsibleRibbonBtn(InteractiveRibbonBtn):
         self.updateGeometry()
 
 
+# ----------------------------------------------------------------------
+# Sorty's looks (unlocked by Easter eggs, picked in Settings > Customization)
+# ----------------------------------------------------------------------
+_SORTY_SKIN = "classic"
+_LIVE_SORTIES: weakref.WeakSet[SortyMascotWidget] = weakref.WeakSet()
+# Looks that keep Sorty's reading glasses on in the resting pose.
+_SKINS_WITH_GLASSES = ("classic", "captain")
+
+
+def sorty_skin() -> str:
+    """The look every Sorty wears unless it was given its own."""
+    return _SORTY_SKIN
+
+
+def set_sorty_skin(skin_id: str) -> None:
+    """Dress every Sorty in the app in ``skin_id`` and repaint the ones on screen."""
+    global _SORTY_SKIN
+    from download_sorter.sorty_skins import SKIN_IDS
+
+    _SORTY_SKIN = skin_id if skin_id in SKIN_IDS else "classic"
+    for w in list(_LIVE_SORTIES):
+        try:
+            if shiboken6.isValid(w):
+                w.update()
+        except RuntimeError:
+            pass
+
+
+def _round_pen(color: str, width: float) -> QPen:
+    return QPen(QColor(color), width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+
+
+def _draw_party_crown(p: QPainter) -> None:
+    crown = QPainterPath()
+    crown.moveTo(19, 13)
+    crown.lineTo(17, 4)
+    crown.lineTo(25, 8.5)
+    crown.lineTo(32, 2.5)
+    crown.lineTo(39, 8.5)
+    crown.lineTo(47, 4)
+    crown.lineTo(45, 13)
+    crown.closeSubpath()
+    p.setPen(_round_pen("#B45309", 1.3))
+    p.setBrush(QColor("#FFD60A"))
+    p.drawPath(crown)
+    p.setPen(Qt.PenStyle.NoPen)
+    for jx, jy, jcol in ((22.5, 10.5, "#FF375F"), (32.0, 9.5, "#64D2FF"), (41.5, 10.5, "#30D158")):
+        p.setBrush(QColor(jcol))
+        p.drawEllipse(QPointF(jx, jy), 1.5, 1.5)
+
+
+def _draw_party_shades(p: QPainter) -> None:
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#111113"))
+    p.drawRoundedRect(QRectF(14.5, 34.0, 15.0, 7.5), 1.5, 1.5)
+    p.drawRoundedRect(QRectF(34.5, 34.0, 15.0, 7.5), 1.5, 1.5)
+    p.drawRect(QRectF(29.0, 35.0, 6.0, 2.5))
+    p.drawRect(QRectF(10.0, 35.0, 5.0, 2.0))
+    p.drawRect(QRectF(49.0, 35.0, 5.0, 2.0))
+    p.setPen(_round_pen("#FFFFFF", 1.3))
+    p.drawLine(QPointF(17.0, 36.0), QPointF(21.0, 39.5))
+    p.drawLine(QPointF(21.5, 35.8), QPointF(23.8, 37.9))
+    p.drawLine(QPointF(37.0, 36.0), QPointF(41.0, 39.5))
+    p.drawLine(QPointF(41.5, 35.8), QPointF(43.8, 37.9))
+
+
+def _draw_skin_behind(p: QPainter, skin_id: str) -> None:
+    """Parts of a look that sit behind Sorty's body (the Stunt Star cape)."""
+    if skin_id != "stunt":
+        return
+    p.setPen(Qt.PenStyle.NoPen)
+    for side, color in ((1, "#D70015"), (-1, "#B0000F")):
+        cape = QPainterPath()
+        x = (lambda v: v) if side == 1 else (lambda v: 64.0 - v)
+        cape.moveTo(x(12), 29)
+        cape.quadTo(x(4), 40, x(2), 57)
+        cape.quadTo(x(10), 52, x(16), 55)
+        cape.quadTo(x(12), 44, x(18), 31)
+        cape.closeSubpath()
+        p.setBrush(QColor(color))
+        p.drawPath(cape)
+
+
+def _draw_skin_front(p: QPainter, skin_id: str, *, party_mode: bool) -> None:
+    """Parts of a look worn on top of Sorty's face and head."""
+    if skin_id == "party" and not party_mode:
+        _draw_party_crown(p)
+        _draw_party_shades(p)
+    elif skin_id == "captain" and not party_mode:
+        top = QPainterPath()
+        top.moveTo(18, 12)
+        top.quadTo(17, 3, 32, 2.5)
+        top.quadTo(47, 3, 46, 12)
+        top.closeSubpath()
+        p.setPen(QPen(QColor("#C7C7CC"), 1.0))
+        p.setBrush(QColor("#F5F5F7"))
+        p.drawPath(top)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#1C2E5A"))
+        p.drawRect(QRectF(18, 9.5, 28, 4))
+        brim = QPainterPath()
+        brim.moveTo(15, 13.5)
+        brim.quadTo(32, 18.5, 49, 13.5)
+        brim.lineTo(47, 16.5)
+        brim.quadTo(32, 20, 17, 16.5)
+        brim.closeSubpath()
+        p.setBrush(QColor("#111113"))
+        p.drawPath(brim)
+        p.setPen(_round_pen("#FFD60A", 1.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawLine(QPointF(32, 5.2), QPointF(32, 10.6))
+        p.drawLine(QPointF(30, 6.4), QPointF(34, 6.4))
+        anchor = QPainterPath()
+        anchor.moveTo(29.4, 8.8)
+        anchor.quadTo(32, 11.6, 34.6, 8.8)
+        p.drawPath(anchor)
+        p.drawEllipse(QPointF(32, 4.4), 0.9, 0.9)
+    elif skin_id == "stunt":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FF375F"))
+        p.drawRect(QRectF(8.8, 27.0, 46.4, 4.6))
+        p.setBrush(QColor(255, 255, 255, 215))
+        p.drawRect(QRectF(8.8, 28.7, 46.4, 1.2))
+        p.setPen(_round_pen("#FF375F", 2.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for a, b, c in (((55, 28.5), (60, 26), (62, 22)), ((55, 30.5), (61, 30.5), (63, 27.5))):
+            tail = QPainterPath()
+            tail.moveTo(*a)
+            tail.quadTo(QPointF(*b), QPointF(*c))
+            p.drawPath(tail)
+    elif skin_id == "school":
+        collar = QPainterPath()
+        collar.moveTo(8.8, 43)
+        collar.quadTo(21, 46, 32, 55)
+        collar.quadTo(43, 46, 55.2, 43)
+        collar.lineTo(55.2, 47)
+        collar.quadTo(55.2, 54, 48, 54)
+        collar.lineTo(16, 54)
+        collar.quadTo(8.8, 54, 8.8, 47)
+        collar.closeSubpath()
+        p.setPen(QPen(QColor("#64D2FF"), 1.0))
+        p.setBrush(QColor("#13204A"))
+        p.drawPath(collar)
+        p.setPen(QPen(QColor("#FFFFFF"), 1.1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for x0 in (9.5, 54.5):
+            stripe = QPainterPath()
+            stripe.moveTo(x0, 46.5)
+            stripe.quadTo(21 if x0 < 32 else 43, 49.5, 32, 57.5)
+            p.drawPath(stripe)
+        p.setPen(Qt.PenStyle.NoPen)
+        # Neckerchief bow.
+        p.setBrush(QColor("#FF3B30"))
+        for pts in (((32, 52), (25.5, 48.5), (26, 56)), ((32, 52), (38.5, 48.5), (38, 56))):
+            wing = QPainterPath()
+            wing.moveTo(*pts[0])
+            wing.lineTo(*pts[1])
+            wing.lineTo(*pts[2])
+            wing.closeSubpath()
+            p.drawPath(wing)
+        p.setBrush(QColor("#D70015"))
+        for pts in (((31, 53), (28.5, 60.5), (31.5, 59.5)), ((33, 53), (35.5, 60.5), (32.5, 59.5))):
+            tail = QPainterPath()
+            tail.moveTo(*pts[0])
+            tail.lineTo(*pts[1])
+            tail.lineTo(*pts[2])
+            tail.closeSubpath()
+            p.drawPath(tail)
+        p.drawEllipse(QPointF(32, 52.4), 2.2, 2.2)
+        # Rosy cheeks.
+        p.setBrush(QColor(255, 122, 162, 180))
+        p.drawEllipse(QRectF(12.8, 41.0, 6.4, 4.0))
+        p.drawEllipse(QRectF(44.8, 41.0, 6.4, 4.0))
+        if not party_mode:
+            # Hair ribbon on the folder tab.
+            p.setBrush(QColor("#FF3B30"))
+            for pts in (((12, 14), (6, 9.5), (6.5, 17.5)), ((12, 14), (17, 9), (17.5, 17))):
+                loop = QPainterPath()
+                loop.moveTo(*pts[0])
+                loop.lineTo(*pts[1])
+                loop.lineTo(*pts[2])
+                loop.closeSubpath()
+                p.drawPath(loop)
+            p.setBrush(QColor("#D70015"))
+            p.drawEllipse(QPointF(12, 14), 2.0, 2.0)
+
+
+def draw_locked_sorty(p: QPainter, width: float, height: float) -> None:
+    """A grey Sorty with a question mark, for a look that is still a secret."""
+    p.save()
+    try:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.scale(width / 64.0, height / 64.0)
+        back = QPainterPath()
+        back.moveTo(10, 22)
+        back.lineTo(10, 17)
+        back.quadTo(10, 14, 14, 14)
+        back.lineTo(26, 14)
+        back.quadTo(29, 14, 31, 18)
+        back.lineTo(52, 18)
+        back.quadTo(55, 18, 55, 22)
+        back.lineTo(55, 50)
+        back.lineTo(10, 50)
+        back.closeSubpath()
+        p.setPen(QPen(QColor("#48484A"), 1.5))
+        p.setBrush(QColor("#3A3A3C"))
+        p.drawPath(back)
+        p.setPen(QPen(QColor("#545456"), 1.0))
+        p.setBrush(QColor("#48484A"))
+        p.drawRoundedRect(QRectF(20, 11, 24, 16), 3, 3)
+        p.setPen(QPen(QColor("#48484A"), 1.6))
+        p.setBrush(QColor("#2C2C2E"))
+        p.drawRoundedRect(QRectF(8, 25, 48, 29), 8, 8)
+        font = QFont()
+        font.setPixelSize(17)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor("#8E8E93"))
+        p.drawText(QRectF(8, 25, 48, 29), Qt.AlignmentFlag.AlignCenter, "?")
+    finally:
+        p.restore()
+
+
 class SortyMascotWidget(QWidget):
     """Calm Apple-refined folder companion mascot ('Sorty') — click for tips & cute animation."""
 
@@ -818,15 +1104,23 @@ class SortyMascotWidget(QWidget):
         "scanning",
     )
     SORTY_TIPS: tuple[str, ...] = (
+        "There are two kinds of folders. Type folders hold one kind of file, like Images. Projects hold everything for one thing you're making.",
+        "All your projects live together in one Projects folder, so they're easy to find.",
+        "Projects win. If a file matches a project, it goes there even when a type folder wants it too.",
+        "Inside a project I still sort by kind, so a lamp's pictures land in Projects\\Desk Lamp\\Images.",
+        "Start a project from one word. Type “lamp” and I'll gather every file with lamp in its name.",
+        "Finished a project? Press Mark done and I'll put it away in Projects\\Done.",
+        "Got a second copy of a file? Show in Folder on the popup takes you straight to the one you already have.",
+        "Delete New sends the new copy to the Recycle Bin, so you can still get it back.",
+        "Moved a file yourself? I'll ask “Just this file, or always?”. Pick Always and it becomes a rule.",
+        "Changed your mind? Undo puts files back exactly where they were. Activity keeps every move.",
+        "Your rules live in Settings › Rules and projects, written as plain sentences you can change.",
         "Press + on the Folders screen to make a folder. I'll create it in Downloads for you.",
-        "Click the blue words on a folder's page to say what goes in it. Matching loose files move in right away.",
         "Drag a folder onto another folder to put it inside. The blue outline shows where it will land.",
         "Not sure where a file would go? Type its name in “Where would a file go?” at the top left.",
         "Right-click a file under “Still in Downloads” to put it somewhere and teach me for next time.",
-        "Every move can be undone. Look for Undo in the message that slides in after a change.",
-        "Second copies of a file go into Duplicates. I never delete anything.",
         "Want Desktop kept tidy too? Click “Watched folders” under the title and choose “Watch another folder…”.",
-        "Psst... click me 5 times fast for a secret surprise!",
+        "Psst... I know a few secrets. Try clicking me 5 times fast.",
     )
 
     def __init__(self, size: int = 64, parent: QWidget | None = None) -> None:
@@ -843,6 +1137,8 @@ class SortyMascotWidget(QWidget):
         self._work_phase = 0.0
         self._click_timestamps: list[float] = []
         self._tip_index = -1
+        self._skin: str | None = None  # None: wear the look picked in Settings
+        _LIVE_SORTIES.add(self)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -899,6 +1195,16 @@ class SortyMascotWidget(QWidget):
     @property
     def pose(self) -> str:
         return self._pose
+
+    @property
+    def skin(self) -> str:
+        """The look this Sorty is wearing right now."""
+        return self._skin if self._skin is not None else _SORTY_SKIN
+
+    def set_skin(self, skin_id: str | None) -> None:
+        """Wear ``skin_id`` whatever Settings says (``None`` follows Settings again)."""
+        self._skin = skin_id
+        self.update()
 
     @property
     def state(self) -> str:
@@ -1134,6 +1440,9 @@ class SortyMascotWidget(QWidget):
         else:
             p.translate(0.0, settle)
 
+        skin_id = self.skin
+        _draw_skin_behind(p, skin_id)
+
         # Back folder tab & body (Apple Finder Blue / warm amber glow while scanning)
         is_scanning = self._pose == "scanning"
         p.setPen(QPen(QColor("#D97706" if is_scanning else "#0055B3"), 1.5))
@@ -1225,7 +1534,7 @@ class SortyMascotWidget(QWidget):
             p.drawEllipse(QPointF(32, 46), 1.8, 1.4)
 
         # Pose overlays
-        if self._pose == "smart":
+        if self._pose == "smart" and skin_id in _SKINS_WITH_GLASSES and not self._party_mode:
             p.setPen(QPen(QColor("#E5F1FF"), 1.6))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(QRectF(17, 33, 13, 10), 3, 3)
@@ -1264,39 +1573,11 @@ class SortyMascotWidget(QWidget):
             p.setPen(QPen(QColor("#8E8E93"), 1.5))
             p.drawText(QRectF(44, 15, 16, 16), Qt.AlignmentFlag.AlignCenter, "z")
 
-        if self._party_mode:
-            # Golden 3-point Party Crown on Sorty's head
-            crown = QPainterPath()
-            crown.moveTo(19, 13)
-            crown.lineTo(17, 4)
-            crown.lineTo(25, 8.5)
-            crown.lineTo(32, 2.5)
-            crown.lineTo(39, 8.5)
-            crown.lineTo(47, 4)
-            crown.lineTo(45, 13)
-            crown.closeSubpath()
-            p.setPen(QPen(QColor("#B45309"), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            p.setBrush(QColor("#FFD60A"))
-            p.drawPath(crown)
-            for jx, jy, jcol in ((22.5, 10.5, "#FF375F"), (32.0, 9.5, "#64D2FF"), (41.5, 10.5, "#30D158")):
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(jcol))
-                p.drawEllipse(QPointF(jx, jy), 1.5, 1.5)
+        _draw_skin_front(p, skin_id, party_mode=self._party_mode)
 
-            # Cool "Deal With It" pixel-art dark sunglasses across Sorty's eyes
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor("#111113"))
-            p.drawRoundedRect(QRectF(14.5, 34.0, 15.0, 7.5), 1.5, 1.5)
-            p.drawRoundedRect(QRectF(34.5, 34.0, 15.0, 7.5), 1.5, 1.5)
-            p.drawRect(QRectF(29.0, 35.0, 6.0, 2.5))
-            p.drawRect(QRectF(10.0, 35.0, 5.0, 2.0))
-            p.drawRect(QRectF(49.0, 35.0, 5.0, 2.0))
-            # Crisp diagonal pixel glint across each lens
-            p.setPen(QPen(QColor("#FFFFFF"), 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(17.0, 36.0), QPointF(21.0, 39.5))
-            p.drawLine(QPointF(21.5, 35.8), QPointF(23.8, 37.9))
-            p.drawLine(QPointF(37.0, 36.0), QPointF(41.0, 39.5))
-            p.drawLine(QPointF(41.5, 35.8), QPointF(43.8, 37.9))
+        if self._party_mode:
+            _draw_party_crown(p)
+            _draw_party_shades(p)
 
             # Floating colorful party confetti around Sorty
             confetti_pts = (
@@ -1746,7 +2027,7 @@ class WalkthroughDiagramCanvas(QWidget):
 class SortingProgressHUD(QFrame):
     """Inline Apple Sequoia dark-mode processing HUD with 60fps QPainter shimmer progress bar."""
 
-    _TARGET_HEIGHT = 68
+    _TARGET_HEIGHT = 42
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1776,8 +2057,8 @@ class SortingProgressHUD(QFrame):
         self._raw_detail = ""
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 10, 16, 16)
-        outer.setSpacing(6)
+        outer.setContentsMargins(14, 6, 12, 10)
+        outer.setSpacing(0)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -1788,17 +2069,18 @@ class SortingProgressHUD(QFrame):
         spacer_dot.setFixedSize(16, 16)
         header.addWidget(spacer_dot)
 
-        text_col = QVBoxLayout()
+        # One line: what is happening, then the file it is on.
+        text_col = QHBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(1)
+        text_col.setSpacing(10)
 
         self._title_label = QLabel("Processing...")
-        self._title_label.setStyleSheet("color: #FFFFFF; font-size: 13px; font-weight: 600; background: transparent;")
+        self._title_label.setStyleSheet("color: #F5F5F7; font-size: 13px; font-weight: 600; background: transparent;")
         self._detail_label = QLabel("")
-        self._detail_label.setStyleSheet("color: #8E8E93; font-size: 11px; background: transparent;")
+        self._detail_label.setStyleSheet("color: #8E8E93; font-size: 12px; background: transparent;")
         self._detail_label.setMinimumWidth(80)
         text_col.addWidget(self._title_label)
-        text_col.addWidget(self._detail_label)
+        text_col.addWidget(self._detail_label, 1)
         header.addLayout(text_col, 1)
 
         self._count_pill = QLabel("")
@@ -1817,7 +2099,6 @@ class SortingProgressHUD(QFrame):
         header.addWidget(self._pct_pill)
 
         outer.addLayout(header)
-        outer.addSpacing(10)
 
     @property
     def mode(self) -> str:
@@ -1932,10 +2213,9 @@ class SortingProgressHUD(QFrame):
         self._target_progress = 1.0
         self._display_progress = 1.0
         self._title_label.setText(title)
-        if detail:
-            self._raw_detail = detail
-            self._refresh_elided_detail()
-        self._pct_pill.setText("100%" if self._mode == "success" else "Done")
+        self._raw_detail = detail  # never leave "Preparing..." under a finished bar
+        self._refresh_elided_detail()
+        self._pct_pill.setText("Done" if self._mode == "success" else "Stopped")
         self._apply_pct_style("warning" if self._mode == "warning" else "success")
         self.update()
 
@@ -1985,47 +2265,47 @@ class SortingProgressHUD(QFrame):
 
         card = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         if self._mode == "success":
-            border_color = QColor(48, 209, 88, 150)
+            border_color = qcolor(48, 209, 88, 150)
         elif self._mode == "warning":
-            border_color = QColor(255, 159, 10, 150)
+            border_color = qcolor(255, 159, 10, 150)
         else:
             glow_alpha = int(85 + 55 * (0.5 + 0.5 * math.sin(self._pulse)))
-            border_color = QColor(10, 132, 255, glow_alpha)
+            border_color = qcolor(10, 132, 255, glow_alpha)
 
-        p.setBrush(QColor("#1C1C1E"))
+        p.setBrush(qcolor("#1C1C1E"))
         p.setPen(QPen(border_color, 1.1))
         p.drawRoundedRect(card, 10.0, 10.0)
 
         # Animated pulsing orb or completion dot at (24, 24)
-        orb_cx, orb_cy = 24.0, 23.0
+        orb_cx, orb_cy = 22.0, (self.height() - 4.0) / 2.0
         if self._mode == "success":
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(48, 209, 88, 55))
+            p.setBrush(qcolor(48, 209, 88, 55))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 8.0, 8.0)
-            p.setBrush(QColor("#30D158"))
+            p.setBrush(qcolor("#30D158"))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 5.5, 5.5)
-            p.setPen(QPen(QColor("#111113"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setPen(QPen(qcolor("#111113"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.drawPolyline([QPointF(orb_cx - 2.4, orb_cy + 0.2), QPointF(orb_cx - 0.5, orb_cy + 2.2), QPointF(orb_cx + 2.6, orb_cy - 2.0)])
         elif self._mode == "warning":
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 159, 10, 55))
+            p.setBrush(qcolor(255, 159, 10, 55))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 8.0, 8.0)
-            p.setBrush(QColor("#FF9F0A"))
+            p.setBrush(qcolor("#FF9F0A"))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 4.5, 4.5)
         else:
             pulse_r = 6.2 + 2.6 * (0.5 + 0.5 * math.sin(self._pulse))
             halo_alpha = int(40 + 50 * (0.5 + 0.5 * math.cos(self._pulse)))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(10, 132, 255, halo_alpha))
+            p.setBrush(qcolor(10, 132, 255, halo_alpha))
             p.drawEllipse(QPointF(orb_cx, orb_cy), pulse_r, pulse_r)
-            p.setBrush(QColor("#64D2FF" if self._mode == "indeterminate" else "#0A84FF"))
+            p.setBrush(qcolor("#64D2FF" if self._mode == "indeterminate" else "#0A84FF"))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 3.6, 3.6)
 
-        # 6px capsule track along bottom of card
-        track = QRectF(16.0, self.height() - 15.0, max(20.0, self.width() - 32.0), 6.0)
+        # 3px track along bottom of card
+        track = QRectF(14.0, self.height() - 6.0, max(20.0, self.width() - 28.0), 3.0)
         track_path = QPainterPath()
-        track_path.addRoundedRect(track, 3.0, 3.0)
-        p.fillPath(track_path, QColor("#111113"))
+        track_path.addRoundedRect(track, 1.5, 1.5)
+        p.fillPath(track_path, qcolor("#111113"))
 
         p.save()
         p.setClipPath(track_path)
@@ -2034,38 +2314,38 @@ class SortingProgressHUD(QFrame):
             eased = 0.5 * (1.0 - math.cos(2.0 * math.pi * self._phase))
             x = track.left() + (track.width() + shuttle_w * 0.6) * eased - shuttle_w * 0.5
             grad = QLinearGradient(x, 0.0, x + shuttle_w, 0.0)
-            grad.setColorAt(0.0, QColor(10, 132, 255, 0))
-            grad.setColorAt(0.42, QColor("#0A84FF"))
-            grad.setColorAt(0.62, QColor("#64D2FF"))
-            grad.setColorAt(1.0, QColor(10, 132, 255, 0))
+            grad.setColorAt(0.0, qcolor(10, 132, 255, 0))
+            grad.setColorAt(0.42, qcolor("#0A84FF"))
+            grad.setColorAt(0.62, qcolor("#64D2FF"))
+            grad.setColorAt(1.0, qcolor(10, 132, 255, 0))
             p.fillRect(QRectF(x, track.top(), shuttle_w, track.height()), grad)
         else:
             frac = max(0.03, min(1.0, self._display_progress))
             fill_w = max(8.0, track.width() * frac)
             fill_rect = QRectF(track.left(), track.top(), fill_w, track.height())
             fill_path = QPainterPath()
-            fill_path.addRoundedRect(fill_rect, 3.0, 3.0)
+            fill_path.addRoundedRect(fill_rect, 1.5, 1.5)
 
             base_grad = QLinearGradient(fill_rect.left(), 0.0, fill_rect.right(), 0.0)
             if self._mode == "success":
-                base_grad.setColorAt(0.0, QColor("#28B84D"))
-                base_grad.setColorAt(1.0, QColor("#30D158"))
+                base_grad.setColorAt(0.0, qcolor("#28B84D"))
+                base_grad.setColorAt(1.0, qcolor("#30D158"))
             elif self._mode == "warning":
-                base_grad.setColorAt(0.0, QColor("#D97706"))
-                base_grad.setColorAt(1.0, QColor("#FF9F0A"))
+                base_grad.setColorAt(0.0, qcolor("#D97706"))
+                base_grad.setColorAt(1.0, qcolor("#FF9F0A"))
             else:
-                base_grad.setColorAt(0.0, QColor("#0060DF"))
-                base_grad.setColorAt(0.7, QColor("#0A84FF"))
-                base_grad.setColorAt(1.0, QColor("#5AC8FA"))
+                base_grad.setColorAt(0.0, qcolor("#0060DF"))
+                base_grad.setColorAt(0.7, qcolor("#0A84FF"))
+                base_grad.setColorAt(1.0, qcolor("#5AC8FA"))
             p.fillPath(fill_path, base_grad)
 
             if self._mode == "determinate":
                 sweep_w = 110.0
                 sweep_x = fill_rect.left() - sweep_w + (fill_rect.width() + sweep_w * 2.0) * self._phase
                 spec = QLinearGradient(sweep_x, 0.0, sweep_x + sweep_w, 0.0)
-                spec.setColorAt(0.0, QColor(255, 255, 255, 0))
-                spec.setColorAt(0.5, QColor(255, 255, 255, 115))
-                spec.setColorAt(1.0, QColor(255, 255, 255, 0))
+                spec.setColorAt(0.0, qcolor(255, 255, 255, 0))
+                spec.setColorAt(0.5, qcolor(255, 255, 255, 115))
+                spec.setColorAt(1.0, qcolor(255, 255, 255, 0))
                 p.fillRect(QRectF(sweep_x, fill_rect.top(), sweep_w, fill_rect.height()), spec)
         p.restore()
 

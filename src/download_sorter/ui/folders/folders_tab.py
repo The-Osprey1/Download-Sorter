@@ -14,17 +14,21 @@ which runs it off the GUI thread and records it so it can be undone.
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass, field
 import os
+import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import QAction, QColor, QPainter, QPalette, QPen
+from PySide6.QtGui import QAction, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -55,11 +59,13 @@ from PySide6.QtWidgets import (
     QWidgetItem,
 )
 
+from download_sorter.ui.appearance import c as live_color, qcolor
 from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter.config import Config
-from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate
-from download_sorter.ui.motion import crossfade_stacked_widget, fade_in, make_vector_icon
+from download_sorter.fs_ops import DUPLICATES_DIR
+from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
+from download_sorter.ui.motion import animations_enabled, crossfade_stacked_widget, fade_in, make_vector_icon
 from download_sorter.ui.settings_widgets import MacToggle
 from download_sorter.ui.workers import run_async
 from download_sorter.ui.folders.tidy_review import TidyReviewDialog, folder_menu
@@ -75,6 +81,14 @@ PAGE_OTHER = 1
 PAGE_DUPES = 2
 PAGE_WAITING = 3
 PAGE_EMPTY = 4
+PAGE_PROJECT = 5
+PAGE_UNLISTED = 6  # a real folder in Downloads that isn't one of your folders
+
+# Sidebar section headers: type folders, projects, and finished projects.
+SECTION_TYPES = "types"
+SECTION_PROJECTS = "projects"
+SECTION_DONE = "done"
+SECTION_MISSING = "missing"  # By type › Not made yet, holding the top folders not in Downloads yet
 
 _STYLE = """
 QFrame#FoldersSidebar { background: #161618; border-right: 1px solid #2C2C2E; }
@@ -107,7 +121,16 @@ QLineEdit#FolderTitle { background: transparent; border: 1px solid transparent; 
 QLineEdit#FolderTitle:hover { border-color: #2C2C2E; }
 QLineEdit#FolderTitle:focus { border-color: #0A84FF; background: #1C1C1E; }
 QLabel#Breadcrumb { color: #8E8E93; font-size: 12px; }
+QLabel#KindPill { color: #FFB340; background: rgba(255,159,10,0.14); border-radius: 8px; padding: 1px 8px;
+    font-size: 11px; font-weight: 600; }
 QLabel#NameProblem { color: #FF453A; font-size: 12px; }
+QLabel#UnlistedPill { color: #AEAEB2; background: #2C2C2E; border-radius: 8px; padding: 1px 8px;
+    font-size: 11px; font-weight: 600; }
+QLabel#UnlistedTitle { font-size: 24px; font-weight: 700; padding: 2px 0px; color: #E5E5EA; }
+QLabel#MissingPill { color: #FFB340; background: transparent; border: 1px dashed rgba(255,179,64,0.75);
+    border-radius: 8px; padding: 1px 8px; font-size: 11px; font-weight: 600; }
+QFrame#MissingBar { background: rgba(255,159,10,0.10); border: 1px solid rgba(255,159,10,0.40); border-radius: 10px; }
+QLabel#MissingBarText { color: #E5E5EA; font-size: 12px; background: transparent; }
 QLabel#SentenceWord { font-size: 16px; color: #F5F5F7; }
 QPushButton#Token { font-size: 15px; font-weight: 600; color: #0A84FF; background: rgba(10,132,255,0.12);
     border: 1px solid rgba(10,132,255,0.35); border-radius: 9px; padding: 4px 10px; }
@@ -115,6 +138,10 @@ QPushButton#Token:hover { background: rgba(10,132,255,0.22); }
 QPushButton#Token[empty="true"] { color: #98989D; background: #1C1C1E; border: 1px dashed #3D3D41; }
 QFrame#Card { background: #1C1C1E; border: 1px solid #2C2C2E; border-radius: 12px; }
 QFrame#ClashNote { background: rgba(255,159,10,0.10); border: 1px solid rgba(255,159,10,0.40); border-radius: 10px; }
+QFrame#ConflictCard { background: rgba(255,159,10,0.07); border: 1px solid #FF9F0A; border-radius: 12px; }
+QLabel#ConflictTitle { font-size: 18px; font-weight: 700; color: #F5F5F7; }
+QFrame#PathRow { background: #232326; border: 1px solid #2C2C2E; border-radius: 8px; }
+QLabel#PathLabel { font-weight: 600; color: #F5F5F7; }
 QFrame#HintNote { background: rgba(10,132,255,0.10); border: 1px solid rgba(10,132,255,0.40); border-radius: 10px; }
 QLabel#CardTitle { font-size: 13px; font-weight: 600; }
 QLabel#Muted { color: #98989D; font-size: 12px; }
@@ -236,6 +263,47 @@ def _elide(text: str, limit: int = 30) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _empty_state(title: str, body: str) -> str:
+    """A friendly empty state: a short headline, then one plain sentence under it."""
+    from html import escape
+
+    return (
+        f'<div style="font-size:15px;font-weight:600;color:{live_color("#F5F5F7")}">{escape(title)}</div>'
+        f'<div style="margin-top:4px;color:{live_color("#8E8E93")}">{escape(body)}</div>'
+    )
+
+
+def _tick_lines(lines: list[tuple[bool, str]]) -> str:
+    """Reasons as rich text, each with a green tick or a grey cross in front."""
+    from html import escape
+
+    out = []
+    for ok, text in lines:
+        if not text:
+            continue
+        mark = (
+            f'<span style="color:{live_color("#30D158")};font-weight:700">✓</span>'
+            if ok
+            else f'<span style="color:{live_color("#8E8E93")};font-weight:700">✕</span>'
+        )
+        out.append(f"{mark}&nbsp;&nbsp;{escape(text)}")
+    return "<br>".join(out)
+
+
+def _folder_summary(inside: int, waiting: int, missing: bool) -> str:
+    """The line under a folder's name: '86 files inside · 3 waiting in Downloads'."""
+    parts = []
+    if missing:
+        parts.append("Not in Downloads yet")
+    elif inside:
+        parts.append(f"{inside} file{'s' if inside != 1 else ''} inside")
+    else:
+        parts.append("Empty for now")
+    if waiting:
+        parts.append(f"{waiting} waiting in Downloads")
+    return "  ·  ".join(parts)
+
+
 def _crumb(path: str) -> str:
     parts = [p for p in fd.norm_path(path).split("\\") if p]
     return " › ".join(["Downloads", *parts])
@@ -248,6 +316,15 @@ def _quiet_button(text: str, tip: str, parent: QWidget, obj: str = "Quiet") -> Q
     btn.setAccessibleName(text or tip)
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
     return btn
+
+
+def _missing_pill(parent: QWidget) -> QLabel:
+    """The "Not made yet" badge beside a folder's name while it isn't in Downloads."""
+    pill = QLabel("Not made yet", parent)
+    pill.setObjectName("MissingPill")
+    pill.setToolTip(MISSING_TIP)
+    pill.hide()
+    return pill
 
 
 def _card(parent: QWidget, obj: str = "Card") -> tuple[QFrame, QVBoxLayout]:
@@ -297,6 +374,27 @@ class _Tile(QFrame):
 # Folder list with mistake-proof drag to nest
 # ---------------------------------------------------------------------------
 ROLE_COUNT = Qt.ItemDataRole.UserRole + 2
+ROLE_SECTION = Qt.ItemDataRole.UserRole + 3
+# On a folder row: True when it is a type folder that also sorts by name or website.
+# On the By type heading: how many of those there are.
+ROLE_CHECK = Qt.ItemDataRole.UserRole + 4
+# Width of the clickable area at the right of a heading (the + and the "to check" pill).
+SECTION_ACTION_WIDTH = 96
+
+
+def _check_pill_text(n: int) -> str:
+    return f"{n} to check"
+
+
+ROLE_MISSING = Qt.ItemDataRole.UserRole + 5  # planned, but not made in Downloads yet
+ROLE_UNLISTED = Qt.ItemDataRole.UserRole + 6  # on disk, but not one of your folders
+UNLISTED_TAG = "not set up"
+UNLISTED_TIP = "This folder is in Downloads, but it isn't one of your folders, so nothing is sorted into it."
+# How deep the sidebar looks into Downloads, and how many folders it lists at most.
+MIRROR_DEPTH = 5
+MIRROR_LIMIT = 3000
+MISSING_TAG = "not made yet"
+MISSING_TIP = "Not in Downloads yet. It's made when the first file arrives, or click Create it now."
 
 
 class _FolderRowDelegate(QStyledItemDelegate):
@@ -306,28 +404,153 @@ class _FolderRowDelegate(QStyledItemDelegate):
     def __init__(self, tree: _FolderTree) -> None:
         super().__init__(tree)
         self._tree = tree
+        self._missing_icon = make_vector_icon("folder_dashed", "#8E8E93", 16)
+        self._unlisted_icon = make_vector_icon("folder", "#8E8E93", 16)
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802, ANN001
         size = super().sizeHint(option, index)
         return QSize(size.width(), max(size.height(), 30))
 
+    def _paint_section(self, painter, option, index) -> None:  # noqa: ANN001
+        """A small grey heading (By type, Projects, Done) with an open/closed arrow for Done.
+
+        Projects has a + to make one from a word; By type shows an amber "2 to check"
+        when some type folders also sort by name or website.
+        """
+        section = str(index.data(ROLE_SECTION) or "")
+        text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        if section == SECTION_MISSING:
+            self._paint_missing_group(painter, option, index, text)
+            return
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            font = QFont(option.font)
+            font.setPointSizeF(max(7.0, font.pointSizeF() * 0.9))
+            font.setBold(True)
+            painter.setFont(font)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            painter.setPen(qcolor("#AEAEB2" if (hovered and section == SECTION_DONE) else "#8E8E93"))
+            r = option.rect.adjusted(4, 6, -4, 0)
+            painter.drawText(r, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            if section == SECTION_PROJECTS:
+                cx, cy = r.right() - 8, r.center().y()
+                painter.setPen(QPen(qcolor("#3395FF" if hovered else ACCENT), 1.8, Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap))
+                painter.drawLine(QPoint(cx - 5, cy), QPoint(cx + 5, cy))
+                painter.drawLine(QPoint(cx, cy - 5), QPoint(cx, cy + 5))
+            checks = int(index.data(ROLE_CHECK) or 0)
+            if section == SECTION_TYPES and checks:
+                small = QFont(option.font)
+                small.setPointSizeF(max(7.0, small.pointSizeF() * 0.85))
+                small.setBold(True)
+                label = _check_pill_text(checks)
+                w = QFontMetrics(small).horizontalAdvance(label) + 14
+                pill = QRect(r.right() - w, r.center().y() - 9, w, 18)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor(255, 159, 10, 64 if hovered else 40))
+                painter.drawRoundedRect(pill, 9, 9)
+                painter.setFont(small)
+                painter.setPen(qcolor("#FFC56B"))
+                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, label)
+            if section == SECTION_DONE:
+                w = QFontMetrics(font).horizontalAdvance(text)
+                cx, cy = r.left() + w + 10, r.center().y()
+                painter.setPen(QPen(qcolor("#8E8E93"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                if self._tree.isExpanded(index):
+                    painter.drawPolyline([QPoint(cx - 3, cy - 1), QPoint(cx, cy + 2), QPoint(cx + 3, cy - 1)])
+                else:
+                    painter.drawPolyline([QPoint(cx - 1, cy - 3), QPoint(cx + 2, cy), QPoint(cx - 1, cy + 3)])
+        finally:
+            painter.restore()
+
+    def _paint_missing_group(self, painter, option, index, text: str) -> None:  # noqa: ANN001
+        """One quiet row for the folders not in Downloads yet: how many, and Create all."""
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            r = option.rect
+            if hovered:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor("#232326"))
+                painter.drawRoundedRect(r.adjusted(0, 1, -1, -1), 6, 6)
+            self._missing_icon.paint(painter, QRect(r.left() + 4, r.center().y() - 8, 16, 16))
+            painter.setFont(option.font)
+            painter.setPen(qcolor("#8E8E93"))
+            name_rect = r.adjusted(26, 0, -SECTION_ACTION_WIDTH, 0)
+            painter.drawText(name_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            n = self._tree.model().rowCount(index)
+            small = QFont(option.font)
+            small.setBold(True)
+            fm = QFontMetrics(small)
+            painter.setFont(small)
+            action = "Create all"
+            aw = fm.horizontalAdvance(action)
+            painter.setPen(qcolor("#3395FF" if hovered else ACCENT))
+            act_rect = QRect(r.right() - 6 - aw, r.top(), aw, r.height())
+            painter.drawText(act_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), action)
+            count = str(n)
+            cw = fm.horizontalAdvance(count)
+            painter.setPen(qcolor("#8E8E93"))
+            painter.drawText(
+                QRect(act_rect.left() - 10 - cw, r.top(), cw, r.height()),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                count,
+            )
+        finally:
+            painter.restore()
+
     def paint(self, painter, option, index) -> None:  # noqa: ANN001
         tree = self._tree
         if not shiboken6.isValid(tree):
+            return
+        if index.data(ROLE_SECTION):
+            self._paint_section(painter, option, index)
             return
         path = str(index.data(ROLE_PATH) or "")
         is_target = bool(path) and path == tree.drop_target
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         count = int(index.data(ROLE_COUNT) or 0)
+        missing = bool(index.data(ROLE_MISSING))
+        unlisted = bool(index.data(ROLE_UNLISTED))
         opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        if unlisted:
+            # A real folder the app doesn't sort into: grey folder, softer name, "not set up".
+            opt.icon = self._unlisted_icon
+            pal = QPalette(opt.palette)
+            for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+                pal.setColor(group, QPalette.ColorRole.Text, qcolor("#AEAEB2"))
+            opt.palette = pal
+        if missing:
+            # Not in Downloads yet: dashed outline, grey italic name, "not made yet" on the right.
+            opt.icon = self._missing_icon
+            italic = QFont(opt.font)
+            italic.setItalic(True)
+            opt.font = italic
+            pal = QPalette(opt.palette)
+            for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+                pal.setColor(group, QPalette.ColorRole.Text, qcolor("#8E8E93"))
+                pal.setColor(group, QPalette.ColorRole.HighlightedText, qcolor("#AEAEB2"))
+            opt.palette = pal
+        tag_font = QFont(option.font)
+        tag_font.setPointSizeF(max(7.0, tag_font.pointSizeF() * 0.82))
+        tag_text = MISSING_TAG if missing else (UNLISTED_TAG if unlisted else "")
+        tag_w = QFontMetrics(tag_font).horizontalAdvance(tag_text) if tag_text else 0
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         # Draw hover and selection ourselves across the whole row, then let the
         # style draw only the icon and name, so nothing paints a second bar.
         opt.state &= ~QStyle.StateFlag.State_Selected
         opt.state &= ~QStyle.StateFlag.State_MouseOver
         opt.state &= ~QStyle.StateFlag.State_HasFocus
+        needs_check = bool(index.data(ROLE_CHECK))
         reserve = 0
-        if count:
+        if needs_check:
+            reserve += 14
+        if tag_text:
+            reserve += tag_w + 10
+        if count and not missing:
             reserve += opt.fontMetrics.horizontalAdvance(str(count)) + 14
         if hovered and not tree.dragging:
             reserve += 16
@@ -338,32 +561,54 @@ class _FolderRowDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             if selected or (hovered and not tree.dragging):
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(10, 132, 255, 56) if selected else QColor("#232326"))
+                painter.setBrush(qcolor(10, 132, 255, 56) if selected else qcolor("#232326"))
                 painter.drawRoundedRect(option.rect.adjusted(0, 1, -1, -1), 6, 6)
             if is_target:
                 r = option.rect.adjusted(1, 1, -2, -2)
-                painter.setPen(QPen(QColor(ACCENT), 2))
-                painter.setBrush(QColor(10, 132, 255, 60))
+                painter.setPen(QPen(qcolor(ACCENT), 2))
+                painter.setBrush(qcolor(10, 132, 255, 60))
                 painter.drawRoundedRect(r, 6, 6)
-            super().paint(painter, opt, index)
+            style = opt.widget.style() if opt.widget is not None else tree.style()
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
             right = option.rect.right() - 6
             if hovered and not tree.dragging:
-                painter.setPen(QColor("#636366"))
+                painter.setPen(qcolor("#636366"))
                 cx, cy = right - 4, option.rect.center().y()
-                painter.setBrush(QColor("#636366"))
+                painter.setBrush(qcolor("#636366"))
                 for dx in (-2, 2):
                     for dy in (-4, 0, 4):
                         painter.drawEllipse(QPoint(cx + dx, cy + dy), 1, 1)
                 right -= 16
-            if count:
+            if count and not missing and unlisted:
                 text = str(count)
                 w = option.fontMetrics.horizontalAdvance(text) + 10
                 pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#2C2C2E"))
+                painter.setBrush(qcolor("#2C2C2E"))
                 painter.drawRoundedRect(pill, 9, 9)
-                painter.setPen(QColor("#AEAEB2"))
+                painter.setPen(qcolor("#AEAEB2"))
                 painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+                right -= w + 4
+            if tag_text:
+                painter.setFont(tag_font)
+                painter.setPen(qcolor("#FFB340" if missing else "#98989D"))
+                tag_rect = QRect(right - tag_w, option.rect.top(), tag_w, option.rect.height())
+                painter.drawText(tag_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tag_text)
+                right -= tag_w + 4
+            elif count:
+                text = str(count)
+                w = option.fontMetrics.horizontalAdvance(text) + 10
+                pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor("#2C2C2E"))
+                painter.drawRoundedRect(pill, 9, 9)
+                painter.setPen(qcolor("#AEAEB2"))
+                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+                right -= w + 4
+            if needs_check:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor(AMBER))
+                painter.drawEllipse(QPoint(right - 5, option.rect.center().y()), 3, 3)
         finally:
             painter.restore()
 
@@ -384,8 +629,10 @@ class _FolderTree(QTreeWidget):
             self.setStyle(fusion)
         self.setHeaderHidden(True)
         self.setIndentation(16)
-        self.setAnimated(True)
-        self.setUniformRowHeights(True)
+        self.setAnimated(animations_enabled())  # folders open in place when Windows' animations are off
+        # Top rows are the section headings; folders sit one step in, under them.
+        self.setRootIsDecorated(False)
+        self.setUniformRowHeights(False)
         self.setMouseTracking(True)
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
@@ -399,8 +646,8 @@ class _FolderTree(QTreeWidget):
         self.setItemDelegate(_FolderRowDelegate(self))
         pal = self.palette()
         for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-            pal.setColor(group, QPalette.ColorRole.Highlight, QColor(0, 0, 0, 0))
-            pal.setColor(group, QPalette.ColorRole.HighlightedText, QColor("#F5F5F7"))
+            pal.setColor(group, QPalette.ColorRole.Highlight, qcolor(0, 0, 0, 0))
+            pal.setColor(group, QPalette.ColorRole.HighlightedText, qcolor("#F5F5F7"))
         self.setPalette(pal)
         self.can_drop: Callable[[str, str], bool] = lambda _src, _dst: True
         self._drag_path = ""
@@ -412,12 +659,13 @@ class _FolderTree(QTreeWidget):
 
     def drawBranches(self, painter, rect, index) -> None:  # noqa: N802, ANN001
         """Draw only a small chevron for folders that hold folders; never a highlight."""
-        if not self.model().hasChildren(index):
+        section = index.data(ROLE_SECTION)
+        if (section and section != SECTION_MISSING) or not self.model().hasChildren(index):
             return
         painter.save()
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(QPen(QColor("#8E8E93"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(QPen(qcolor("#8E8E93"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             cx = rect.right() - self.indentation() // 2
             cy = rect.center().y()
             if self.isExpanded(index):
@@ -429,7 +677,7 @@ class _FolderTree(QTreeWidget):
 
     def _on_context(self, pos: QPoint) -> None:
         item = self.itemAt(pos)
-        if item is None:
+        if item is None or item.data(0, ROLE_SECTION):
             return
         self.setCurrentItem(item)
         self.menu_requested.emit(str(item.data(0, ROLE_PATH) or ""), self.viewport().mapToGlobal(pos))
@@ -460,11 +708,15 @@ class _FolderTree(QTreeWidget):
         item = self.itemAt(pos)
         if item is None:
             return ""  # empty space: top of Downloads
+        if item.data(0, ROLE_SECTION):
+            return "" if item.data(0, ROLE_SECTION) in (SECTION_TYPES, SECTION_MISSING) else None
         rect = self.visualItemRect(item)
         # Dropping on the top or bottom edge of a row means "next to it", so the parent.
         edge = max(4, rect.height() // 5)
         if pos.y() < rect.top() + edge or pos.y() > rect.bottom() - edge:
             parent = item.parent()
+            if parent is not None and parent.data(0, ROLE_SECTION):
+                return "" if parent.data(0, ROLE_SECTION) in (SECTION_TYPES, SECTION_MISSING) else None
             return str(parent.data(0, ROLE_PATH) or "") if parent else ""
         return str(item.data(0, ROLE_PATH) or "")
 
@@ -702,10 +954,16 @@ class _FolderPage(QWidget):
         head.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
         title_col = QVBoxLayout()
         title_col.setSpacing(0)
+        crumb_row = QHBoxLayout()
+        crumb_row.setSpacing(8)
         self.crumb = QLabel("", body)
         self.crumb.setObjectName("Breadcrumb")
         self.crumb.setContentsMargins(8, 0, 0, 0)
-        title_col.addWidget(self.crumb)
+        crumb_row.addWidget(self.crumb)
+        self.missing_pill = _missing_pill(body)
+        crumb_row.addWidget(self.missing_pill)
+        crumb_row.addStretch(1)
+        title_col.addLayout(crumb_row)
         self.title = QLineEdit("", body)
         self.title.setObjectName("FolderTitle")
         self.title.setAccessibleName("Folder name")
@@ -713,12 +971,29 @@ class _FolderPage(QWidget):
         self.title.textEdited.connect(self._on_title_edited)
         self.title.editingFinished.connect(self._commit_title)
         title_col.addWidget(self.title)
+        # One line under the name: how many files are inside, and how many are waiting.
+        self.summary = QLabel("", body)
+        self.summary.setObjectName("Breadcrumb")
+        self.summary.setContentsMargins(8, 0, 0, 0)
+        title_col.addWidget(self.summary)
         self.name_problem = QLabel("", body)
         self.name_problem.setObjectName("NameProblem")
         self.name_problem.hide()
         title_col.addWidget(self.name_problem)
         head.addLayout(title_col, 1)
         lay.addLayout(head)
+
+        # A type folder that also sorts by name or website: offer to fix it, never silently.
+        from download_sorter.ui.folders.name_fix_card import NameFixCard
+
+        self.fix_card = NameFixCard(
+            body,
+            sort_by_type=lambda p: self.tab.apply(lambda c: fd.sort_by_type_only(c, p)),
+            make_project=lambda p: self.tab.apply(lambda c: fd.make_project(c, p)),
+            word_project=lambda p, words: self.tab.new_project(", ".join(words), from_folder=p),
+            keep=lambda p: self.tab.apply(lambda c: fd.keep_sorting_by_name(c, p)),
+        )
+        lay.addWidget(self.fix_card)
 
         # "You moved N files here. Make that automatic?" for this folder only
         self._hint_key = ""
@@ -794,6 +1069,9 @@ class _FolderPage(QWidget):
         land_lay.addWidget(self.tiles_host)
         self.land_empty = QLabel("Nothing sorted here yet.", self.land_card)
         self.land_empty.setWordWrap(True)
+        self.land_empty.setTextFormat(Qt.TextFormat.RichText)
+        self.land_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.land_empty.setContentsMargins(12, 18, 12, 18)
         self.land_empty.setObjectName("Muted")
         land_lay.addWidget(self.land_empty)
         lay.addWidget(self.land_card)
@@ -835,11 +1113,15 @@ class _FolderPage(QWidget):
         btn_adv.clicked.connect(lambda: self.tab.action_requested.emit("folders:new_advanced_rule", self.path))
         btn_show = _quiet_button("Show in File Explorer", "Open this folder", self.more)
         btn_show.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self.path))
-        btn_proj = _quiet_button("Find projects inside", "Group project files that belong together", self.more)
+        self.btn_make_project = _quiet_button(
+            "Make this a project…", "Move this folder, with everything inside, into Projects", self.more
+        )
+        self.btn_make_project.clicked.connect(lambda: self.tab.make_project_from(self.path))
+        btn_proj = _quiet_button("Find projects inside", "Make projects from files here that belong together", self.more)
         btn_proj.clicked.connect(lambda: self.tab.find_projects(self.path))
         btn_rm = _quiet_button("Remove folder…", "Remove this folder. Files inside are kept", self.more, "Danger")
         btn_rm.clicked.connect(lambda: self.tab.remove_folder(self.path))
-        for b in (btn_skip, btn_adv, btn_show, btn_proj, btn_rm):
+        for b in (self.btn_make_project, btn_skip, btn_adv, btn_show, btn_proj, btn_rm):
             self.more_buttons.addWidget(b)
         self.more.hide()
         lay.addWidget(self.more)
@@ -1155,6 +1437,8 @@ class _FolderPage(QWidget):
         )
         self.skip_label.setVisible(bool(cues.skip_words))
         self._build_also(cfg, arch)
+        kept = {fd.norm_path(p).lower() for p in cfg.kept_name_folders}
+        self.fix_card.show_check(None if self.path.lower() in kept else fd.name_check(cfg, self.path, arch))
 
         # Subfolders
         _clear_layout(self.subs)
@@ -1180,6 +1464,7 @@ class _FolderPage(QWidget):
         # sorted here lately, since new downloads are moved the moment they arrive.
         recent = self.tab.recently_sorted(self.path)
         shown = landing if landing else recent
+        self.summary.setText(_folder_summary(self.tab.files_inside(self.path), len(landing), self.tab.is_missing(self.path)))
         _clear_layout(self.tiles)
         for name in shown[:12]:
             self.tiles.addWidget(_Tile(name, self.tiles_host))
@@ -1196,26 +1481,43 @@ class _FolderPage(QWidget):
         else:
             self.land_title.setText("Recently sorted here")
         if auto:
-            self.land_empty.setText("Nothing sorted here yet. New downloads that fit go here as soon as they finish.")
+            body = "New downloads that fit go here as soon as they finish."
         else:
-            self.land_empty.setText("Nothing sorted here yet. Sorting is paused, so new downloads wait for Tidy.")
+            body = "Sorting is paused, so new downloads wait for Tidy."
+        self.land_empty.setText(_empty_state("Nothing here yet", body))
         self.land_empty.setVisible(not shown)
         self.tiles_host.setVisible(bool(shown))
         inside = self.tab.files_inside(self.path)
         self.inside_label.setText(f"{inside} file{'s' if inside != 1 else ''} already inside" if inside else "")
         if clash:
-            winners = sorted(set(clash.values()), key=str.lower)
-            n_c = len(clash)
-            where = " and ".join(f"“{w.split(chr(92))[-1]}”" for w in winners[:2])
-            self.clash_text.setText(
-                f"{n_c} file{'s' if n_c != 1 else ''} that fit here go to {where} instead, "
-                "because that folder is more specific. The more specific folder always wins."
-            )
+            to_project = sorted(n for n, w in clash.items() if fd.in_projects_area(w))
+            rest = {n: w for n, w in clash.items() if not fd.in_projects_area(w)}
+            lines: list[str] = []
+            if to_project:
+                n_p = len(to_project)
+                names = ", ".join(to_project[:4]) + ("…" if n_p > 4 else "")
+                lines.append(
+                    f"{n_p} file{'s' if n_p != 1 else ''} of this type went to a project instead: {names}. "
+                    "Projects come first."
+                )
+            if rest:
+                winners = sorted(set(rest.values()), key=str.lower)
+                n_c = len(rest)
+                where = " and ".join(f"“{w.split(chr(92))[-1]}”" for w in winners[:2])
+                lines.append(
+                    f"{n_c} file{'s' if n_c != 1 else ''} that fit here go to {where} instead, "
+                    "because that folder is more specific. The more specific folder always wins."
+                )
+            self.clash_text.setText("\n\n".join(lines))
             self.clash.show()
         else:
             self.clash.hide()
 
     def set_strays(self, strays: int, missing: bool) -> None:
+        self.missing_pill.setVisible(missing)
+        self.icon.setPixmap(
+            make_vector_icon("folder_dashed" if missing else "folder", "#8E8E93" if missing else "#64B5FF", 44).pixmap(44, 44)
+        )
         parent = self.path.split("\\")[-2] if "\\" in self.path else "Downloads"
         if strays:
             self.stray_text.setText(
@@ -1244,6 +1546,385 @@ class _FolderPage(QWidget):
             self.hint.show()
         else:
             self.hint.hide()
+
+
+class _ProjectPage(QWidget):
+    """A project: every file with its words in the name, sorted by type inside."""
+
+    def __init__(self, tab: FoldersTab) -> None:
+        super().__init__(tab)
+        self.tab = tab
+        self.path = ""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(scroll)
+        body = QWidget(scroll)
+        scroll.setWidget(body)
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(28, 22, 28, 22)
+        lay.setSpacing(14)
+
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        self.icon = QLabel(body)
+        self.icon.setFixedSize(48, 48)
+        head.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignTop)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(0)
+        crumb_row = QHBoxLayout()
+        crumb_row.setSpacing(8)
+        self.crumb = QLabel("Projects", body)
+        self.crumb.setObjectName("Breadcrumb")
+        self.crumb.setContentsMargins(8, 0, 0, 0)
+        crumb_row.addWidget(self.crumb)
+        self.kind = QLabel("Project", body)
+        self.kind.setObjectName("KindPill")
+        crumb_row.addWidget(self.kind)
+        self.missing_pill = _missing_pill(body)
+        crumb_row.addWidget(self.missing_pill)
+        crumb_row.addStretch(1)
+        title_col.addLayout(crumb_row)
+        self.title = QLineEdit("", body)
+        self.title.setObjectName("FolderTitle")
+        self.title.setAccessibleName("Project name")
+        self.title.setToolTip("Click to rename this project")
+        self.title.textEdited.connect(self._on_title_edited)
+        self.title.editingFinished.connect(self._commit_title)
+        title_col.addWidget(self.title)
+        self.name_problem = QLabel("", body)
+        self.name_problem.setObjectName("NameProblem")
+        self.name_problem.hide()
+        title_col.addWidget(self.name_problem)
+        head.addLayout(title_col, 1)
+        self.done_btn = _quiet_button("Mark done", "Put this project away in Projects › Done", body)
+        self.done_btn.clicked.connect(self._toggle_done)
+        head.addWidget(self.done_btn, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(head)
+
+        # Mark done found a folder already at the archive place: nothing moved.
+        self.conflict, cf_lay = _card(body, "ConflictCard")
+        self.conflict_title = QLabel("", self.conflict)
+        self.conflict_title.setObjectName("ConflictTitle")
+        self.conflict_title.setWordWrap(True)
+        cf_lay.addWidget(self.conflict_title)
+        cf_sub = QLabel("Nothing was moved or combined. Your project is still active.", self.conflict)
+        cf_sub.setObjectName("Muted")
+        cf_sub.setWordWrap(True)
+        cf_lay.addWidget(cf_sub)
+        self.conflict_active = self._path_row(self.conflict, cf_lay, "Active project")
+        self.conflict_existing = self._path_row(self.conflict, cf_lay, "Existing folder")
+        self.conflict_files = QLabel("", self.conflict)
+        self.conflict_files.setObjectName("Muted")
+        self.conflict_files.setWordWrap(True)
+        cf_lay.addWidget(self.conflict_files)
+        cf_btns = QHBoxLayout()
+        self.conflict_open = _quiet_button("Open existing folder", "Show the folder that is already in Done", self.conflict, "Primary")
+        self.conflict_open.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self._conflict_rel))
+        cf_btns.addWidget(self.conflict_open)
+        self.conflict_keep = _quiet_button("Keep project active", "Close this message and leave the project as it is", self.conflict)
+        self.conflict_keep.clicked.connect(self.clear_conflict)
+        cf_btns.addWidget(self.conflict_keep)
+        cf_btns.addStretch(1)
+        cf_lay.addLayout(cf_btns)
+        self.conflict.hide()
+        self._conflict_rel = ""
+        lay.addWidget(self.conflict)
+
+        # A project saved by beta.4 under the name Done sits where finished projects go.
+        self.done_name, dn_lay = _card(body, "HintNote")
+        dn_row = QHBoxLayout()
+        dn_text = QLabel(
+            "This project uses the Projects › Done folder, where finished projects are kept. "
+            "Its files stay where they are. Rename it to be able to mark projects done.",
+            self.done_name,
+        )
+        dn_text.setWordWrap(True)
+        dn_row.addWidget(dn_text, 1)
+        dn_btn = _quiet_button("Rename project", "Give this project another name", self.done_name, "Primary")
+        dn_btn.clicked.connect(lambda: (self.title.setFocus(), self.title.selectAll()))
+        dn_row.addWidget(dn_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        dn_lay.addLayout(dn_row)
+        self.done_name.hide()
+        lay.addWidget(self.done_name)
+
+        # Sentence: Gets every file with [words] in its name, whatever the type.
+        self.sentence_card, sc_lay = _card(body)
+        eyebrow = QLabel("WHAT GOES HERE", self.sentence_card)
+        eyebrow.setObjectName("SideEyebrow")
+        sc_lay.addWidget(eyebrow)
+        self.sentence_host = QWidget(self.sentence_card)
+        self.sentence = FlowLayout(self.sentence_host, spacing=8)
+        sc_lay.addWidget(self.sentence_host)
+        self.note = QLabel("", self.sentence_card)
+        self.note.setObjectName("Muted")
+        self.note.setWordWrap(True)
+        sc_lay.addWidget(self.note)
+        lay.addWidget(self.sentence_card)
+
+        # Projects saved before type folders inside: offer to start using them.
+        self.by_type, bt_lay = _card(body, "HintNote")
+        bt_row = QHBoxLayout()
+        self.by_type_text = QLabel(
+            "New files for this project land loose inside it. They can go into type folders "
+            "instead, like 3D Models and Documents. Files already here stay put.",
+            self.by_type,
+        )
+        self.by_type_text.setWordWrap(True)
+        bt_row.addWidget(self.by_type_text, 1)
+        bt_btn = _quiet_button("Sort by type inside", "New files go into type folders inside this project", self.by_type, "Primary")
+        bt_btn.clicked.connect(lambda: self.tab.apply(lambda cfg: fd.set_project_by_type(cfg, self.path, True)))
+        bt_row.addWidget(bt_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        bt_lay.addLayout(bt_row)
+        self.by_type.hide()
+        lay.addWidget(self.by_type)
+
+        # Waiting in Downloads, grouped by the type folder each file goes into.
+        self.wait_card, wait_lay = _card(body)
+        wait_head = QHBoxLayout()
+        self.wait_title = QLabel("Inside, sorted by type", self.wait_card)
+        self.wait_title.setObjectName("CardTitle")
+        wait_head.addWidget(self.wait_title)
+        wait_head.addStretch(1)
+        self.inside_label = QLabel("", self.wait_card)
+        self.inside_label.setObjectName("Muted")
+        wait_head.addWidget(self.inside_label)
+        wait_lay.addLayout(wait_head)
+        self.groups_host = QWidget(self.wait_card)
+        self.groups = QVBoxLayout(self.groups_host)
+        self.groups.setContentsMargins(0, 0, 0, 0)
+        self.groups.setSpacing(6)
+        wait_lay.addWidget(self.groups_host)
+        self.wait_empty = QLabel("", self.wait_card)
+        self.wait_empty.setObjectName("Muted")
+        self.wait_empty.setWordWrap(True)
+        wait_lay.addWidget(self.wait_empty)
+        move_row = QHBoxLayout()
+        move_row.addStretch(1)
+        self.move_btn = _quiet_button("Move them in", "Move the files waiting in Downloads into this project", self.wait_card, "Primary")
+        self.move_btn.clicked.connect(lambda: self.tab.fill_now(self.path))
+        move_row.addWidget(self.move_btn)
+        wait_lay.addLayout(move_row)
+        lay.addWidget(self.wait_card)
+
+        more = QHBoxLayout()
+        more.setSpacing(8)
+        btn_show = _quiet_button("Show in File Explorer", "Open this project's folder", body)
+        btn_show.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self.path))
+        btn_rm = _quiet_button("Remove project…", "Stop this project. Files inside are kept", body, "Danger")
+        btn_rm.clicked.connect(lambda: self.tab.remove_folder(self.path))
+        more.addWidget(btn_show)
+        more.addWidget(btn_rm)
+        more.addStretch(1)
+        lay.addLayout(more)
+        lay.addStretch(1)
+
+    def _path_row(self, parent: QWidget, lay: QVBoxLayout, label: str) -> QLabel:
+        row = QFrame(parent)
+        row.setObjectName("PathRow")
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(12, 8, 12, 8)
+        name = QLabel(label, row)
+        name.setObjectName("PathLabel")
+        name.setMinimumWidth(130)
+        rl.addWidget(name)
+        value = QLabel("", row)
+        value.setWordWrap(True)
+        rl.addWidget(value, 1)
+        lay.addWidget(row)
+        return value
+
+    def show_conflict(self, active_rel: str, existing_rel: str, files: list[str]) -> None:
+        """Mark done stopped: a folder with this name is already in Done. Offer no merge."""
+        leaf = fd.norm_path(active_rel).split("\\")[-1]
+        self._conflict_rel = fd.norm_path(existing_rel)
+        self.conflict_title.setText(f"A folder named {leaf} already exists in Done")
+        self.conflict_active.setText(fd.norm_path(active_rel).replace("\\", " › "))
+        self.conflict_existing.setText(fd.norm_path(existing_rel).replace("\\", " › "))
+        if files:
+            shown = ", ".join(files[:5]) + ("…" if len(files) > 5 else "")
+            self.conflict_files.setText(f"Already in that folder: {shown}")
+        else:
+            self.conflict_files.setText("That folder is empty, but it is kept as it is.")
+        self.conflict.show()
+
+    def clear_conflict(self) -> None:
+        self.conflict.hide()
+        self._conflict_rel = ""
+
+    # -- header -------------------------------------------------------------
+    def _project(self):  # noqa: ANN202
+        return fd.project_at(self.tab.config(), self.path)
+
+    def _parent_path(self) -> str:
+        return "\\".join(fd.norm_path(self.path).split("\\")[:-1])
+
+    def _on_title_edited(self, text: str) -> None:
+        arch = fd.working_architecture(self.tab.config())
+        _name, problem = fd.check_folder_name(arch, text, self._parent_path(), ignore_path=self.path)
+        if not problem and fd.clean_name(text).lower() == "done" and fd.clean_name(text) != fd.norm_path(self.path).split("\\")[-1]:
+            problem = "“Done” is where finished projects go. Pick another name."
+        self.name_problem.setText(problem)
+        self.name_problem.setVisible(bool(problem))
+
+    def _commit_title(self) -> None:
+        if not self.path:
+            return
+        leaf = fd.norm_path(self.path).split("\\")[-1]
+        text = self.title.text()
+        if fd.clean_name(text) == leaf:
+            self.title.setText(leaf)
+            self.name_problem.hide()
+            return
+        if not self.tab.apply(lambda cfg: fd.rename_folder(cfg, self.path, text)):
+            self.title.setText(leaf)
+            QTimer.singleShot(2600, self.name_problem.hide)
+
+    def _toggle_done(self) -> None:
+        project = self._project()
+        if project is not None:
+            self.tab.apply(lambda cfg, d=not project.done: fd.set_project_done(cfg, self.path, d))
+
+    # -- words --------------------------------------------------------------
+    def _word_chip(self, word: str) -> QPushButton:
+        btn = QPushButton(_elide(f"“{word}”", 30), self.sentence_host)
+        btn.setObjectName("Token")
+        btn.setProperty("empty", "false")
+        btn.setToolTip("Click to remove this word")
+        btn.setAccessibleName(f"Word {word}")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def _menu() -> None:
+            menu = QMenu(btn)
+            act = menu.addAction(f"Remove “{word}”")
+            project = self._project()
+            act.setEnabled(bool(project and len(project.keywords) > 1))
+            act.triggered.connect(lambda: self._set_words([w for w in (self._project().keywords if self._project() else []) if w != word]))
+            menu.addAction("Add a word…").triggered.connect(self._add_word)
+            menu.exec(btn.mapToGlobal(btn.rect().bottomLeft() + QPoint(0, 4)))
+
+        btn.clicked.connect(_menu)
+        return btn
+
+    def _set_words(self, words: list[str]) -> None:
+        self.tab.apply(lambda cfg: fd.set_project_words(cfg, self.path, words))
+
+    def _add_word(self) -> None:
+        text, ok = QInputDialog.getText(self, "Add a word", "Files with this word in the name go to this project:")
+        project = self._project()
+        if ok and text.strip() and project is not None:
+            self._set_words([*project.keywords, *fixes.clean_words(text)])
+
+    def _word(self, text: str) -> QLabel:
+        lbl = QLabel(text, self.sentence_host)
+        lbl.setObjectName("SentenceWord")
+        lbl.setMinimumHeight(32)
+        return lbl
+
+    # -- refresh ------------------------------------------------------------
+    def show_project(self, path: str) -> None:
+        cfg = self.tab.config()
+        project = fd.project_at(cfg, path)
+        if project is None:
+            return
+        changed = fd.norm_path(path).lower() != fd.norm_path(self.path).lower()
+        self.path = fd.norm_path(project.folder)
+        self.crumb.setText("Projects  ›  Done" if project.done else "Projects")
+        self.kind.setText("Project · Done" if project.done else "Project")
+        missing = self.tab.is_missing(self.path)
+        self.missing_pill.setVisible(missing)
+        if missing:
+            self.icon.setPixmap(make_vector_icon("folder_dashed", AMBER, 44).pixmap(44, 44))
+        else:
+            self.icon.setPixmap(make_vector_icon("folder", "#636366" if project.done else AMBER, 44).pixmap(44, 44))
+        if not self.title.hasFocus() or changed:
+            self.title.setText(fd.norm_path(project.folder).split("\\")[-1])
+            self.name_problem.hide()
+        if changed:
+            self.clear_conflict()
+        at_done = fd.norm_path(project.folder).lower() == fd.DONE_PATH.lower()
+        self.done_name.setVisible(at_done and not project.done)
+        self.done_btn.setEnabled(not at_done)
+        self.done_btn.setText("Bring back" if project.done else "Mark done")
+        self.done_btn.setToolTip(
+            "Make this project catch new files again" if project.done else "Put this project away in Projects › Done"
+        )
+        _clear_layout(self.sentence)
+        self.sentence.addWidget(self._word("Gets every file with"))
+        for i, word in enumerate(project.keywords):
+            if i:
+                self.sentence.addWidget(self._word("or"))
+            self.sentence.addWidget(self._word_chip(word))
+        add = QPushButton("+", self.sentence_host)
+        add.setObjectName("Token")
+        add.setProperty("empty", "true")
+        add.setToolTip("Add another word")
+        add.setAccessibleName("Add a word")
+        add.clicked.connect(self._add_word)
+        self.sentence.addWidget(add)
+        self.sentence.addWidget(self._word("in its name, whatever the type."))
+        if project.done:
+            self.note.setText(
+                "Done projects stop catching new files. What is already inside stays where it is, "
+                f"in Projects › Done › {project.name}."
+            )
+        else:
+            self.note.setText(
+                "Projects come first: a file with one of these words comes here, not to its type folder. "
+                + ("Inside, it goes into the same type folders as the rest of Downloads." if project.by_type else "")
+            )
+        self.by_type.setVisible(not project.done and not project.by_type)
+        self.refresh_preview()
+        if changed:
+            fade_in(self.sentence_card, 180)
+
+    def refresh_preview(self) -> None:
+        project = self._project()
+        if project is None:
+            return
+        _clear_layout(self.groups)
+        groups: dict[str, list[str]] = {}
+        base = fd.norm_path(project.folder).lower()
+        for cand, dec in self.tab._route_all():  # noqa: SLF001 - same screen
+            dest = self.tab._dest_folder(dec)  # noqa: SLF001
+            if dest.lower() == base or dest.lower().startswith(base + "\\"):
+                inner = dest[len(base) + 1 :] if len(dest) > len(base) else ""
+                groups.setdefault(inner or "Loose in the project", []).append(cand.filename)
+        waiting = sum(len(v) for v in groups.values())
+        for name in sorted(groups, key=str.lower):
+            files = groups[name]
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            ico = QLabel(self.groups_host)
+            ico.setPixmap(make_vector_icon("folder", "#64B5FF", 16).pixmap(16, 16))
+            row.addWidget(ico, 0, Qt.AlignmentFlag.AlignTop)
+            title = QLabel(name, self.groups_host)
+            title.setObjectName("CardTitle")
+            title.setMinimumWidth(110)
+            row.addWidget(title, 0, Qt.AlignmentFlag.AlignTop)
+            shown = ", ".join(files[:6]) + (f", +{len(files) - 6} more" if len(files) > 6 else "")
+            lbl = QLabel(shown, self.groups_host)
+            lbl.setObjectName("Muted")
+            lbl.setWordWrap(True)
+            row.addWidget(lbl, 1)
+            holder = QWidget(self.groups_host)
+            holder.setLayout(row)
+            self.groups.addWidget(holder)
+        self.groups_host.setVisible(bool(groups))
+        self.wait_title.setText(f"Waiting in Downloads to go here  ·  {waiting}" if waiting else "Inside, sorted by type")
+        if project.done:
+            empty = "Nothing new comes here while the project is done."
+        else:
+            empty = "No files with these words in Downloads right now. They'll land here as they download."
+        self.wait_empty.setText(empty)
+        self.wait_empty.setVisible(not groups)
+        self.move_btn.setVisible(bool(waiting))
+        self.move_btn.setText("Move them in" if waiting != 1 else "Move it in")
+        inside = self.tab.files_inside(self.path)
+        self.inside_label.setText(f"{inside} file{'s' if inside != 1 else ''} already inside" if inside else "")
 
 
 class _OtherPage(QWidget):
@@ -1475,6 +2156,131 @@ class _WaitingPage(_ListPage):
         )
 
 
+def walk_download_folders(root: Path) -> dict[str, str]:
+    """Every real folder in ``root`` (lower-case path -> path), as the sidebar mirrors them.
+
+    Hidden folders (a leading ``.``, ``$`` or ``~``, such as ``.staging``) are left out,
+    and the walk stops at ``MIRROR_DEPTH`` levels or ``MIRROR_LIMIT`` folders.
+    """
+    out: dict[str, str] = {}
+    todo: list[tuple[Path, str, int]] = [(root, "", 0)]
+    while todo and len(out) < MIRROR_LIMIT:
+        here, rel_here, depth = todo.pop()
+        if depth >= MIRROR_DEPTH:
+            continue
+        try:
+            subs = [e for e in os.scandir(here) if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for e in subs:
+            if e.name.startswith((".", "$", "~")):
+                continue
+            rel_e = f"{rel_here}\\{e.name}" if rel_here else e.name
+            out[rel_e.lower()] = rel_e
+            todo.append((Path(e.path), rel_e, depth + 1))
+    return out
+
+
+class _UnlistedPage(QWidget):
+    """A real folder in Downloads that isn't one of your folders: show it, and offer what to do."""
+
+    def __init__(self, tab: FoldersTab) -> None:
+        super().__init__(tab)
+        self.tab = tab
+        self.path = ""
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 22, 28, 22)
+        lay.setSpacing(14)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        icon = QLabel(self)
+        icon.setPixmap(make_vector_icon("folder", "#8E8E93", 44).pixmap(44, 44))
+        icon.setFixedSize(48, 48)
+        head.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        crumb_row = QHBoxLayout()
+        crumb_row.setSpacing(8)
+        self.crumb = QLabel("", self)
+        self.crumb.setObjectName("Breadcrumb")
+        crumb_row.addWidget(self.crumb)
+        pill = QLabel("Not set up", self)
+        pill.setObjectName("UnlistedPill")
+        pill.setToolTip(UNLISTED_TIP)
+        crumb_row.addWidget(pill)
+        crumb_row.addStretch(1)
+        col.addLayout(crumb_row)
+        self.title = QLabel("", self)
+        self.title.setObjectName("UnlistedTitle")
+        col.addWidget(self.title)
+        head.addLayout(col, 1)
+        lay.addLayout(head)
+
+        card, cl = _card(self)
+        self.text = QLabel("", card)
+        self.text.setWordWrap(True)
+        cl.addWidget(self.text)
+        add_row = QHBoxLayout()
+        self.btn_add = _quiet_button(
+            "Add to my folders", "Keep this folder as it is and list it as one of your folders", card, "Primary"
+        )
+        self.btn_add.clicked.connect(lambda: self.tab.add_unlisted(self.path))
+        add_row.addWidget(self.btn_add)
+        self.btn_project = _quiet_button(
+            "Make this a project…", "Move this folder, with everything inside, into Projects", card
+        )
+        self.btn_project.clicked.connect(lambda: self.tab.make_project_from(self.path))
+        add_row.addWidget(self.btn_project)
+        add_row.addStretch(1)
+        cl.addLayout(add_row)
+        lay.addWidget(card)
+
+        move, ml = _card(self)
+        mt = QLabel("Or move its files into one of your folders", move)
+        mt.setObjectName("CardTitle")
+        ml.addWidget(mt)
+        self.move_note = QLabel("", move)
+        self.move_note.setObjectName("Muted")
+        self.move_note.setWordWrap(True)
+        ml.addWidget(self.move_note)
+        move_row = QHBoxLayout()
+        self.target = QComboBox(move)
+        self.target.setAccessibleName("Folder to move the files into")
+        self.target.setToolTip("Folder to move the files into")
+        self.target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.target.setMinimumContentsLength(18)
+        move_row.addWidget(self.target, 1)
+        self.btn_move = _quiet_button("Move its files", "Move every file in this folder into the folder you picked", move)
+        self.btn_move.clicked.connect(lambda: self.tab.move_unlisted(self.path, str(self.target.currentData() or "")))
+        move_row.addWidget(self.btn_move)
+        ml.addLayout(move_row)
+        lay.addWidget(move)
+        lay.addStretch(1)
+
+    def show_unlisted(self, path: str) -> None:
+        self.path = fd.norm_path(path)
+        parts = self.path.split("\\")
+        self.title.setText(parts[-1])
+        self.crumb.setText(_crumb("\\".join(parts[:-1])))
+        n = self.tab.files_inside(self.path)
+        where = _crumb("\\".join(parts[:-1])) if len(parts) > 1 else "Downloads"
+        self.text.setText(
+            f"“{parts[-1]}” is a real folder in {where} with {n} file{'s' if n != 1 else ''} directly inside, "
+            "but it isn't one of your folders, so nothing is sorted into it. Nothing here moves unless you choose."
+        )
+        self.target.clear()
+        suggested = self.tab.suggested_target(self.path)
+        for target in self.tab.unlisted_targets(self.path):
+            label = _crumb(target) + ("  (same name)" if target == suggested else "")
+            self.target.addItem(label, target)
+        if suggested:
+            self.target.setCurrentIndex(max(0, self.target.findData(suggested)))
+        self.btn_move.setEnabled(self.target.count() > 0)
+        self.move_note.setText(
+            "Files keep their names and any folders inside come along. Nothing is replaced, and you can undo it."
+        )
+
+
 class _EmptyPage(QWidget):
     def __init__(self, tab: FoldersTab) -> None:
         super().__init__(tab)
@@ -1515,6 +2321,20 @@ class _EmptyPage(QWidget):
 # ---------------------------------------------------------------------------
 # The tab
 # ---------------------------------------------------------------------------
+@dataclass
+class FolderOperation:
+    """One edit on the Folders screen: its settings before, and the move batches it made."""
+
+    op_id: str
+    message: str
+    before: Config
+    batches: list[str] = field(default_factory=list)
+    pending: bool = False  # its disk work has not finished yet
+    undo_requested: bool = False  # Undo was pressed while the disk work ran
+    undone: bool = False
+    created_at: float = field(default_factory=time.time)
+
+
 class FoldersTab(QWidget):
     """The Folders screen. See the module docstring."""
 
@@ -1526,6 +2346,7 @@ class FoldersTab(QWidget):
     tidy_requested = Signal()
     tidy_plan_requested = Signal(object)  # {file path: folder} checked in the Tidy review
     refile_requested = Signal(object, str, str)  # ([paths], folder, original folder)
+    easter_egg = Signal(str)  # a hidden word typed in the tester: "benchy" or "senpai"
     _scan_ready = Signal(object)
 
     def __init__(
@@ -1542,8 +2363,19 @@ class FoldersTab(QWidget):
         self._inside_counts: dict[str, int] = {}
         self._recent: dict[str, list[str]] = {}
         self._strays: dict[str, int] = {}
+        self._checks: list[fd.NameCheck] = []
         self._other_types: dict[str, int] = {}
         self._missing: set[str] = set()
+        self._leftover: set[str] = set()
+        self._disk_dirs: dict[str, str] = {}
+        # Keep the sidebar in step with Downloads: a light check for added, renamed or
+        # removed folders every few seconds while the screen is showing.
+        self._watch_running = False
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(4000)
+        self._watch_timer.timeout.connect(self.check_disk_folders)
+        self._watch_timer.start()
+        self._leftover_for: object = None
         self._scanned = False
         self._decisions: list[tuple[FileCandidate, RouteDecision]] = []
         self._decisions_for: int = -1
@@ -1555,6 +2387,7 @@ class FoldersTab(QWidget):
         self._scan_again = False
         self._suggestions: list[dict] = []
         self.last_undo: Callable[[], None] | None = None
+        self._ops: dict[str, FolderOperation] = {}
         self.setStyleSheet(_STYLE)
 
         root = QVBoxLayout(self)
@@ -1592,6 +2425,7 @@ class FoldersTab(QWidget):
         self.tester_reason = QLabel("", side)
         self.tester_reason.setObjectName("TesterResult")
         self.tester_reason.setWordWrap(True)
+        self.tester_reason.setTextFormat(Qt.TextFormat.RichText)
         self.tester_reason.hide()
         sl.addWidget(self.tester_result)
         sl.addWidget(self.tester_reason)
@@ -1613,6 +2447,7 @@ class FoldersTab(QWidget):
         self.tree.move_requested.connect(self.move_folder)
         self.tree.menu_requested.connect(self._open_folder_menu)
         self.tree.currentItemChanged.connect(self._on_tree_current)
+        self.tree.itemClicked.connect(self._on_tree_clicked)
         self.tree.drag_state_changed.connect(self._on_drag_state)
         self.tree.hover_target_changed.connect(self._on_drag_target)
         sl.addWidget(self.tree, 1)
@@ -1628,6 +2463,23 @@ class FoldersTab(QWidget):
         self.drag_tip.setObjectName("TesterResult")
         self.drag_tip.setWordWrap(True)
         sl.addWidget(self.drag_tip)
+        self._tip_wanted = True
+        # Two or more folders not in Downloads yet: one button makes them all.
+        self.missing_bar = QFrame(side)
+        self.missing_bar.setObjectName("MissingBar")
+        mb_lay = QHBoxLayout(self.missing_bar)
+        mb_lay.setContentsMargins(10, 6, 6, 6)
+        mb_lay.setSpacing(8)
+        self.missing_text = QLabel("", self.missing_bar)
+        self.missing_text.setObjectName("MissingBarText")
+        mb_lay.addWidget(self.missing_text, 1)
+        self.missing_btn = _quiet_button(
+            "Create all folders", "Make every folder that isn't in Downloads yet", self.missing_bar, "Primary"
+        )
+        self.missing_btn.clicked.connect(self.create_all_missing)
+        mb_lay.addWidget(self.missing_btn)
+        self.missing_bar.hide()
+        sl.addWidget(self.missing_bar)
 
         hf = QLabel("HANDLED AUTOMATICALLY", side)
         hf.setObjectName("SideEyebrow")
@@ -1669,7 +2521,17 @@ class FoldersTab(QWidget):
         self.page_dupes = _DuplicatesPage(self)
         self.page_wait = _WaitingPage(self)
         self.page_empty = _EmptyPage(self)
-        for p in (self.page_folder, self.page_other, self.page_dupes, self.page_wait, self.page_empty):
+        self.page_project = _ProjectPage(self)
+        self.page_unlisted = _UnlistedPage(self)
+        for p in (
+            self.page_folder,
+            self.page_other,
+            self.page_dupes,
+            self.page_wait,
+            self.page_empty,
+            self.page_project,
+            self.page_unlisted,
+        ):
             self.stack.addWidget(p)
         self.stack.setCurrentIndex(PAGE_EMPTY)
         rl.addWidget(self.stack, 1)
@@ -1759,7 +2621,12 @@ class FoldersTab(QWidget):
         badge.setVisible(count > 0)
 
     def _on_drag_state(self, dragging: bool) -> None:
-        self.drag_tip.setVisible(not dragging and self.tree.topLevelItemCount() > 0)
+        self._tip_wanted = self.tree.topLevelItemCount() > 0
+        self.drag_tip.setVisible(not dragging and self._tip_wanted and not self.missing_bar.isVisibleTo(self))
+        if dragging:
+            self.missing_bar.hide()
+        else:
+            self._update_missing_bar()
         src = self.tree.drag_path()
         on_top = bool(src) and "\\" not in fd.norm_path(src)
         self.drop_top.setVisible(dragging and not on_top)
@@ -1785,21 +2652,75 @@ class FoldersTab(QWidget):
         run_async(work, on_done, parent=self, pass_progress=True)
 
     def commit(self, cfg: Config, message: str, *, change: fd.Change | None = None) -> None:
-        """Save ``cfg`` and show ``message`` with Undo."""
-        before = copy.deepcopy(self.service.config)
+        """Save ``cfg`` and show ``message`` with an Undo that belongs to this edit only.
+
+        Undo puts back this edit's settings and the files this edit moved (its own
+        batches, known once its disk work finished), never another edit's moves. A
+        project folder move saves the settings only after the folder has moved.
+        """
+        op = FolderOperation(op_id=uuid.uuid4().hex[:12], message=message, before=copy.deepcopy(self.service.config))
+        self._ops[op.op_id] = op
+        has_disk = bool(change and (change.disk_moves or change.disk_removals or change.all_fill_paths() or change.project_move))
+        if change is not None:
+            change.op_id = op.op_id
+        if has_disk:
+            op.pending = True
+        if change is not None and change.project_move:
+            # The window saves ``change.config`` once the folder has really moved.
+            self.last_undo = self.undo_for(op.op_id)
+            self.disk_change_requested.emit(change)
+            self.refresh()
+            return
         self.config_committed.emit(cfg)
-        has_disk = bool(change and (change.disk_moves or change.disk_removals or change.all_fill_paths()))
         if has_disk:
             self.disk_change_requested.emit(change)
 
         def _undo() -> None:
-            self.config_committed.emit(before)
-            if has_disk:
-                self.action_requested.emit("folders:undo_disk", "")
-            self.refresh()
+            self.undo_operation(op.op_id)
 
         self.last_undo = _undo
         self.notice.emit(message, _undo)
+        self.refresh()
+
+    def show_archive_conflict(self, active_rel: str, existing_rel: str, files: list[str]) -> None:
+        self._selected = fd.norm_path(active_rel)
+        self._page = PAGE_FOLDER
+        self.refresh()
+        self.page_project.show_conflict(active_rel, existing_rel, files)
+
+    def operation(self, op_id: str) -> FolderOperation | None:
+        return self._ops.get(op_id) if op_id else None
+
+    def operation_settled(self, op_id: str, batches: list[str], *, committed: bool = True) -> None:
+        """The disk work for an edit finished: remember its batches and run a queued Undo."""
+        op = self.operation(op_id)
+        if op is None:
+            return
+        op.batches = [b for b in batches if b]
+        op.pending = False
+        if not committed:
+            self._ops.pop(op_id, None)
+            return
+        if op.undo_requested:
+            op.undo_requested = False
+            QTimer.singleShot(0, lambda: self.undo_operation(op_id))
+
+    def undo_for(self, op_id: str) -> Callable[[], None]:
+        return lambda: self.undo_operation(op_id)
+
+    def undo_operation(self, op_id: str) -> None:
+        """Undo one edit: its settings snapshot and exactly its own file moves."""
+        op = self.operation(op_id)
+        if op is None or op.undone:
+            return
+        if op.pending:
+            op.undo_requested = True
+            self.notice.emit("Undo will run as soon as the files finish moving.", None)
+            return
+        op.undone = True
+        self.config_committed.emit(op.before)
+        if op.batches:
+            self.action_requested.emit("folders:undo_op", op_id)
         self.refresh()
 
     def apply(self, edit: Callable[[Config], fd.Change]) -> bool:
@@ -1839,6 +2760,7 @@ class FoldersTab(QWidget):
             strays: dict[str, int] = {}
             missing: set[str] = set()
             other_types: dict[str, int] = {}
+            disk_dirs: dict[str, str] = {}  # every real folder in Downloads: lower-case path -> path
             try:
                 other_parts = [x for x in fd.norm_path(cfg.default_folder).split("\\") if x]
                 other_dir = root.joinpath(*other_parts) if other_parts else None
@@ -1858,7 +2780,7 @@ class FoldersTab(QWidget):
                 wanted = {rel.lower() for rel in folders}
                 parents_seen: set[str] = set()
                 for rel in folders:
-                    d = root / rel
+                    d = root.joinpath(*[x for x in rel.split("\\") if x])
                     try:
                         counts[rel.lower()] = sum(1 for e in os.scandir(d) if e.is_file())
                     except OSError:
@@ -1870,7 +2792,7 @@ class FoldersTab(QWidget):
                         continue
                     parents_seen.add(parent.lower())
                     try:
-                        entries = [e for e in os.scandir(root / parent) if e.is_file() and not e.name.startswith(".")]
+                        entries = [e for e in os.scandir(root.joinpath(*[x for x in parent.split("\\") if x])) if e.is_file() and not e.name.startswith(".")]
                     except OSError:
                         continue
                     for e in entries:
@@ -1882,6 +2804,16 @@ class FoldersTab(QWidget):
                             strays[dest] = strays.get(dest, 0) + 1
             except OSError:
                 pass
+            # The sidebar mirrors Downloads: note every real folder (and its file count),
+            # so folders the settings don't list still show.
+            disk_dirs.update(walk_download_folders(root))
+            for key, rel_d in disk_dirs.items():
+                if key in counts:
+                    continue
+                try:
+                    counts[key] = sum(1 for f in os.scandir(root.joinpath(*rel_d.split("\\"))) if f.is_file())
+                except OSError:
+                    counts[key] = 0
             try:
                 dupes = svc.list_duplicate_files()
             except Exception:  # noqa: BLE001 - a broken duplicate cache must not break the screen
@@ -1912,6 +2844,7 @@ class FoldersTab(QWidget):
                 "waiting": waiting,
                 "strays": strays,
                 "missing": missing,
+                "disk_dirs": disk_dirs,
                 "other_types": other_types,
             }
 
@@ -1928,10 +2861,15 @@ class FoldersTab(QWidget):
         self._strays = dict(state.get("strays", {}))
         self._other_types = dict(state.get("other_types", {}))
         self._missing = set(state.get("missing", set()))
+        disk_dirs = dict(state.get("disk_dirs", {}))
+        mirror_changed = set(disk_dirs) != set(self._disk_dirs)
+        self._disk_dirs = disk_dirs
         self._scanned = True
         self._dupes = list(state.get("dupes", []))
         self._waiting = list(state.get("waiting", []))
         self._decisions_for = -1
+        if mirror_changed:
+            self._rebuild_tree()
         self._refresh_tree_counts()
         self._refresh_handled_rows()
         self._refresh_tray()
@@ -1949,8 +2887,168 @@ class FoldersTab(QWidget):
             n = self.files_inside(path)
             if int(item.data(0, ROLE_COUNT) or 0) != n:
                 item.setData(0, ROLE_COUNT, n)
+            missing = bool(path) and self.is_missing(path)
+            if bool(item.data(0, ROLE_MISSING)) != missing:
+                item.setData(0, ROLE_MISSING, missing)
+                tip = str(item.toolTip(0) or "").replace("\n" + MISSING_TIP, "")
+                item.setToolTip(0, tip + ("\n" + MISSING_TIP if missing else ""))
             it += 1
+        arch = fd.working_architecture(self.config())
+        missing_top = {
+            fd.path_of(arch, n).lower()
+            for n in arch.nodes
+            if n.tier == 1 and not fd.in_projects_area(fd.path_of(arch, n)) and self.is_missing(fd.path_of(arch, n))
+        }
+        if (missing_top if len(missing_top) >= 2 else set()) != getattr(self, "_grouped_missing", set()):
+            self._rebuild_tree()  # fold the folders not in Downloads yet into one row, or unfold them
+            return
         self.tree.viewport().update()
+        self._update_missing_bar()
+
+    def is_missing(self, path: str) -> bool:
+        """True once a disk scan found that this folder is not in Downloads yet."""
+        key = fd.norm_path(path).lower()
+        if not (self._scanned and key and key in self._missing):
+            return False
+        # Projects put away in Done keep no new files, so they don't count as waiting to be made.
+        if key == fd.DONE_PATH.lower() or key.startswith(fd.DONE_PATH.lower() + "\\"):
+            return False
+        # A folder that catches nothing (left over after its types moved elsewhere) is never offered.
+        return key not in self._leftover_folders()
+
+    def _leftover_folders(self) -> set[str]:
+        cfg = self.config()
+        if self._leftover_for is not cfg:
+            self._leftover = fd.leftover_folders(cfg)
+            self._leftover_for = cfg
+        return self._leftover
+
+    def missing_folders(self) -> list[str]:
+        """Folders shown in the list that are not in Downloads yet, top to bottom."""
+        out: list[str] = []
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value() is not None:
+            item = it.value()
+            path = str(item.data(0, ROLE_PATH) or "")
+            if path and not item.data(0, ROLE_SECTION) and bool(item.data(0, ROLE_MISSING)):
+                if path.lower() not in {p.lower() for p in out}:
+                    out.append(path)
+            it += 1
+        return out
+
+    def _update_missing_bar(self) -> None:
+        """Show "Create all folders" when two or more folders are not in Downloads yet."""
+        missing = self.missing_folders()
+        # When the top folders fold into "Not made yet", that row has Create all instead.
+        show = len(missing) >= 2 and not self.tree.dragging and not getattr(self, "_grouped_missing", None)
+        if show:
+            names = [fd.norm_path(p).split("\\")[-1] for p in missing]
+            listed = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+            self.missing_text.setText(f"{len(missing)} not made yet")
+            tip = (
+                f"{len(missing)} folders aren't in Downloads yet: {listed}. Create all folders makes every one "
+                "and moves in the files that belong there. You can undo it."
+            )
+            self.missing_text.setToolTip(tip)
+            self.missing_btn.setToolTip(tip)
+        self.missing_bar.setVisible(show)
+        self.drag_tip.setVisible(self._tip_wanted and len(missing) < 2)
+
+    def unlisted_targets(self, path: str) -> list[str]:
+        """Your folders that files from ``path`` could move into (not itself or a folder inside it)."""
+        key = fd.norm_path(path).lower()
+        arch = fd.working_architecture(self.config())
+        out = []
+        for node in arch.nodes:
+            p = fd.path_of(arch, node)
+            low = p.lower()
+            if low == key or low.startswith(key + "\\") or fd.is_fixed_projects_folder(p):
+                continue
+            if low.startswith(fd.DONE_PATH.lower() + "\\"):
+                continue
+            out.append(p)
+        return sorted(out, key=str.lower)
+
+    def suggested_target(self, path: str) -> str:
+        """One of your folders with the same name (like CAD › STEP for a stray STEP), if there is one."""
+        leaf = fd.norm_path(path).split("\\")[-1].lower()
+        same = [t for t in self.unlisted_targets(path) if t.split("\\")[-1].lower() == leaf]
+        return same[0] if len(same) == 1 else ""
+
+    def confirm(self, title: str, text: str) -> bool:
+        """Ask before moving files. Tests replace this."""
+        ans = QMessageBox.question(self, title, text)
+        return ans == QMessageBox.StandardButton.Yes
+
+    def make_project_from(self, path: str) -> bool:
+        """Turn a folder into a project, after saying what will happen. Undo puts it back."""
+        rel = fd.norm_path(path)
+        leaf = rel.split("\\")[-1]
+        if not fd.can_become_project(self.config(), rel):
+            self.notice.emit(f"“{leaf}” can't become a project.", None)
+            return False
+        text = (
+            f"“{leaf}” moves to Projects › {leaf}, with its files and any folders inside. "
+            f"New downloads with “{leaf}” in their names go there too.\n\n"
+            "Nothing is replaced, and you can undo it."
+        )
+        if not self.confirm(f"Make “{leaf}” a project?", text):
+            return False
+        return self.apply(lambda c: fd.make_project(c, rel))
+
+    def add_unlisted(self, path: str) -> None:
+        """List a real folder as one of your folders, as it is. Nothing moves."""
+        rel = fd.norm_path(path)
+        parent = "\\".join(rel.split("\\")[:-1])
+        leaf = rel.split("\\")[-1]
+        arch = fd.working_architecture(self.config())
+        if parent and fd.find_node(arch, parent) is None:
+            self.notice.emit(f"Add “{parent.split(chr(92))[-1]}” to your folders first.", None)
+            return
+        try:
+            change = fd.add_folder(copy.deepcopy(self.service.config), leaf, parent)
+        except fd.DesignerError as exc:
+            self.notice.emit(str(exc), None)
+            return
+        change.fill_path = ""
+        change.fill_paths = []
+        self._selected = change.selected_path or rel
+        self._page = PAGE_FOLDER
+        self.commit(change.config, f"“{leaf}” is one of your folders now", change=change)
+
+    def move_unlisted(self, path: str, target: str) -> None:
+        """Move every file in a real folder into one of your folders, keeping folders inside. With Undo."""
+        rel = fd.norm_path(path)
+        target = fd.norm_path(target)
+        if not rel or not target:
+            return
+        n = self.files_inside(rel)
+        leaf = rel.split("\\")[-1]
+        if not self.confirm(
+            "Move files",
+            f"Move everything in “{leaf}” ({n} file{'s' if n != 1 else ''} directly inside, plus any folders in it) "
+            f"into {_crumb(target)}? Nothing is replaced, and you can undo it.",
+        ):
+            return
+        cfg = copy.deepcopy(self.service.config)
+        message = f"Moved “{leaf}” into {target.split(chr(92))[-1]}"
+        change = fd.Change(cfg, message, disk_moves=[(rel, target)], selected_path=target)
+        self._selected = target
+        self._page = PAGE_FOLDER
+        self.commit(cfg, message, change=change)
+        QTimer.singleShot(0, self.scan_disk)
+
+    def create_all_missing(self) -> None:
+        """Make every folder that isn't in Downloads yet, in one step with one Undo."""
+        missing = self.missing_folders()
+        if not missing:
+            return
+        cfg = copy.deepcopy(self.service.config)
+        n = len(missing)
+        message = f"Made {n} folder{'s' if n != 1 else ''} in Downloads"
+        change = fd.Change(cfg, message, fill_paths=[fd.norm_path(p) for p in missing])
+        self.commit(cfg, message, change=change)
+        QTimer.singleShot(0, self.scan_disk)
 
     def reload_handled(self) -> None:
         self.scan_disk()
@@ -2032,21 +3130,49 @@ class FoldersTab(QWidget):
     # ------------------------------------------------------------------
     def refresh(self) -> None:
         self._decisions_for = -1
+        self._leftover_for = None
         self._rebuild_tree()
         self._refresh_handled_rows()
         self._refresh_tray()
         self._refresh_page()
         self._on_tester(self.tester.text())
-        if self.stack.currentIndex() != self._page:
-            crossfade_stacked_widget(self.stack, self._page)
+        if self.stack.currentIndex() != self._stack_index():
+            crossfade_stacked_widget(self.stack, self._stack_index())
+
+    def _section_item(self, title: str, section: str) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([title])
+        item.setData(0, ROLE_SECTION, section)
+        item.setData(0, ROLE_PATH, "")
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setToolTip(0, self._section_tip(section))
+        self.tree.addTopLevelItem(item)
+        return item
+
+    @staticmethod
+    def _section_tip(section: str) -> str:
+        tips = {
+            SECTION_TYPES: "Type folders catch files by kind, like Images or CNC.",
+            SECTION_PROJECTS: "Projects catch every file with their words in the name, whatever the type. "
+            "They come first. Click + to make one from a word.",
+            SECTION_DONE: "Finished projects. They keep their files and stop catching new ones. Click to show or hide.",
+            SECTION_MISSING: "Folders that aren't in Downloads yet. Each is made when its first file arrives. "
+            "Create all makes them now and moves in the files that belong there.",
+        }
+        return tips.get(section, "")
 
     def _rebuild_tree(self) -> None:
         arch = fd.working_architecture(self.config())
         expanded: set[str] = set()
+        done_open = False
+        missing_open = False
         it = QTreeWidgetItemIterator(self.tree)
         while it.value() is not None:
             item = it.value()
             if item.isExpanded():
+                if item.data(0, ROLE_SECTION) == SECTION_DONE:
+                    done_open = True
+                if item.data(0, ROLE_SECTION) == SECTION_MISSING:
+                    missing_open = True
                 expanded.add(str(item.data(0, ROLE_PATH)).lower())
             it += 1
         self.tree.blockSignals(True)
@@ -2054,39 +3180,129 @@ class FoldersTab(QWidget):
         by_id: dict[str, QTreeWidgetItem] = {}
         icon = make_vector_icon("folder", "#64B5FF", 16)
         manual_icon = make_vector_icon("folder", "#8E8E93", 16)
+        project_icon = make_vector_icon("folder", AMBER, 16)
+        done_icon = make_vector_icon("folder", "#636366", 16)
         cfg = self.config()
         selected_item: QTreeWidgetItem | None = None
+        self._checks = fd.type_folder_checks(cfg)
+        to_check = {c.path.lower() for c in self._checks}
+
+        def _row(name: str, path: str, tip: str, folder_icon, *, drag: bool) -> QTreeWidgetItem:  # noqa: ANN001
+            nonlocal selected_item
+            item = QTreeWidgetItem([name])
+            item.setData(0, ROLE_PATH, path)
+            item.setIcon(0, folder_icon)
+            n_inside = self.files_inside(path)
+            item.setData(0, ROLE_COUNT, n_inside)
+            if n_inside:
+                tip += f"\n{n_inside} file{'s' if n_inside != 1 else ''} inside"
+            missing = self.is_missing(path)
+            item.setData(0, ROLE_MISSING, missing)
+            item.setToolTip(0, tip + ("\n" + MISSING_TIP if missing else ""))
+            if not drag:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
+            if path.lower() == self._selected.lower():
+                selected_item = item
+            return item
+
+        # By type: every folder outside Projects, nested as on disk.
+        type_nodes = [n for n in arch.nodes if not fd.in_projects_area(fd.path_of(arch, n))]
+        types_head = self._section_item("By type", SECTION_TYPES)
+        # Two or more top folders not in Downloads yet fold into one "Not made yet" row,
+        # so the real folders stay in view.
+        missing_top = [
+            n for n in type_nodes if n.tier == 1 and self.is_missing(fd.path_of(arch, n))
+        ]
+        missing_group: QTreeWidgetItem | None = None
+        if len(missing_top) >= 2:
+            missing_group = QTreeWidgetItem(["Not made yet"])
+            missing_group.setData(0, ROLE_SECTION, SECTION_MISSING)
+            missing_group.setData(0, ROLE_PATH, "")
+            missing_group.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            missing_group.setToolTip(0, self._section_tip(SECTION_MISSING))
+        grouped = {n.id for n in missing_top} if missing_group is not None else set()
+        self._grouped_missing = {fd.path_of(arch, n).lower() for n in missing_top} if missing_group else set()
         for tier in range(1, arch.MAX_TIERS + 1):
-            for node in sorted(arch.nodes_in_tier(tier), key=lambda n: n.name.lower()):
-                parent = by_id.get(node.parent_id or "")
-                if tier > 1 and parent is None:
+            for node in sorted((n for n in type_nodes if n.tier == tier), key=lambda n: n.name.lower()):
+                if tier == 1:
+                    parent = missing_group if node.id in grouped else types_head
+                else:
+                    parent = by_id.get(node.parent_id or "")
+                if parent is None:
                     continue
                 path = fd.path_of(arch, node)
-                item = QTreeWidgetItem([node.name])
-                item.setData(0, ROLE_PATH, path)
                 manual = fd.is_manual(cfg, path, arch)
-                item.setIcon(0, manual_icon if manual else icon)
-                n_inside = self.files_inside(path)
-                item.setData(0, ROLE_COUNT, n_inside)
-                tip = fd.describe_cues(fd.folder_cues(cfg, path, arch))
-                if n_inside:
-                    tip += f"\n{n_inside} file{'s' if n_inside != 1 else ''} inside"
-                item.setToolTip(0, tip + "\nDrag onto another folder to put it inside.")
-                if parent is None:
-                    self.tree.addTopLevelItem(item)
-                else:
-                    parent.addChild(item)
+                tip = fd.describe_cues(fd.folder_cues(cfg, path, arch)) + "\nDrag onto another folder to put it inside."
+                if path.lower() in to_check:
+                    tip = "Also sorts by name or website. Click to see the choices.\n" + tip
+                item = _row(node.name, path, tip, manual_icon if manual else icon, drag=True)
+                item.setData(0, ROLE_CHECK, path.lower() in to_check)
+                parent.addChild(item)
                 by_id[node.id] = item
-                if path.lower() == self._selected.lower():
-                    selected_item = item
+        types_head.setExpanded(True)
+        if self._checks:
+            types_head.setData(0, ROLE_CHECK, len(self._checks))
+            n = len(self._checks)
+            types_head.setToolTip(
+                0,
+                f"{n} type folder{'s' if n != 1 else ''} also sort{'s' if n == 1 else ''} by name or website. "
+                f"Click “{_check_pill_text(n)}” to see {'it' if n == 1 else 'them'}.",
+            )
+        if not type_nodes:
+            empty = QTreeWidgetItem(["No type folders yet"])
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            empty.setData(0, ROLE_PATH, "")
+            types_head.addChild(empty)
+
+        # Projects: one row each, plus any loose folder someone made inside Projects.
+        proj_head = self._section_item("Projects", SECTION_PROJECTS)
+        active = fd.active_projects(cfg)
+        for project in active:
+            words = ", ".join(f"“{w}”" for w in project.keywords[:4])
+            item = _row(project.name, fd.norm_path(project.folder), f"Every file named {words}", project_icon, drag=False)
+            proj_head.addChild(item)
+        project_paths = {fd.norm_path(p.folder).lower() for p in cfg.projects}
+        projects_node = fd.find_node(arch, fd.PROJECTS_FOLDER)
+        if projects_node is not None:
+            for child in sorted(arch.children_of(projects_node.id), key=lambda n: n.name.lower()):
+                path = fd.path_of(arch, child)
+                if path.lower() in project_paths or fd.is_fixed_projects_folder(path):
+                    continue
+                item = _row(child.name, path, "A folder inside Projects", manual_icon, drag=False)
+                proj_head.addChild(item)
+        if proj_head.childCount() == 0:
+            empty = QTreeWidgetItem(["No projects yet"])
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            empty.setData(0, ROLE_PATH, "")
+            empty.setToolTip(0, "Make one with the + next to Projects. Type a word and pick its files.")
+            proj_head.addChild(empty)
+        proj_head.setExpanded(True)
+        disk_selected = self._add_disk_folders(cfg, types_head, proj_head)
+        if selected_item is None:
+            selected_item = disk_selected
+        if missing_group is not None:
+            types_head.addChild(missing_group)  # last, after the folders that are there
+
+        # Done: finished projects, closed unless one of them is open.
+        done = fd.done_projects(cfg)
+        if done:
+            done_head = self._section_item(f"Done ({len(done)})", SECTION_DONE)
+            for project in done:
+                item = _row(project.name, fd.norm_path(project.folder), "Done. It no longer catches new files.", done_icon, drag=False)
+                done_head.addChild(item)
+            done_head.setExpanded(done_open or self._selected.lower().startswith(fd.DONE_PATH.lower() + "\\"))
+
         it = QTreeWidgetItemIterator(self.tree)
         while it.value() is not None:
             item = it.value()
             path = str(item.data(0, ROLE_PATH)).lower()
             # Start collapsed so the list stays short; open the way to the selected folder.
-            if path in expanded or self._selected.lower().startswith(path + "\\"):
+            if path and (path in expanded or self._selected.lower().startswith(path + "\\")):
                 item.setExpanded(True)
             it += 1
+        if missing_group is not None:
+            inside = selected_item is not None and selected_item.parent() is missing_group
+            missing_group.setExpanded(missing_open or inside)
         if selected_item is not None and self._page == PAGE_FOLDER:
             self.tree.setCurrentItem(selected_item)
         else:
@@ -2096,9 +3312,119 @@ class FoldersTab(QWidget):
         if self._page == PAGE_FOLDER and selected_item is None:
             self._page = PAGE_EMPTY
         self.page_empty.set_has_folders(bool(arch.nodes))
-        self.drag_tip.setVisible(len(arch.nodes) > 1)
+        self._tip_wanted = len(type_nodes) > 1
+        self._update_missing_bar()
         self.drop_top.hide()
         self.drag_banner.hide()
+
+    def _add_disk_folders(
+        self, cfg: Config, types_head: QTreeWidgetItem, proj_head: QTreeWidgetItem
+    ) -> QTreeWidgetItem | None:
+        """Mirror Downloads: add every real folder the settings don't list, under its real parent.
+
+        Returns the added row for the selected folder, if it is one of them.
+        """
+        if not self._disk_dirs:
+            return None
+        selected: QTreeWidgetItem | None = None
+        rows: dict[str, QTreeWidgetItem] = {}
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value() is not None:
+            item = it.value()
+            path = str(item.data(0, ROLE_PATH) or "")
+            if path and not item.data(0, ROLE_SECTION):
+                rows.setdefault(path.lower(), item)
+            it += 1
+        projects = fd.PROJECTS_FOLDER.lower()
+        done = fd.DONE_PATH.lower()
+        skip_top = {DUPLICATES_DIR.lower(), fd.norm_path(cfg.default_folder).lower(), projects}
+        icon = make_vector_icon("folder", "#8E8E93", 16)
+        added = False
+        for key in sorted(self._disk_dirs, key=lambda k: (k.count("\\"), k)):
+            if key in rows or key in skip_top or key == done or key.startswith(done + "\\"):
+                continue
+            rel = self._disk_dirs[key]
+            parent_key = key.rsplit("\\", 1)[0] if "\\" in key else ""
+            if parent_key:
+                parent = rows.get(parent_key) or (proj_head if parent_key == projects else None)
+            else:
+                parent = types_head
+            if parent is None:
+                continue
+            name = rel.split("\\")[-1]
+            item = QTreeWidgetItem([name])
+            item.setData(0, ROLE_PATH, rel)
+            item.setData(0, ROLE_UNLISTED, True)
+            n = self.files_inside(rel)
+            item.setData(0, ROLE_COUNT, n)
+            item.setIcon(0, icon)
+            item.setToolTip(0, UNLISTED_TIP + (f"\n{n} file{'s' if n != 1 else ''} inside" if n else ""))
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
+            parent.addChild(item)
+            rows[key] = item
+            added = True
+            if key == self._selected.lower():
+                selected = item
+        if added:
+            # Keep each level in name order, as File Explorer shows it.
+            for head in (types_head, proj_head):
+                head.sortChildren(0, Qt.SortOrder.AscendingOrder)
+        return selected
+
+    def check_disk_folders(self) -> None:
+        """Rescan when a folder was added, renamed or removed in Downloads since the last look."""
+        if self._watch_running or self._scan_running or not self.isVisible() or not self._scanned:
+            return
+        self._watch_running = True
+        root = self.service.watch_root
+
+        def _done(found: dict) -> None:
+            self._watch_running = False
+            if set(found) != set(self._disk_dirs):
+                self.scan_disk()
+
+        def _err(_msg: str) -> None:
+            self._watch_running = False
+
+        run_async(lambda: walk_download_folders(root), _done, _err, parent=self)
+
+    def is_unlisted(self, path: str) -> bool:
+        """True for a real folder in Downloads that isn't one of your folders."""
+        key = fd.norm_path(path).lower()
+        if not key or key not in self._disk_dirs:
+            return False
+        return fd.find_node(fd.working_architecture(self.config()), key) is None and fd.project_at(self.config(), key) is None
+
+    def _on_tree_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
+        section = item.data(0, ROLE_SECTION)
+        if section == SECTION_DONE:
+            item.setExpanded(not item.isExpanded())
+            return
+        if section == SECTION_MISSING:
+            pos = self.tree.viewport().mapFromGlobal(QCursor.pos())
+            if pos.x() >= self.tree.visualItemRect(item).right() - SECTION_ACTION_WIDTH:
+                QTimer.singleShot(0, self.create_all_missing)
+            else:
+                item.setExpanded(not item.isExpanded())
+            return
+        # The + on Projects and the "to check" pill on By type sit at the right of the heading.
+        pos = self.tree.viewport().mapFromGlobal(QCursor.pos())
+        rect = self.tree.visualItemRect(item)
+        if pos.x() < rect.right() - SECTION_ACTION_WIDTH:
+            return
+        if section == SECTION_PROJECTS:
+            QTimer.singleShot(0, self.new_project)
+        elif section == SECTION_TYPES and getattr(self, "_checks", None):
+            QTimer.singleShot(0, self.open_next_check)
+
+    def open_next_check(self) -> None:
+        """Open the next type folder that also sorts by name or website, after the one open now."""
+        checks = [c.path for c in fd.type_folder_checks(self.config())]
+        if not checks:
+            return
+        cur = self._selected.lower()
+        later = [p for p in checks if p.lower() > cur]
+        self.select_path((later or checks)[0])
 
     def _refresh_handled_rows(self) -> None:
         n_d, n_w = len(self._dupes), len(self._waiting)
@@ -2110,13 +3436,25 @@ class FoldersTab(QWidget):
         for row, page in ((self.row_other, PAGE_OTHER), (self.row_dupes, PAGE_DUPES), (self.row_wait, PAGE_WAITING)):
             row.setChecked(self._page == page)
 
+    def _stack_index(self) -> int:
+        """The page to show: a project gets its own page; other folders the sentence page."""
+        if self._page == PAGE_FOLDER and self._selected and fd.project_at(self.config(), self._selected):
+            return PAGE_PROJECT
+        if self._page == PAGE_FOLDER and self._selected and self.is_unlisted(self._selected):
+            return PAGE_UNLISTED
+        return self._page
+
     def _refresh_page(self) -> None:
-        if self._page == PAGE_FOLDER and self._selected:
+        if self._stack_index() == PAGE_PROJECT:
+            self.page_project.show_project(self._selected)
+        elif self._stack_index() == PAGE_UNLISTED:
+            self.page_unlisted.show_unlisted(self._selected)
+        elif self._page == PAGE_FOLDER and self._selected:
             self.page_folder.show_folder(self._selected)
             self.page_folder.set_hints(self._suggestions)
             key = fd.norm_path(self._selected).lower()
             self.page_folder.set_strays(
-                int(self._strays.get(key, 0)), self._scanned and key in self._missing
+                int(self._strays.get(key, 0)), self.is_missing(self._selected)
             )
         elif self._page == PAGE_OTHER:
             self.page_other.refresh()
@@ -2134,8 +3472,8 @@ class FoldersTab(QWidget):
         self._page = page
         self._refresh_handled_rows()
         self._refresh_page()
-        if self.stack.currentIndex() != page:
-            crossfade_stacked_widget(self.stack, page)
+        if self.stack.currentIndex() != self._stack_index():
+            crossfade_stacked_widget(self.stack, self._stack_index())
 
     def select_path(self, path: str) -> None:
         self._selected = fd.norm_path(path)
@@ -2145,18 +3483,21 @@ class FoldersTab(QWidget):
 
     def _select_first_folder(self) -> None:
         """Open on the first folder, so the right side is never a blank page."""
-        if self._page != PAGE_EMPTY or self.tree.topLevelItemCount() == 0:
+        if self._page != PAGE_EMPTY:
             return
-        first = self.tree.topLevelItem(0)
-        path = str(first.data(0, ROLE_PATH) or "") if first is not None else ""
-        if path:
-            self.select_path(path)
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value() is not None:
+            path = str(it.value().data(0, ROLE_PATH) or "")
+            if path:
+                self.select_path(path)
+                return
+            it += 1
 
     def selected_path(self) -> str:
         return self._selected if self._page == PAGE_FOLDER else ""
 
     def _on_tree_current(self, current: QTreeWidgetItem | None, _prev: QTreeWidgetItem | None) -> None:
-        if current is None:
+        if current is None or not current.data(0, ROLE_PATH):
             return
         self._selected = str(current.data(0, ROLE_PATH) or "")
         self.show_page(PAGE_FOLDER)
@@ -2174,6 +3515,8 @@ class FoldersTab(QWidget):
     # ------------------------------------------------------------------
     def _on_tester(self, text: str) -> None:
         text = text.strip()
+        if text.lower() in ("benchy", "senpai"):
+            self.easter_egg.emit(text.lower())
         if not text:
             self.tester_result.hide()
             self.tester_reason.hide()
@@ -2196,9 +3539,28 @@ class FoldersTab(QWidget):
         else:
             self.tester_result.setText("Stays in Downloads")
         self.tester_result.setEnabled(bool(self._tester_dest))
-        self.tester_reason.setText(_elide(dec.reason, 120))
+        self.tester_reason.setText(_tick_lines(self._tester_why(name.strip(), url, dec)))
         self.tester_result.show()
         self.tester_reason.show()
+
+    def _tester_why(self, name: str, url: str, dec: RouteDecision) -> list[tuple[bool, str]]:
+        """Say why in plain words, each with a tick or a cross. For a project, name the type folder it beat."""
+        matched = str(dec.matched_rule or "")
+        if not matched.startswith("Project: "):
+            return [(dec.action == "move", _elide(str(dec.reason or ""), 140))]
+        cfg = self.config()
+        project = next((p for p in cfg.projects if p.name == matched[len("Project: ") :]), None)
+        word = ""
+        if project is not None:
+            word = next((k for k in project.keywords if name_has_word(name, k)), project.keywords[0] if project.keywords else "")
+        no_projects = copy.copy(cfg)
+        no_projects.projects = []
+        other = self._dest_folder(evaluate(FileCandidate(filename=name, source_url=url), no_projects, include_trace=False))
+        beat = other.split("\\")[0] if other else "its type folder"
+        return [
+            (True, f"Its name has “{word}”, so the project wins over {beat}."),
+            (False, f"{beat} would take it too, but projects come first."),
+        ]
 
     def _open_tester_folder(self) -> None:
         if self._tester_dest:
@@ -2248,19 +3610,69 @@ class FoldersTab(QWidget):
                 items.append((f"{p.name}   ·   {p.file_count} files   ·   e.g. {sample}", p.name))
             dlg = PickListDialog(
                 f"Projects in {leaf}",
-                "Each ticked project gets its own folder, and its files move in. You can undo this.",
+                "Each ticked project goes in your Projects folder, and its files move in, sorted by type. "
+                "You can undo this.",
                 items,
-                "Add folders",
+                "Make projects",
                 parent=self,
             )
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return
             chosen = set(dlg.chosen())
-            picks = [(p.name, list(p.keywords), list(p.extensions)) for p in found if p.name in chosen]
-            if self.apply(lambda cfg: fd.add_project_folders(cfg, path, picks)):
+            picks = [(p.name, list(p.keywords)) for p in found if p.name in chosen]
+            if self.apply(lambda cfg: fd.add_projects_from(cfg, path, picks)):
                 self.show_page(PAGE_FOLDER)
 
         run_async(_work, _done, lambda err: self.notice.emit(f"Could not look inside “{leaf}”: {err}", None), parent=self)
+
+    def run_welcome(
+        self,
+        *,
+        change_folder: Callable[[], str] | None = None,
+        add_to_chrome: Callable[[], None] | None = None,
+    ) -> None:
+        """First launch: the three-step welcome, then use the existing folders that were ticked."""
+        from download_sorter.architecture import scan_existing_folders
+        from download_sorter.ui.welcome import WelcomeSheet
+
+        root = self.service.watch_root
+
+        def _work() -> dict[str, Any]:
+            res = scan_existing_folders(root)
+            try:
+                loose = sum(1 for p in root.iterdir() if p.is_file() and not p.name.startswith("."))
+            except OSError:
+                loose = 0
+            return {"scan": res, "loose": loose}
+
+        def _done(res: dict[str, Any]) -> None:
+            scanned = res["scan"]["architecture"]
+            new = fd.new_folders_in(self.config(), scanned)
+            sheet = WelcomeSheet(
+                str(root),
+                [(_crumb(p), p) for p in new],
+                int(res["loose"]),
+                change_folder=change_folder,
+                add_to_chrome=add_to_chrome,
+                parent=self.window(),
+            )
+            sheet.exec()
+            if sheet.folder_changed:
+                QTimer.singleShot(0, self.use_existing_folders)
+            else:
+                chosen = sheet.chosen_folders()
+                if chosen and self.apply(lambda cfg: fd.adopt_existing_folders(cfg, scanned, chosen)):
+                    self._selected = chosen[0]
+                    self.show_page(PAGE_FOLDER)
+            if sheet.wants_chrome and add_to_chrome is not None:
+                QTimer.singleShot(0, add_to_chrome)
+
+        run_async(
+            _work,
+            _done,
+            lambda err: self.notice.emit(f"Could not read your Downloads: {err}", None),
+            parent=self,
+        )
 
     def use_existing_folders(self, when_none: str = "") -> None:
         """Offer the folders already in Downloads as sorting folders. Nothing moves.
@@ -2301,7 +3713,10 @@ class FoldersTab(QWidget):
             parent=self,
         )
 
-    def new_folder(self, parent_path: str = "") -> None:
+    def new_folder(self, parent_path: str = "", kind: str = "") -> None:
+        if not parent_path:
+            self.new_top_folder(kind)
+            return
         arch = fd.working_architecture(self.config())
         where = parent_path.split("\\")[-1] if parent_path else "Downloads"
         dlg = NameDialog(
@@ -2314,6 +3729,60 @@ class FoldersTab(QWidget):
             return
         name = dlg.value()
         if self.apply(lambda cfg: fd.add_folder(cfg, name, parent_path)):
+            self.show_page(PAGE_FOLDER)
+
+    def new_top_folder(self, kind: str = "") -> None:
+        """Ask "Kinds of files" or "Everything for one project", then make it with a live preview."""
+        from download_sorter.ui.folders.new_folder_sheet import KIND_PROJECT, NewFolderSheet
+
+        if kind == KIND_PROJECT:
+            self.new_project()
+            return
+        svc = self.service
+
+        def _planner(cfg: Config, path: str) -> Any:
+            return svc.plan_fill(path, cfg=cfg)
+
+        sheet = NewFolderSheet(copy.deepcopy(self.config()), list(self._loose), self, start=kind, planner=_planner)
+        if sheet.exec() != QDialog.DialogCode.Accepted:
+            return
+        plan = sheet.plan
+
+        def _with_plan(change: fd.Change) -> fd.Change:
+            # The files the person saw in the sheet are the ones that move: no second question.
+            if plan is not None and [fd.norm_path(f).lower() for f in plan.folders] == [
+                p.lower() for p in change.all_fill_paths()
+            ]:
+                change.approved_plan = plan
+            return change
+
+        if sheet.kind == KIND_PROJECT:
+            QTimer.singleShot(0, self.new_project)
+            return
+        name, exts = sheet.name, list(sheet.extensions)
+        if self.apply(lambda cfg: _with_plan(fd.add_folder(cfg, name, "", fd.FolderCues(extensions=exts)))):
+            self.show_page(PAGE_FOLDER)
+
+    def new_project(self, word: str = "", from_folder: str = "") -> None:
+        """Make a project from a word: show every file with it in Downloads, move the ticked ones in.
+
+        The sheet plans with the same planner the move uses, and only the plan the
+        person approved runs. ``from_folder`` is a type folder whose word becomes the
+        project; that folder goes back to sorting by type only in the same step.
+        """
+        from download_sorter.ui.folders.new_project_sheet import NewProjectSheet, project_change
+
+        svc = self.service
+
+        def _planner(folders: list[str], cfg: Config, sources: list[Path]) -> Any:
+            return svc.plan_fill(folders, cfg=cfg, sources=sources)
+
+        sheet = NewProjectSheet(
+            copy.deepcopy(self.config()), svc.watch_root, _planner, self, word=word, from_folder=from_folder
+        )
+        if sheet.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self.apply(lambda cfg: project_change(cfg, sheet)):
             self.show_page(PAGE_FOLDER)
 
     def rename_folder(self, path: str) -> None:
@@ -2366,9 +3835,33 @@ class FoldersTab(QWidget):
     def _open_folder_menu(self, path: str, global_pos: QPoint) -> None:
         if not path:
             return
+        if self.is_unlisted(path):
+            menu = QMenu(self)
+            menu.addAction("Add to my folders").triggered.connect(lambda: self.add_unlisted(path))
+            if fd.can_become_project(self.config(), path):
+                menu.addAction("Make this a project…").triggered.connect(lambda: self.make_project_from(path))
+            menu.addAction("Move its files into…").triggered.connect(lambda: self.select_path(path))
+            menu.addAction("Show in File Explorer").triggered.connect(
+                lambda: self.action_requested.emit("tree:open_explorer", path)
+            )
+            menu.exec(global_pos)
+            return
         cfg = self.config()
         leaf = fd.norm_path(path).split("\\")[-1]
         menu = QMenu(self)
+        project = fd.project_at(cfg, path)
+        if project is not None:
+            menu.addAction("Bring back" if project.done else "Mark done").triggered.connect(
+                lambda: self.apply(lambda c, d=not project.done: fd.set_project_done(c, path, d))
+            )
+            menu.addAction(make_vector_icon("edit", "#F5F5F7", 14), "Rename…").triggered.connect(lambda: self.rename_folder(path))
+            menu.addAction("Show in File Explorer").triggered.connect(lambda: self.action_requested.emit("tree:open_explorer", path))
+            menu.addSeparator()
+            menu.addAction(make_vector_icon("trash", "#FF453A", 14), f"Remove “{_elide(leaf, 24)}”…").triggered.connect(
+                lambda: self.remove_folder(path)
+            )
+            menu.exec(global_pos)
+            return
         arch = fd.working_architecture(cfg)
         node = fd.find_node(arch, path)
         act_new = menu.addAction(make_vector_icon("plus", "#F5F5F7", 14), "New folder inside…")
@@ -2388,6 +3881,8 @@ class FoldersTab(QWidget):
             act.triggered.connect(lambda _=False, t=tgt: self._confirm_merge(path, t))
         merge_menu.setEnabled(bool(merges))
         menu.addSeparator()
+        if fd.can_become_project(cfg, path):
+            menu.addAction("Make this a project…").triggered.connect(lambda: self.make_project_from(path))
         menu.addAction("Find projects inside").triggered.connect(lambda: self.find_projects(path))
         menu.addAction("Show in File Explorer").triggered.connect(lambda: self.action_requested.emit("tree:open_explorer", path))
         menu.addSeparator()
@@ -2411,11 +3906,16 @@ class FoldersTab(QWidget):
         if not sel:
             self.new_folder("")
             return
+        if fd.in_projects_area(sel):
+            self.new_folder("")
+            return
         menu = QMenu(self)
         menu.addAction("New folder in Downloads…").triggered.connect(lambda: self.new_folder(""))
         menu.addAction(f"New folder inside “{_elide(sel.split(chr(92))[-1], 22)}”…").triggered.connect(
             lambda: self.new_folder(sel)
         )
+        menu.addSeparator()
+        menu.addAction("New project from a word…").triggered.connect(lambda: self.new_project())
         menu.exec(self.btn_new.mapToGlobal(self.btn_new.rect().bottomLeft()))
 
     # ------------------------------------------------------------------
@@ -2500,11 +4000,21 @@ class FoldersTab(QWidget):
             folders=self.move_targets(),
             save_rule=self.save_fix_rule,
             save_project=self.save_project,
+            route=self.route_item,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.tidy_plan_requested.emit(dlg.plan())
         else:
             QTimer.singleShot(0, self.refresh)
+
+    def route_item(self, item: Any) -> tuple[str, str]:
+        """Where the current settings send a Tidy item: ``(folder, matched rule)``.
+
+        Names only (no file reads), so it is cheap enough for the review screen.
+        """
+        cand = FileCandidate(filename=str(item.filename), source_url=str(getattr(item, "source_url", "") or ""))
+        dec = evaluate(cand, self.service.config, include_trace=False)
+        return fixes.dest_folder(dec), str(dec.matched_rule or "")
 
     def _open_tray_menu(self, pos: QPoint) -> None:
         item = self.tray_list.itemAt(pos)

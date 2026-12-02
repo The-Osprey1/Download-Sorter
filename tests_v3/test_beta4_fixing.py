@@ -56,8 +56,8 @@ def test_projects_come_before_rules_and_types_and_survive_a_save() -> None:
     cfg, project = fixes.add_project(cfg, "Lamp", "lamp, shade")
     assert project.folder == "Projects\\Lamp"
     for name in ("lamp_base_v3.step", "lamp_shade_layers.svg", "Shade-wiring.pdf"):
-        assert _dest(cfg, name) == "Projects\\Lamp", name
-    assert _dest(cfg, "benchy.3mf") != "Projects\\Lamp"
+        assert _dest(cfg, name).startswith("Projects\\Lamp\\"), name  # sorted by type inside (beta.5)
+    assert not _dest(cfg, "benchy.3mf").startswith("Projects")
     again = Config.from_dict(cfg.to_dict())
     assert [p.name for p in again.projects] == ["Lamp"] and again.projects[0].keywords == ["lamp", "shade"]
 
@@ -243,6 +243,11 @@ def test_startup_repair_moves_loose_files_into_the_restored_folders(app_paths: A
     try:
         res = svc.run_startup_repairs()
         assert "Images\\PNG" in res["restored"]
+        # The startup repair changes settings only; moving files is a separate, previewed step.
+        assert res["moved_count"] == 0 and png.is_file()
+        plan = svc.plan_repair_moves(res["restored"])
+        assert [m.filename for m in plan.moves] == ["shot.png"]
+        res = svc.execute_move_plan(plan)
         assert res["moved_count"] == 1
         moved = _find(dl, "shot.png")
         assert moved is not None and _rel_parts(dl, moved) == ["Images", "PNG"]
@@ -324,7 +329,8 @@ def test_folders_tab_review_saves_rules_and_projects_into_settings(app_paths: Ap
         assert _dest(svc.config, "x.nc") == "Documents"
         assert tab.save_project("Lamp", ["lamp"]) == ""
         assert "There is already" in tab.save_project("Lamp", ["lamp"])
-        assert _dest(svc.config, "lamp.nc") == "Projects\\Lamp"
+        # Inside a project, a type file follows the person's own type rule (.nc -> Documents).
+        assert _dest(svc.config, "lamp.nc") == "Projects\\Lamp\\Documents"
         win.rules_page.refresh()
         v3_qapp.processEvents()
         from PySide6.QtWidgets import QLabel

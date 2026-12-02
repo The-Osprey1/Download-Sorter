@@ -15,6 +15,7 @@ import functools
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import time
 
 DEFAULT_FALLBACK = "Other"
 
@@ -256,11 +257,54 @@ def to_relative_dest(
     return "\\".join(parts)
 
 
+def _plain_windows_path(path: Path) -> Path:
+    """Drop a ``\\\\?\\`` long-path prefix, which Windows adds when a path can't be confirmed in time.
+
+    ``\\\\?\\C:\\x`` and ``C:\\x`` are the same place; ``\\\\?\\UNC\\server\\share`` is ``\\\\server\\share``.
+    """
+    text = str(path)
+    if text.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + text[8:])
+    if text.startswith("\\\\?\\"):
+        return Path(text[4:])
+    return path
+
+
+def steady_resolve(path: Path, *, tries: int = 3) -> Path:
+    """``path.resolve()`` that holds up while another thread is creating or renaming on it.
+
+    On Windows, resolving a folder that is being made, or a file that is being moved,
+    can fail for a moment. Try again briefly, then resolve the nearest part of the
+    path that exists and add the rest by name. Raises ``OSError`` only when no part
+    resolves, or when the unresolved rest would step out with ``..``.
+    """
+    for attempt in range(tries):
+        try:
+            return _plain_windows_path(path.resolve())
+        except OSError:
+            if attempt + 1 < tries:
+                time.sleep(0.02)
+    tail: list[str] = []
+    cur = path
+    while True:
+        try:
+            base = cur.resolve()
+        except OSError:
+            if cur.parent == cur:
+                raise
+            tail.append(cur.name)
+            cur = cur.parent
+            continue
+        if any(part in ("..", ".") or not part for part in tail):
+            raise OSError(f"Cannot resolve {path}")
+        return _plain_windows_path(base).joinpath(*reversed(tail))
+
+
 def is_under_watch_root(path: Path, watch_root: Path) -> bool:
     """True when ``path`` resolves inside ``watch_root`` (not beside it via ``..``)."""
     try:
-        resolved = path.resolve()
-        root = watch_root.resolve()
+        resolved = steady_resolve(path)
+        root = steady_resolve(watch_root)
     except OSError:
         return False
     try:
@@ -268,3 +312,24 @@ def is_under_watch_root(path: Path, watch_root: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+# Names Windows keeps for devices; a folder can't be called this, with or without an ending.
+WINDOWS_RESERVED_NAMES = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+)
+_BAD_NAME_CHARS = set('\\/:*?"<>|')
+
+
+def folder_name_problem(name: str) -> str:
+    """What makes ``name`` unusable as a Windows folder name, or "" when it is fine."""
+    clean = str(name or "").strip()
+    if not clean:
+        return "Give the folder a name."
+    if any(ch in _BAD_NAME_CHARS or ord(ch) < 32 for ch in clean) or clean.endswith("."):
+        return 'A folder name can\'t use \\ / : * ? " < > | or end with a dot.'
+    if clean.split(".")[0].strip().lower() in WINDOWS_RESERVED_NAMES:
+        return f"Windows keeps “{clean}” for itself. Try another name."
+    if len(clean) > 60:
+        return "Use a name of 60 characters or fewer."
+    return ""

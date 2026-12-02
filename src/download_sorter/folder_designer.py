@@ -19,7 +19,8 @@ from download_sorter.architecture import (
     apply_architecture_to_config,
     architecture_from_config,
 )
-from download_sorter.config import Config, Rule
+from download_sorter.config import DONE_FOLDER, PROJECTS_FOLDER, Config, Project, Rule
+from download_sorter.dest import folder_name_problem
 from download_sorter.pipeline import TYPE_BUCKETS
 
 MANUAL_KEY = "__manual__"
@@ -73,6 +74,16 @@ class Change:
     fill_path: str = ""
     # More folders to create and fill the same way (for example new project folders).
     fill_paths: list[str] = field(default_factory=list)
+    # Folders (besides the top of Downloads) to pull matching files from when filling.
+    fill_from: list[str] = field(default_factory=list)
+    # A project folder that moves as one piece: ``(old, new)``. Unlike ``disk_moves``
+    # it never merges into an existing folder, and the new settings may only be
+    # saved once the folder has moved (or there was no folder to move).
+    project_move: tuple[str, str] | None = None
+    # A plan the person already approved (the New folder or New project sheet); run instead of planning again.
+    approved_plan: object | None = None
+    # Set by the Folders screen: which edit this is, so its Undo touches only its own moves.
+    op_id: str = ""
 
     def all_fill_paths(self) -> list[str]:
         out = [self.fill_path] if self.fill_path else []
@@ -288,10 +299,13 @@ def check_folder_name(
     name = clean_name(raw)
     if not name:
         return "", "Give the folder a name."
-    if name.lower() in _RESERVED:
-        return name, f"Windows keeps “{name}” for itself. Try another name."
+    shared = folder_name_problem(name)
+    if shared:
+        return name, shared
     if name.startswith("_") or name.startswith("."):
         return name, "Names that start with _ or . are kept for the app. Try another name."
+    if not parent_path and name.lower() == PROJECTS_FOLDER.lower():
+        return name, "Projects is kept for your projects. Pick another name."
     parent = find_node(arch, parent_path) if parent_path else None
     parent_id = parent.id if parent else None
     for sib in arch.children_of(parent_id) if parent_id else arch.nodes_in_tier(1):
@@ -383,21 +397,74 @@ def set_cues(cfg: Config, path: str, cues: FolderCues) -> Change:
         "" if node.premade_key == MANUAL_KEY else node.premade_key
     )
     released: list[str] = []
+    disk_moves: list[tuple[str, str]] = []
     if exts and not (node.keywords or node.domains):
         # Each type lives in one place. Take it from any other type-only folder.
         want = set(exts)
-        for other in arch.nodes:
+        followers = []
+        for other in list(arch.nodes):
             if other.id == node.id or other.keywords or other.domains:
                 continue
             lost = [e for e in other.extensions if e in want]
-            if lost:
-                other.extensions = [e for e in other.extensions if e not in want]
-                released.append(other.name)
+            if not lost:
+                continue
+            if _is_type_subfolder_of_types(arch, other, node, want):
+                followers.append(other)
+                continue
+            other.extensions = [e for e in other.extensions if e not in want]
+            released.append(other.name)
+        # A type folder (like STEP) whose every type now belongs here never stays
+        # behind next to a new copy of itself. Taking one such folder's types makes
+        # this folder its replacement: its files move straight in. Taking several
+        # (STEP, SolidWorks and Fusion 360 for a CAD folder) brings them along inside.
+        if len(followers) == 1:
+            other = followers[0]
+            old_path = path_of(arch, other)
+            released.append(arch.get_node(other.parent_id).name if other.parent_id else "Downloads")
+            arch.remove_node(other.id)
+            disk_moves.append((old_path, path_of(arch, node)))
+            followers = []
+        for other in followers:
+            old_path = path_of(arch, other)
+            parent_name = arch.get_node(other.parent_id).name if other.parent_id else "Downloads"
+            same = next((c for c in arch.children_of(node.id) if c.name.lower() == other.name.lower()), None)
+            if same is not None:
+                if not arch.merge_nodes(other.id, same.id):
+                    continue
+                new_path = path_of(arch, same)
+            else:
+                if not arch.reparent_node(other.id, node.id):
+                    other.extensions = [e for e in other.extensions if e not in want]
+                    released.append(other.name)
+                    continue
+                new_path = path_of(arch, other)
+            released.append(parent_name)
+            disk_moves.append((old_path, new_path))
     msg = f"Updated “{node.name}”"
     if released:
         msg += " (moved those types here from " + ", ".join(dict.fromkeys(released)) + ")"
     node_path = path_of(arch, node)
-    return Change(_compile(arch, work), msg, selected_path=node_path, fill_path=node_path)
+    return Change(
+        _compile(arch, work), msg, disk_moves=disk_moves, selected_path=node_path, fill_path=node_path
+    )
+
+
+def _is_type_subfolder_of_types(arch: FolderArchitecture, other: ArchNode, node: ArchNode, want: set[str]) -> bool:
+    """True for a folder like ``CAD\\STEP`` that only holds types now taken by ``node``.
+
+    Such a folder should move along under ``node`` rather than stay behind, empty of
+    types, next to a new copy of itself.
+    """
+    if not other.extensions or not set(other.extensions) <= want:
+        return False
+    if other.premade_key == MANUAL_KEY or not other.parent_id:
+        return False
+    if arch.children_of(other.id):
+        return False
+    # Never move a folder that holds ``node`` itself, or one already inside ``node``.
+    if arch.is_descendant_of(node.id, other.id) or arch.is_descendant_of(other.id, node.id):
+        return False
+    return not in_projects_area(path_of(arch, other))
 
 
 def rename_folder(cfg: Config, path: str, new_name: str) -> Change:
@@ -406,16 +473,37 @@ def rename_folder(cfg: Config, path: str, new_name: str) -> Change:
     if node is None:
         raise DesignerError("That folder no longer exists.")
     old_path = path_of(arch, node)
+    if is_fixed_projects_folder(old_path) and project_at(cfg, old_path) is None:
+        raise DesignerError(_FIXED_NAME)
     parent_path = path_of(arch, arch.get_node(node.parent_id)) if node.parent_id else ""
     clean, problem = check_folder_name(arch, new_name, parent_path, ignore_path=old_path)
     if problem:
         raise DesignerError(problem)
     if clean == node.name:
         return Change(copy.deepcopy(cfg), "No change", selected_path=old_path)
+    project = project_at(cfg, old_path)
+    if project is not None:
+        from download_sorter.fixes import check_project
+
+        problem = check_project(cfg, clean, project.keywords, ignore=project.name)
+        if problem:
+            raise DesignerError(problem)
     old_name = node.name
     node.name = clean
     new_path = path_of(arch, node)
     work = _retarget(cfg, old_path, new_path)
+    if project is not None:
+        for p in work.projects:
+            if _same(p.folder, new_path):
+                p.name = clean
+    if project is not None:
+        # A project folder moves as one piece and never merges into another folder.
+        return Change(
+            _compile(arch, work),
+            f"Renamed “{old_name}” to “{clean}”",
+            project_move=(old_path, new_path),
+            selected_path=new_path,
+        )
     return Change(
         _compile(arch, work),
         f"Renamed “{old_name}” to “{clean}”",
@@ -452,6 +540,12 @@ def why_cannot_move(cfg: Config, path: str, target_path: str) -> str:
     node = find_node(arch, path)
     if node is None:
         return "That folder no longer exists."
+    if in_projects_area(path):
+        if is_fixed_projects_folder(path):
+            return "The Projects folder stays at the top, so every project is in one place."
+        return "Projects stay in the Projects folder. Use Mark done to put one away."
+    if target_path and in_projects_area(target_path):
+        return "Only projects go in the Projects folder. Make one with New folder."
     target = find_node(arch, target_path) if target_path else None
     if target_path and target is None:
         return "That folder no longer exists."
@@ -491,10 +585,14 @@ def move_folder(cfg: Config, path: str, target_path: str) -> Change:
 def merge_targets(cfg: Config, path: str) -> list[str]:
     arch = working_architecture(cfg)
     node = find_node(arch, path)
-    if node is None:
+    if node is None or in_projects_area(path):
         return []
     return sorted(
-        (path_of(arch, n) for n in arch.nodes if n.id != node.id and arch.can_merge(node.id, n.id)),
+        (
+            path_of(arch, n)
+            for n in arch.nodes
+            if n.id != node.id and arch.can_merge(node.id, n.id) and not in_projects_area(path_of(arch, n))
+        ),
         key=str.lower,
     )
 
@@ -505,6 +603,8 @@ def merge_folder(cfg: Config, path: str, target_path: str) -> Change:
     target = find_node(arch, target_path)
     if node is None or target is None:
         raise DesignerError("That folder no longer exists.")
+    if in_projects_area(path) or in_projects_area(target_path):
+        raise DesignerError("Projects can't be combined with other folders.")
     if not arch.can_merge(node.id, target.id):
         raise DesignerError("Those two folders can't be combined: one is inside the other.")
     old_path = path_of(arch, node)
@@ -539,6 +639,8 @@ def remove_folder(cfg: Config, path: str) -> Change:
     if node is None:
         raise DesignerError("That folder no longer exists.")
     old_path = path_of(arch, node)
+    if is_fixed_projects_folder(old_path) and _same(old_path, DONE_PATH):
+        raise DesignerError("Done holds your finished projects. Bring a project back or remove it instead.")
     parent_path = path_of(arch, arch.get_node(node.parent_id)) if node.parent_id else ""
     name = node.name
     arch.remove_node(node.id)
@@ -584,6 +686,9 @@ def new_folders_in(cfg: Config, scanned: FolderArchitecture) -> list[str]:
     out: list[str] = []
     for node in sorted(scanned.nodes, key=lambda n: (n.tier, scanned.node_relative_path(n.id).lower())):
         path = norm_path(scanned.node_relative_path(node.id))
+        # Folders inside Projects belong to the projects (their type folders), not the list.
+        if path and _under(path, PROJECTS_FOLDER):
+            continue
         if path and path.lower() not in have:
             out.append(path)
     return out
@@ -616,6 +721,283 @@ def adopt_existing_folders(cfg: Config, scanned: FolderArchitecture, chosen: lis
     return Change(_compile(merged, cfg), f"Added {count} {noun} from your Downloads")
 
 
+# ---------------------------------------------------------------------------
+# Type folders and project folders
+# ---------------------------------------------------------------------------
+# Two kinds of top folders: type folders catch files by kind (Images, CNC), and
+# projects catch every file with one of their words in the name, whatever the
+# type. All projects live in one Projects folder; finished ones in Projects\\Done.
+DONE_PATH = f"{PROJECTS_FOLDER}\\{DONE_FOLDER}"
+_FIXED_NAME = "Projects and Done keep their names, so every project stays in one place."
+
+
+def in_projects_area(path: str) -> bool:
+    """True for the Projects folder and everything inside it."""
+    return _under(path, PROJECTS_FOLDER)
+
+
+def is_fixed_projects_folder(path: str) -> bool:
+    return _same(path, PROJECTS_FOLDER) or _same(path, DONE_PATH)
+
+
+def project_at(cfg: Config, path: str) -> Project | None:
+    """The project whose folder is ``path``, if any."""
+    return next((p for p in getattr(cfg, "projects", []) if _same(p.folder, path)), None)
+
+
+def leftover_folders(cfg: Config) -> set[str]:
+    """Lower-case paths of folders that catch nothing and were not made on purpose.
+
+    These are left behind when their types moved to another folder in older
+    versions (for example an empty ``CAD\\STEP`` after STEP files went elsewhere).
+    They must never be made in Downloads in bulk, or the same folder would sit in
+    two places.
+    """
+    arch = working_architecture(cfg)
+    project_paths = {norm_path(p.folder).lower() for p in getattr(cfg, "projects", [])}
+    out: set[str] = set()
+    for node in arch.nodes:
+        path = path_of(arch, node)
+        if node.premade_key == MANUAL_KEY or node.extensions or node.keywords or node.domains:
+            continue
+        if arch.children_of(node.id) or path.lower() in project_paths or in_projects_area(path):
+            continue
+        out.add(path.lower())
+    return out
+
+
+def folder_kind(cfg: Config, path: str) -> str:
+    """``"project"``, ``"projects"`` (the Projects or Done folder, or a loose folder in it) or ``"type"``."""
+    if project_at(cfg, path) is not None:
+        return "project"
+    if in_projects_area(path):
+        return "projects"
+    return "type"
+
+
+def active_projects(cfg: Config) -> list[Project]:
+    return sorted((p for p in cfg.projects if not p.done), key=lambda p: p.name.lower())
+
+
+def done_projects(cfg: Config) -> list[Project]:
+    return sorted((p for p in cfg.projects if p.done), key=lambda p: p.name.lower())
+
+
+def add_project(cfg: Config, name: str, words: list[str] | str) -> Change:
+    """Make a project in the Projects folder and move in the loose files that have its words."""
+    from download_sorter.fixes import FixError
+    from download_sorter.fixes import add_project as _add
+
+    clean = clean_name(name)
+    try:
+        out, project = _add(copy.deepcopy(cfg), clean or str(name or ""), words)
+    except FixError as exc:
+        raise DesignerError(str(exc)) from exc
+    arch = working_architecture(cfg)
+    taken = find_node(arch, project.folder)
+    if taken is not None:
+        raise DesignerError(f"Projects already has a folder called “{taken.name}”.")
+    path = norm_path(project.folder)
+    return Change(out, f"Made the {project.name} project", selected_path=path, fill_path=path)
+
+
+def add_projects_from(cfg: Config, folder_path: str, found: list[tuple[str, list[str]]]) -> Change:
+    """Make a project for each ``(name, words)`` found in ``folder_path`` and move its files in.
+
+    The files move out of ``folder_path`` into ``Projects\\<name>``, sorted by type
+    inside, as one step that can be undone. A name already used is skipped.
+    """
+    added: list[str] = []
+    work = cfg
+    for name, words in found:
+        try:
+            step = add_project(work, name, [w for w in words if len(w) >= 3])
+        except DesignerError:
+            continue
+        work = step.config
+        added.append(step.selected_path)
+    if not added:
+        return Change(copy.deepcopy(cfg), "No change")
+    noun = "project" if len(added) == 1 else "projects"
+    return Change(
+        work,
+        f"Made {len(added)} {noun} in Projects",
+        selected_path=added[0],
+        fill_paths=added,
+        fill_from=[norm_path(folder_path)] if folder_path else [],
+    )
+
+
+def set_project_words(cfg: Config, path: str, words: list[str]) -> Change:
+    from download_sorter.fixes import FixError, update_project
+
+    project = project_at(cfg, path)
+    if project is None:
+        raise DesignerError("That project no longer exists.")
+    try:
+        out = update_project(cfg, project.name, words)
+    except FixError as exc:
+        raise DesignerError(str(exc)) from exc
+    return Change(out, f"Updated “{project.name}”", selected_path=norm_path(path), fill_path=norm_path(path))
+
+
+def set_project_by_type(cfg: Config, path: str, on: bool) -> Change:
+    out = copy.deepcopy(cfg)
+    project = project_at(out, path)
+    if project is None:
+        raise DesignerError("That project no longer exists.")
+    project.by_type = bool(on)
+    how = "into type folders inside" if on else "loose inside"
+    return Change(out, f"New files for “{project.name}” now go {how}", selected_path=norm_path(path))
+
+
+def set_project_done(cfg: Config, path: str, done: bool) -> Change:
+    """Put a finished project away in Projects\\Done, or bring it back.
+
+    A done project stops catching new files. Its folder moves with it on disk, and
+    the move can be undone.
+    """
+    project = project_at(cfg, path)
+    if project is None:
+        raise DesignerError("That project no longer exists.")
+    if bool(project.done) == bool(done):
+        return Change(copy.deepcopy(cfg), "No change", selected_path=norm_path(path))
+    arch = working_architecture(cfg)
+    node = find_node(arch, path)
+    if node is None:
+        raise DesignerError("That project no longer exists.")
+    parent_path = DONE_PATH if done else PROJECTS_FOLDER
+    parent = arch.ensure_path_chain(parent_path, is_custom=True)
+    if parent is None:
+        raise DesignerError("That project can't be moved right now.")
+    blocker = project_at(cfg, DONE_PATH)
+    if done and blocker is not None:
+        raise DesignerError(
+            f"Your project “{blocker.name}” uses the Projects › Done folder. Rename it first, "
+            "so finished projects have a place to go."
+        )
+    if any(c.id != node.id and c.name.lower() == node.name.lower() for c in arch.children_of(parent.id)):
+        where = DONE_FOLDER if done else PROJECTS_FOLDER
+        raise DesignerError(f"{where} already has a folder called “{node.name}”. Rename one first.")
+    old_path = path_of(arch, node)
+    if not arch.reparent_node(node.id, parent.id):
+        raise DesignerError("That project can't be moved right now.")
+    new_path = path_of(arch, node)
+    work = _retarget(cfg, old_path, new_path)
+    for p in work.projects:
+        if _same(p.folder, new_path):
+            p.done = bool(done)
+    if done:
+        msg = f"{project.name} moved to Projects › Done. It stops catching new files."
+    else:
+        msg = f"{project.name} is active again."
+    return Change(_compile(arch, work), msg, project_move=(old_path, new_path), selected_path=new_path)
+
+
+def can_become_project(cfg: Config, path: str) -> bool:
+    """True for any folder outside Projects that isn't one the app keeps for itself.
+
+    It may be one of your folders or a real folder in Downloads the settings don't list.
+    """
+    clean = norm_path(path)
+    if not clean or in_projects_area(clean):
+        return False
+    from download_sorter.fs_ops import DUPLICATES_DIR
+
+    top = clean.split("\\")[0]
+    if _same(top, DUPLICATES_DIR) or top.startswith((".", "$", "~")):
+        return False
+    if _same(clean, cfg.default_folder):
+        return False
+    return True
+
+
+def make_project(cfg: Config, path: str) -> Change:
+    """Turn a folder into a project in the Projects folder.
+
+    The whole folder moves to ``Projects\\<name>`` on disk, with its files and the
+    folders inside, and the move can be undone. The project catches new files by the
+    words the folder already sorted by, or else by the folder's own name. Folders
+    inside it keep only what is in them: they stop catching file types of their own.
+    """
+    from download_sorter.fixes import FixError
+    from download_sorter.fixes import add_project as _add
+    from download_sorter.fixes import word_strength
+
+    if not can_become_project(cfg, path):
+        raise DesignerError("This folder can't become a project.")
+    arch = working_architecture(cfg)
+    node = find_node(arch, path)
+    old_path = path_of(arch, node) if node is not None else norm_path(path)
+    name = old_path.split("\\")[-1]
+    words = [w for w in (node.keywords if node is not None else []) if word_strength(w) >= 3]
+    if not words:
+        if word_strength(name) < 3:
+            raise DesignerError(
+                f"“{name}” is too short to find files by. Rename it to three letters or more first."
+            )
+        words = [name]
+    try:
+        work, project = _add(copy.deepcopy(cfg), name, words)
+    except FixError as exc:
+        raise DesignerError(str(exc)) from exc
+    # Files already inside keep their place in the project, without type folders.
+    work.projects[-1].by_type = False
+    if find_node(arch, project.folder) is not None:
+        raise DesignerError(f"Projects already has a folder called “{name}”.")
+    new_path = norm_path(project.folder)
+    word_set = {w.lower() for w in words}
+    kept: list[Rule] = []
+    for r in work.rules:
+        if str(r.id).startswith(GENERATED_PREFIX) or not _under(r.destination, old_path):
+            kept.append(r)
+            continue
+        if _same(r.destination, old_path) and _represented_by_project(r, word_set):
+            continue  # the project's words already say exactly this
+        # Its own rule (a site, a rename, an unzip, other words): keep it, pointed at the project.
+        r.destination = _rewrite(r.destination, old_path, new_path)
+        kept.append(r)
+    work.rules = kept
+    for p in work.projects[:-1]:
+        p.folder = _rewrite(p.folder, old_path, new_path)
+    work.kept_name_folders = [_rewrite(k, old_path, new_path) for k in work.kept_name_folders]
+    inside = arch.children_of(node.id) if node is not None else []
+    if node is not None and inside:
+        # Bring the folders inside along: the project keeps them, as plain folders.
+        for sub in arch.descendants_of(node.id):
+            sub.extensions, sub.keywords, sub.domains, sub.exclude_keywords = [], [], [], []
+            sub.premade_key = MANUAL_KEY
+        node.extensions, node.keywords, node.domains, node.exclude_keywords = [], [], [], []
+        node.premade_key = ""
+        home = arch.ensure_path_chain(PROJECTS_FOLDER, is_custom=True)
+        if home is None or not arch.reparent_node(node.id, home.id):
+            raise DesignerError(f"“{name}” has too many folders inside to fit in Projects.")
+    else:
+        if node is not None:
+            arch.remove_node(node.id)
+        arch.ensure_path_chain(project.folder, is_custom=True)
+    message = f"“{project.name}” is now a project"
+    if inside:
+        message += ", with its folders inside"
+    return Change(
+        _compile(arch, work),
+        message,
+        project_move=(old_path, new_path),
+        selected_path=new_path,
+    )
+
+
+def _represented_by_project(rule: Rule, words: set[str]) -> bool:
+    """True when a rule only says "files with these words go here", which the project now says."""
+    return bool(
+        is_plain_rule(rule)
+        and rule.keywords
+        and not rule.domains
+        and not rule.exclude_keywords
+        and {k.lower() for k in rule.keywords} <= words
+    )
+
+
 def _retarget(cfg: Config, old_path: str, new_path: str) -> Config:
     out = copy.deepcopy(cfg)
     for rule in out.rules:
@@ -623,7 +1005,172 @@ def _retarget(cfg: Config, old_path: str, new_path: str) -> Config:
     for project in out.projects:
         project.folder = _rewrite(project.folder, old_path, new_path)
     out.category_map = {e: _rewrite(d, old_path, new_path) for e, d in out.category_map.items()}
+    out.kept_name_folders = [_rewrite(p, old_path, new_path) for p in out.kept_name_folders]
     return out
+
+
+# ---------------------------------------------------------------------------
+# Type folders sort by file type
+# ---------------------------------------------------------------------------
+# A folder outside Projects is a type folder: it should catch files by their type
+# alone. One that also (or only) catches files by words in their names or by the
+# website they came from is pointed out, and the person can fix it, make a
+# project of it, or keep it. Nothing changes until they pick.
+KIND_MIXED = "mixed"  # file types plus words or websites
+KIND_WORDS = "words"  # words in the name (any type), no file types of its own
+KIND_SITES = "sites"  # websites only
+
+
+@dataclass
+class NameCheck:
+    """A type folder that sorts by more than file type, and what a fix would change."""
+
+    path: str
+    name: str
+    kind: str
+    words: list[str] = field(default_factory=list)
+    sites: list[str] = field(default_factory=list)
+    # The person's own rules that send files here by words, websites or advanced matching.
+    rule_ids: list[str] = field(default_factory=list)
+    # File endings the folder sorts by (kept when it sorts by type only).
+    types: list[str] = field(default_factory=list)
+    can_be_project: bool = False
+
+    @property
+    def leaf(self) -> str:
+        return self.path.split("\\")[-1]
+
+
+def _sorts_by_more_than_type(rule: Rule) -> bool:
+    return bool(rule.keywords or rule.domains or rule.regex_pattern or rule.content_keywords)
+
+
+def _taken_elsewhere(arch: FolderArchitecture, node: ArchNode, ext: str) -> bool:
+    """True when a type-only folder outside ``node`` (and its folders inside) takes ``ext``.
+
+    A folder like ``3D Models\\MakerWorld`` lists .3mf only to narrow its website
+    match; the type itself belongs to ``3D Models``. Its own folders inside (like
+    ``Images\\JPG`` under Images) don't count: they are part of the same type folder.
+    """
+    inside = {node.id} | {d.id for d in arch.descendants_of(node.id)}
+    return any(
+        n.id not in inside and n.enabled and ext in n.extensions and not (n.keywords or n.domains)
+        for n in arch.nodes
+    )
+
+
+def name_check(cfg: Config, path: str, arch: FolderArchitecture | None = None) -> NameCheck | None:
+    """What makes ``path`` sort by more than file type, or ``None`` when it sorts by type only.
+
+    Folders in the Projects area are projects, not type folders, and are never checked.
+    """
+    if in_projects_area(path):
+        return None
+    arch = arch or working_architecture(cfg)
+    node = find_node(arch, path)
+    if node is None or not node.enabled:
+        return None
+    path = path_of(arch, node)
+    rules = [r for r in _user_rules_for(cfg, path) if r.enabled and _sorts_by_more_than_type(r)]
+    words = _dedupe(list(node.keywords) + [k for r in rules for k in r.keywords])
+    sites = _dedupe(list(node.domains) + [d for r in rules for d in r.domains])
+    advanced = any(r.regex_pattern or r.content_keywords for r in rules)
+    if not (words or sites or advanced):
+        return None
+    types = [e for e in node.extensions if not _taken_elsewhere(arch, node, e)]
+    if types:
+        kind = KIND_MIXED
+    elif words or advanced:
+        kind = KIND_WORDS
+    else:
+        kind = KIND_SITES
+    return NameCheck(
+        path=path,
+        name=node.name,
+        kind=kind,
+        words=words,
+        sites=sites,
+        rule_ids=[r.id for r in rules],
+        types=types,
+        can_be_project=kind == KIND_WORDS and not sites and not advanced and can_become_project(cfg, path),
+    )
+
+
+def type_folder_checks(cfg: Config) -> list[NameCheck]:
+    """Every type folder that also sorts by name or website, except ones the person kept."""
+    arch = working_architecture(cfg)
+    kept = {norm_path(p).lower() for p in getattr(cfg, "kept_name_folders", [])}
+    out: list[NameCheck] = []
+    for node in arch.nodes:
+        path = path_of(arch, node)
+        if path.lower() in kept:
+            continue
+        check = name_check(cfg, path, arch)
+        if check is not None:
+            out.append(check)
+    return sorted(out, key=lambda c: c.path.lower())
+
+
+def sort_by_type_only(cfg: Config, path: str) -> Change:
+    """Make ``path`` sort by file type alone: drop its words, websites and the person's name rules.
+
+    A folder with file types keeps exactly those types, so every file of them lands
+    here (or in its folders inside) again, and files of them waiting in Other move
+    back in. A folder with no file types of its own gets nothing new; files go to
+    their type folder instead. No other folder's types change.
+    """
+    check = name_check(cfg, path)
+    if check is None:
+        return Change(copy.deepcopy(cfg), "No change", selected_path=norm_path(path))
+    arch = working_architecture(cfg)
+    node = find_node(arch, check.path)
+    assert node is not None
+    work = _drop_covered_rules(cfg, arch, node)
+    gone = set(check.rule_ids)
+    work.rules = [r for r in work.rules if r.id not in gone]
+    node.keywords = []
+    node.domains = []
+    # File types it only listed to narrow a word or website match stay with their type folder.
+    node.extensions = list(check.types)
+    if not node.extensions:
+        node.premade_key = MANUAL_KEY
+    change = Change(_compile(arch, work), "", selected_path=check.path, fill_path=check.path if node.extensions else "")
+    if check.kind == KIND_MIXED:
+        change.message = f"“{check.name}” now sorts by type only"
+    elif check.kind == KIND_SITES:
+        change.message = f"“{check.name}” no longer sorts by website. New files go to their type folder."
+    else:
+        change.message = f"“{check.name}” no longer sorts by name. New files go to their type folder."
+    return change
+
+
+def keep_sorting_by_name(cfg: Config, path: str) -> Change:
+    """Remember that the person wants ``path`` to keep its words or websites. Nothing else changes."""
+    clean = norm_path(path)
+    out = copy.deepcopy(cfg)
+    if clean.lower() not in {p.lower() for p in out.kept_name_folders}:
+        out.kept_name_folders.append(clean)
+    leaf = clean.split("\\")[-1]
+    return Change(out, f"“{leaf}” stays as it is. You won’t be asked about it again.", selected_path=clean)
+
+
+def project_from_folder_words(cfg: Config, path: str, name: str, words: list[str] | str) -> Change:
+    """Make a project from words a type folder had, and set that folder back to sorting by type only.
+
+    Both folders are filled: the project with the files that carry its words, and the
+    type folder with files of its types waiting in Other. The New project sheet shows
+    that plan first and hands over only what the person ticked.
+    """
+    fixed = sort_by_type_only(cfg, path)
+    made = add_project(fixed.config, name, words)
+    leaf = norm_path(path).split("\\")[-1]
+    return Change(
+        made.config,
+        f"Made {made.selected_path.split(chr(92))[-1]}. “{leaf}” now sorts by type only",
+        selected_path=made.selected_path,
+        fill_path=made.selected_path,
+        fill_paths=[fixed.fill_path] if fixed.fill_path else [],
+    )
 
 
 def apply_layout(cfg: Config, arch: FolderArchitecture) -> Config:
@@ -632,6 +1179,29 @@ def apply_layout(cfg: Config, arch: FolderArchitecture) -> Config:
 
 
 __all__ = [
+    "KIND_MIXED",
+    "KIND_SITES",
+    "KIND_WORDS",
+    "NameCheck",
+    "keep_sorting_by_name",
+    "name_check",
+    "project_from_folder_words",
+    "sort_by_type_only",
+    "type_folder_checks",
+    "DONE_PATH",
+    "active_projects",
+    "add_project",
+    "add_projects_from",
+    "can_become_project",
+    "done_projects",
+    "folder_kind",
+    "in_projects_area",
+    "is_fixed_projects_folder",
+    "make_project",
+    "project_at",
+    "set_project_by_type",
+    "set_project_done",
+    "set_project_words",
     "Change",
     "DesignerError",
     "FolderCues",

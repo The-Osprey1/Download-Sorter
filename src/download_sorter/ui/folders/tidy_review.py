@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QDrag, QFont
+from PySide6.QtGui import QBrush, QDrag, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
 from download_sorter import fixes
 from download_sorter.fixes import PlanItem, RuleOption
 
@@ -419,7 +420,7 @@ class _ReviewTree(QTreeWidget):
                 pass
         self._hover = head
         if head is not None:
-            tint = QBrush(QColor(10, 132, 255, 46))
+            tint = QBrush(qcolor(10, 132, 255, 46))
             head.setBackground(0, tint)
             head.setBackground(1, tint)
             head.setText(1, "Drop to move here")
@@ -469,6 +470,7 @@ class TidyReviewDialog(QDialog):
         folders: list[str] | None = None,
         save_rule: Callable[[RuleOption, str], str] | None = None,
         save_project: Callable[[str, list[str]], str] | None = None,
+        route: Callable[[PlanItem], tuple[str, str]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Tidy Downloads")
@@ -484,6 +486,7 @@ class TidyReviewDialog(QDialog):
         self.folders = sorted(known.values(), key=str.lower)
         self._save_rule = save_rule
         self._save_project = save_project
+        self._route = route
         self._asking: PlanItem | None = None
         self._pending_rule: tuple[RuleOption, str] | None = None
         self._similar: list[PlanItem] = []
@@ -592,7 +595,7 @@ class TidyReviewDialog(QDialog):
             head.setData(0, ROLE_DEST, names[key])
             head.setData(1, Qt.ItemDataRole.UserRole, f"{len(idxs)}")
             head.setFont(0, bold)
-            head.setForeground(1, QBrush(QColor(MUTED)))
+            head.setForeground(1, QBrush(qcolor(MUTED)))
             head.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
             self.tree.addTopLevelItem(head)
             for i in sorted(idxs, key=lambda j: self.items[j].filename.lower()):
@@ -603,7 +606,7 @@ class TidyReviewDialog(QDialog):
                 child.setData(1, Qt.ItemDataRole.UserRole, tag)
                 child.setToolTip(0, f"{it.filename}\nGoes to {fixes.crumb(it.dest)}" + (f"\nFrom {it.host}" if it.host else ""))
                 if color:
-                    child.setForeground(1, QBrush(QColor(color)))
+                    child.setForeground(1, QBrush(qcolor(color)))
                 child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
                 head.addChild(child)
             head.setExpanded(True)
@@ -761,15 +764,31 @@ class TidyReviewDialog(QDialog):
             hits = set(fixes.project_matches(list(words), [o.filename for o in self.items]))
             n = 0
             for it in self.items:
-                if it.filename in hits:
-                    it.dest = folder
-                    it.project = name
+                if it.filename not in hits or it.fixed:
+                    continue  # a file the person placed by hand keeps their choice
+                if self._route is not None:
+                    # Ask the router again with the new project saved: an older project
+                    # that also matches still comes first, and the file lands in the
+                    # project's type folder (Desk Lamp › Documents), as it will for real.
+                    dest, rule = self._route(it)
+                    if not dest:
+                        continue
+                    it.dest = dest
+                    it.project = rule[len("Project: ") :] if rule.startswith("Project: ") else ""
                     it.checked = True
-                    it.fixed = False
                     it.by_rule = False
-                    n += 1
-            if folder.lower() not in (f.lower() for f in self.folders):
-                self.folders = sorted([*self.folders, folder], key=str.lower)
+                    if it.project == name:
+                        n += 1
+                    continue
+                it.dest = folder
+                it.project = name
+                it.checked = True
+                it.fixed = False
+                it.by_rule = False
+                n += 1
+            for f in {folder, *(it.dest for it in self.items if it.project == name)}:
+                if f.lower() not in (x.lower() for x in self.folders):
+                    self.folders = sorted([*self.folders, f], key=str.lower)
             self.projects_made.append(name)
             self._say(f"Made the {name} project. {n} file{'s' if n != 1 else ''} will go into it.")
             QTimer.singleShot(0, self._rebuild)
