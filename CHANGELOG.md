@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Claude connection (off until you turn it on).** Settings › Claude connection adds Download Sorter to the Claude app on this PC with one click (or copies the line for Claude Code). Claude can then look at your folders, which file types go where (and which have no folder), the files in a folder and recent activity, and explain why a file goes where it goes. To change anything it asks: moves and folder changes (add a folder, change the types, words or sites a folder catches, add a project) appear on an approval card in Download Sorter, and nothing happens until you press Approve. Claude has no way to delete or replace a file, a request moves at most 200 files, everything it moves shows "by Claude" in Activity, and one Undo puts each request back. It runs on your PC through the Claude app (`DownloadSorter-cli.exe --claude`, using the Model Context Protocol); no key or extra account is needed, and Claude sees file and folder names and the sites files came from, never what's inside your files.
+
 ## [4.0.0-rc.1] - 2026-12-02
 
 The first release candidate for 4.0.0. It is a test release: no one is offered it automatically, so download the installer below to try it. It brings the 4.0 look (light mode, one slim toolbar, a three-step welcome) on top of everything in the betas.

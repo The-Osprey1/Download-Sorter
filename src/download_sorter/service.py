@@ -1387,6 +1387,7 @@ class SorterService:
         *,
         on_progress: ProgressCallback | None = None,
         create_folders: bool = True,
+        batch_prefix: str = "fill",
     ) -> dict[str, Any]:
         """Move exactly the files in ``plan.moves``, each checked again first.
 
@@ -1415,7 +1416,7 @@ class SorterService:
                         logging.warning("Could not create folder %s: %s", d, exc)
         with self._lock:
             cfg = self.config
-        batch_id = f"fill-{uuid.uuid4().hex[:8]}"
+        batch_id = f"{batch_prefix}-{uuid.uuid4().hex[:8]}"
         moved: list[dict[str, Any]] = []
         total = len(plan.moves)
         for idx, item in enumerate(plan.moves, start=1):

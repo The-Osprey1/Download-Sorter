@@ -99,6 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--tray", "-t", action="store_true", help="Start single-process tray in background")
     parser.add_argument("--dialog", type=int, help="Target dialog HWND to dock Quick Switcher against")
     parser.add_argument("--native-host", action="store_true", help="Run Chrome Native Messaging host over stdio")
+    parser.add_argument("--claude", action="store_true", help="Talk to the Claude app over stdio (Claude connection)")
     parser.add_argument(
         "--setup-chrome",
         action="store_true",
@@ -126,6 +127,12 @@ def main(argv: list[str] | None = None) -> int:
         from download_sorter.chrome_bridge import run_native_host
 
         return run_native_host(AppPaths.default())
+    # The Claude app starts this to talk to Download Sorter (see claude_connection.py).
+    # Standard output carries the conversation, so nothing else may print to it.
+    if "--claude" in raw_argv:
+        from download_sorter.claude_connection import run_claude_server
+
+        return run_claude_server(AppPaths.default())
 
     args = build_parser().parse_args(raw_argv)
     if args.version:

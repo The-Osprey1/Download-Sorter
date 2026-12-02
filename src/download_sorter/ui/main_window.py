@@ -2497,7 +2497,7 @@ class MainWindow(QMainWindow):
         sb_layout.addSpacing(6)
 
         # "custom" (Customization) stays hidden until the first Easter egg is found.
-        self._prefs_nav_keys = ("general", "sorting", "rules", "special", "alerts", "chrome", "backup")
+        self._prefs_nav_keys = ("general", "sorting", "rules", "special", "alerts", "chrome", "claude", "backup")
         nav_items = [
             ("general", "General", "settings", "#8E8E93"),
             ("sorting", "Sorting", "folder", "#0A84FF"),
@@ -2505,6 +2505,7 @@ class MainWindow(QMainWindow):
             ("special", "ZIP and 3D files", "archive", "#C76A00"),
             ("alerts", "Alerts and shortcuts", "bell", "#E0352B"),
             ("chrome", "Chrome", "globe", "#1F9D45"),
+            ("claude", "Claude connection", "bolt", "#C15F3C"),
             ("backup", "Backup and updates", "refresh", "#3A7BD5"),
             ("custom", "Customization", "star", "#FF375F"),
         ]
@@ -2963,6 +2964,78 @@ class MainWindow(QMainWindow):
         lay_chrome.addStretch(1)
 
         # ==================================================================
+        # Claude connection (off until turned on; every change waits for an OK)
+        # ==================================================================
+        page_claude, lay_claude = _make_scroll_page(
+            "Claude connection",
+            "Ask Claude, in the Claude app, to tidy what your rules missed or fix your folder setup. "
+            "Off until you turn it on.",
+        )
+        self.lbl_claude_status = _make_badge("NOT ADDED YET", "neutral")
+        card_claude = SettingCard("Claude", header_right_widget=self.lbl_claude_status)
+        self.chk_claude = MacToggle()
+        self.chk_claude.setAccessibleName("Let Claude connect")
+        self.chk_claude.clicked.connect(lambda: QTimer.singleShot(0, self._refresh_claude_setup))
+        card_claude.add_row(
+            SettingRow(
+                "Let Claude connect to Download Sorter",
+                "Claude sees folder names, file names and the sites files came from, never what's inside "
+                "your files. Turning this off disconnects Claude at once.",
+                controls=self.chk_claude,
+                search_words="claude ai assistant connect model context protocol",
+            )
+        )
+        self.btn_add_to_claude = InteractiveRibbonBtn("Add to Claude", make_vector_icon("bolt", "#FFFFFF", 13))
+        self.btn_add_to_claude.setObjectName("PrimaryButton")
+        self.btn_add_to_claude.setToolTip("Adds Download Sorter to the Claude app on this PC")
+        self.btn_add_to_claude.clicked.connect(self._on_add_to_claude)
+        self.btn_remove_from_claude = InteractiveRibbonBtn("Remove", make_vector_icon("undo", "#F5F5F7", 12))
+        self.btn_remove_from_claude.setObjectName("GhostButton")
+        self.btn_remove_from_claude.setToolTip("Takes Download Sorter out of the Claude app")
+        self.btn_remove_from_claude.clicked.connect(self._on_remove_from_claude)
+        card_claude.add_row(
+            SettingRow(
+                "Add to the Claude app",
+                "Then quit Claude fully and open it again. Ask it things like \u201ctidy my downloads\u201d "
+                "or \u201cwhy did my STEP files go to Other?\u201d",
+                controls=[self.btn_remove_from_claude, self.btn_add_to_claude],
+                search_words="claude desktop app add install",
+            )
+        )
+        self.btn_copy_claude_code = InteractiveRibbonBtn("Copy", make_vector_icon("copy", "#F5F5F7", 13))
+        self.btn_copy_claude_code.setToolTip("Copy the line that adds Download Sorter to Claude Code")
+        self.btn_copy_claude_code.clicked.connect(self._on_copy_claude_code)
+        card_claude.add_row(
+            SettingRow(
+                "Use Claude Code instead",
+                "Copies one line to paste in a terminal.",
+                controls=self.btn_copy_claude_code,
+                search_words="claude code terminal command",
+            )
+        )
+        lay_claude.addWidget(card_claude)
+
+        card_claude_may = SettingCard("What Claude may do")
+        for title, answer in (
+            ("Look at your folders and the files in them", "Always"),
+            ("Move files", "Asks you each time"),
+            ("Change folders, file types and projects", "Asks you each time"),
+            ("Undo its own changes", "Always"),
+            ("Delete or replace files", "Never"),
+        ):
+            answer_lbl = QLabel(answer)
+            answer_lbl.setObjectName("MutedText")
+            card_claude_may.add_row(SettingRow(title, "", controls=answer_lbl, compact=True, search_words="claude"))
+        lay_claude.addWidget(card_claude_may)
+        note = QLabel(
+            "Everything Claude moves is listed in Activity as \u201cby Claude\u201d and can be undone."
+        )
+        note.setObjectName("MutedText")
+        note.setWordWrap(True)
+        lay_claude.addWidget(note)
+        lay_claude.addStretch(1)
+
+        # ==================================================================
         # Backup and updates
         # ==================================================================
         page_backup, lay_backup = _make_scroll_page(
@@ -3083,6 +3156,7 @@ class MainWindow(QMainWindow):
             "special": page_special,
             "alerts": page_alerts,
             "chrome": page_chrome,
+            "claude": page_claude,
             "backup": page_backup,
             "custom": page_custom,
         }
@@ -3149,6 +3223,7 @@ class MainWindow(QMainWindow):
             self.chk_startup_animation,
             self.chk_context_menu,
             self.chk_check_updates,
+            self.chk_claude,
         ):
             sw.clicked.connect(self._save_settings_form)
         self.chk_skin_hints.clicked.connect(self._on_skin_hints_toggled)
@@ -3208,7 +3283,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "skin_picker"):
             return
         unlocked = bool(cfg.found_eggs)
-        base = ("general", "sorting", "rules", "special", "alerts", "chrome", "backup")
+        base = ("general", "sorting", "rules", "special", "alerts", "chrome", "claude", "backup")
         self._prefs_nav_keys = (*base, "custom") if unlocked else base
         self._prefs_nav_buttons["custom"].setVisible(unlocked)
         self.lbl_custom_new.setVisible(unlocked and not cfg.customization_seen)
@@ -4023,6 +4098,8 @@ class MainWindow(QMainWindow):
         self.chk_type_subfolders.setChecked(cfg.use_type_subfolders)
         self.chk_notifications.setChecked(cfg.notifications_enabled)
         self.chk_check_updates.setChecked(cfg.check_for_updates)
+        self.chk_claude.setChecked(bool(getattr(cfg, "claude_connection_enabled", False)))
+        self._refresh_claude_setup()
         self.chk_startup_animation.setChecked(cfg.startup_animation)
         self.combo_appearance.setCurrentIndex(max(0, self.combo_appearance.findData(cfg.appearance)))
         self._refresh_customization()
@@ -4105,6 +4182,58 @@ class MainWindow(QMainWindow):
         msg = "Chrome is connected. New downloads now save straight into your folders."
         self.banner.show_message(msg, kind="success")
         self.lbl_footer.setText(msg)
+
+    # ------------------------------------------------------------------
+    # Claude connection (see claude_connection.py and ui/claude_bridge.py)
+    # ------------------------------------------------------------------
+    def _refresh_claude_setup(self) -> None:
+        """Show whether Download Sorter is in the Claude app's settings (read off the GUI thread)."""
+        if not hasattr(self, "lbl_claude_status"):
+            return
+        from download_sorter import claude_setup
+
+        run_async(claude_setup.is_added, self._apply_claude_status, lambda _msg: None, parent=self)
+
+    def _apply_claude_status(self, added: object) -> None:
+        if not hasattr(self, "lbl_claude_status") or not shiboken6.isValid(self.lbl_claude_status):
+            return
+        on = bool(getattr(self.service.config, "claude_connection_enabled", False))
+        if added and on:
+            self.lbl_claude_status.setText("CONNECTED")
+            self.lbl_claude_status.setProperty("variant", "success")
+        elif added:
+            self.lbl_claude_status.setText("TURNED OFF")
+            self.lbl_claude_status.setProperty("variant", "warning")
+        else:
+            self.lbl_claude_status.setText("NOT ADDED YET")
+            self.lbl_claude_status.setProperty("variant", "neutral")
+        self.btn_add_to_claude.setText("Add Again" if added else "Add to Claude")
+        self.btn_remove_from_claude.setVisible(bool(added))
+        _refresh_style(self.lbl_claude_status)
+
+    def _on_add_to_claude(self) -> None:
+        from download_sorter import claude_setup
+
+        if not self.chk_claude.isChecked():
+            # Adding it means they want it: turn the connection on too.
+            self.chk_claude.setChecked(True)
+            self._save_settings_form()
+        outcome = claude_setup.add_to_claude(self.service.paths.data_dir)
+        self.banner.show_message(outcome.message, kind="success" if outcome.ok else "warning")
+        self._refresh_claude_setup()
+
+    def _on_remove_from_claude(self) -> None:
+        from download_sorter import claude_setup
+
+        outcome = claude_setup.remove_from_claude()
+        self.banner.show_message(outcome.message, kind="info")
+        self._refresh_claude_setup()
+
+    def _on_copy_claude_code(self) -> None:
+        from download_sorter import claude_setup
+
+        QApplication.clipboard().setText(claude_setup.claude_code_command(self.service.paths.data_dir))
+        self.banner.show_message("Copied. Paste it in a terminal where Claude Code is installed.", kind="success")
 
     def _on_open_chrome_extension(self) -> None:
         ext_dir = find_extension_dir()
@@ -4721,6 +4850,7 @@ class MainWindow(QMainWindow):
         cfg.use_type_subfolders = self.chk_type_subfolders.isChecked()
         cfg.notifications_enabled = self.chk_notifications.isChecked()
         cfg.check_for_updates = self.chk_check_updates.isChecked()
+        cfg.claude_connection_enabled = self.chk_claude.isChecked()
         cfg.startup_animation = self.chk_startup_animation.isChecked()
         cfg.appearance = str(self.combo_appearance.currentData() or "system")
         cfg.ribbon_timeout_seconds = float(self.spin_ribbon_timeout.value())
