@@ -61,6 +61,16 @@ def _api_release(tag: str = "v9.1.0", **extra) -> dict:  # noqa: ANN003
         ("v3.0.0", "3.0.0", False),
         ("v2.8.0", "3.0.0", False),  # the 2.x release must never look like an update to v3
         ("v3.0.1-beta", "3.0.0", True),
+        # Testers on a beta or release candidate must be offered the final release.
+        ("v4.0.0", "4.0.0-beta.7", True),
+        ("v4.0.0", "4.0.0-rc.1", True),
+        ("v4.0.0-rc.1", "4.0.0-beta.7", True),
+        ("v4.0.0-rc.2", "4.0.0-rc.1", True),
+        ("v4.0.0-beta.10", "4.0.0-beta.9", True),
+        ("v4.0.0-rc.1", "4.0.0", False),
+        ("v4.0.0-beta.7", "4.0.0-beta.7", False),
+        ("v4.0.0", "4.0.0", False),
+        ("v4.0.1", "4.0.0", True),
         ("nonsense", "3.0.0", False),
         (None, "3.0.0", False),
     ],

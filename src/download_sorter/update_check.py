@@ -63,9 +63,31 @@ def parse_version(text: str | None) -> tuple[int, ...] | None:
     return tuple(parts)
 
 
+_PRE_RANK = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "rc": 2}
+
+
+def version_key(text: str | None) -> tuple[int, ...] | None:
+    """A sort key where a test version comes before its final release.
+
+    '4.0.0-beta.7' -> (4, 0, 0, 0, 1, 7) and '4.0.0' -> (4, 0, 0, 1, 0, 0), so
+    someone on a beta or release candidate is offered 4.0.0 once it is out.
+    Order inside one version: alpha, beta, rc, then the release itself.
+    """
+    base = parse_version(text)
+    if base is None:
+        return None
+    rest = str(text).split("+")[0]
+    if "-" not in rest:
+        return (*base, 1, 0, 0)
+    tag = rest.split("-", 1)[1].lower()
+    label = re.match(r"[a-z]*", tag).group(0)
+    number = re.search(r"\d+", tag)
+    return (*base, 0, _PRE_RANK.get(label, 0), int(number.group(0)) if number else 0)
+
+
 def is_newer(latest: str | None, current: str | None = None) -> bool:
-    new = parse_version(latest)
-    old = parse_version(current if current is not None else __version__)
+    new = version_key(latest)
+    old = version_key(current if current is not None else __version__)
     return new is not None and old is not None and new > old
 
 

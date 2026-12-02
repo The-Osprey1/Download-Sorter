@@ -269,7 +269,9 @@ jobs:
             dist/checksums.txt
           body_path: dist/release_notes.md
           draft: false
-          # Set the repository variable RELEASE_AS_PRERELEASE to "true" to publish without
-          # becoming "Latest": installed copies only update themselves from the latest
-          # full release, so a pre-release reaches nobody until it is promoted.
-          prerelease: ${{ vars.RELEASE_AS_PRERELEASE == 'true' }}
+          # A tag with a test label (v4.0.0-rc.1, v4.0.0-beta.7) is always a pre-release, so it
+          # never becomes "Latest": installed copies only update themselves from the latest
+          # full release, so a pre-release reaches nobody until it is promoted. Set the
+          # repository variable RELEASE_AS_PRERELEASE to "true" to hold back a final version too.
+          prerelease: ${{ contains(github.ref_name, '-') || vars.RELEASE_AS_PRERELEASE == 'true' }}
+          make_latest: ${{ !contains(github.ref_name, '-') && vars.RELEASE_AS_PRERELEASE != 'true' }}
