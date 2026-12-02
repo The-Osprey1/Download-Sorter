@@ -17,7 +17,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -969,6 +969,21 @@ class DetoxDialog(QDialog):
         if self._empty_folders:
             self.service.prune_detox_folders(self._empty_folders)
             self._reload()
+
+
+def _fit_bold_text(btn: QPushButton, side_padding: int = 16) -> None:
+    """Keep a button wide enough for its text in bold.
+
+    The section buttons turn semi-bold when picked, which makes the text
+    wider than the width Qt measured for the normal weight. Without this
+    the picked label (for example "Activity") is cut off at both ends.
+    """
+    btn.ensurePolished()
+    bold = QFont(btn.font())
+    bold.setWeight(QFont.Weight.Bold)
+    text_w = QFontMetrics(bold).horizontalAdvance(btn.text())
+    # Padding on both sides, the 1px border, and a little room for rounding.
+    btn.setMinimumWidth(text_w + 2 * side_padding + 2 + 4)
 
 
 def _refresh_style(widget: QWidget) -> None:
@@ -3455,6 +3470,7 @@ class MainWindow(QMainWindow):
             self._section_group.addButton(btn, i)
             self.section_buttons.append(btn)
             lay.addWidget(btn)
+            _fit_bold_text(btn)
         return seg
 
     def _on_tab_changed(self, index: int) -> None:

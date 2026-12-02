@@ -12,6 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Claude connection (off until you turn it on).** Settings › Claude connection adds Download Sorter to the Claude app on this PC with one click (or copies the line for Claude Code). Claude can then look at your folders, which file types go where (and which have no folder), the files in a folder and recent activity, and explain why a file goes where it goes. To change anything it asks: moves and folder changes (add a folder, change the types, words or sites a folder catches, add a project) appear on an approval card in Download Sorter, and nothing happens until you press Approve. Claude has no way to delete or replace a file, a request moves at most 200 files, everything it moves shows "by Claude" in Activity, and one Undo puts each request back. It runs on your PC through the Claude app (`DownloadSorter-cli.exe --claude`, using the Model Context Protocol); no key or extra account is needed, and Claude sees file and folder names and the sites files came from, never what's inside your files.
 
+## [4.0.0-rc.2] - 2026-12-02
+
+The second release candidate. It fixes glitches found while testing rc.1 on a laptop. Like rc.1, it is a test release that no one is offered automatically.
+
+### Changed
+- **CAD lives inside 3D Models.** On a new install, STEP, IGES, Fusion 360, SolidWorks, Inventor and 2D drawing files go to type folders inside 3D Models (3D Models › STEP, 3D Models › Fusion 360, …). There is no separate CAD top folder any more. Existing setups keep the folders they have.
+- **Folders you fill by hand keep a blue folder** with a small "by hand" label in the sidebar. Grey is only for real folders in Downloads that aren't set up, so the two no longer look alike.
+
+### Fixed
+- **Confetti stayed on screen** when Windows' animation effects were off. It now goes away after a moment, and always clears even if its timer stops.
+- **The picked Folders | Activity | Settings button cut off its name.** The picked button turns bold, so each button now leaves room for its bold name.
+- **Changing "What goes here" on a folder no longer takes file types away from the folders inside it** (for example STL inside CAD). The folder inside still wins for its types, and nothing is moved.
+
 ## [4.0.0-rc.1] - 2026-12-02
 
 The first release candidate for 4.0.0. It is a test release: no one is offered it automatically, so download the installer below to try it. It brings the 4.0 look (light mode, one slim toolbar, a three-step welcome) on top of everything in the betas.

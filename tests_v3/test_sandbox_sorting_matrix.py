@@ -67,16 +67,16 @@ def source_urls(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
 # Name, bytes, where it should end up (folder only).
 TYPE_MATRIX: list[tuple[str, bytes, str]] = [
     # CAD
-    ("bracket.step", STEP, "CAD/STEP"),
-    ("Bracket_V2.STP", STEP, "CAD/STEP"),
-    ("mount.iges", b"x", "CAD/IGES"),
-    ("enclosure.f3d", b"x", "CAD/Fusion 360"),
-    ("assembly.f3z", b"x", "CAD/Fusion 360"),
-    ("part.SLDPRT", b"x", "CAD/SolidWorks"),
-    ("plate.dxf", b"x", "CAD/2D Drawings"),
-    ("panel.DWG", b"x", "CAD/2D Drawings"),
-    ("sign.lbrn2", b"x", "CAD/2D Drawings"),
-    ("file.with.many.dots.step", STEP, "CAD/STEP"),
+    ("bracket.step", STEP, "3D Models/STEP"),
+    ("Bracket_V2.STP", STEP, "3D Models/STEP"),
+    ("mount.iges", b"x", "3D Models/IGES"),
+    ("enclosure.f3d", b"x", "3D Models/Fusion 360"),
+    ("assembly.f3z", b"x", "3D Models/Fusion 360"),
+    ("part.SLDPRT", b"x", "3D Models/SolidWorks"),
+    ("plate.dxf", b"x", "3D Models/2D Drawings"),
+    ("panel.DWG", b"x", "3D Models/2D Drawings"),
+    ("sign.lbrn2", b"x", "3D Models/2D Drawings"),
+    ("file.with.many.dots.step", STEP, "3D Models/STEP"),
     # 3D models and print files
     ("gear.stl", b"solid gear\n", "3D Models/STL"),
     ("GEAR_BIG.STL", b"solid gear\n", "3D Models/STL"),
@@ -180,7 +180,7 @@ def test_a_finished_download_moves_once_chrome_renames_it(app_paths: AppPaths, s
     partial.rename(root / "bracket.step")
     svc.scan_top_level_now(settle_seconds=0.0)
 
-    assert _where(root, "bracket.step") == ["CAD/STEP/bracket.step"]
+    assert _where(root, "bracket.step") == ["3D Models/STEP/bracket.step"]
 
 
 def test_rule_packs_send_files_by_site_and_by_name(app_paths: AppPaths, source_urls: dict[str, str]) -> None:
@@ -265,7 +265,7 @@ def test_duplicates_are_set_aside_and_different_files_with_the_same_name_are_kep
     assert len(_where(root, "gear.stl")) == 2
     assert _where(root, "gear (1).stl")[0].startswith("Duplicates/")
     steps = sorted(_rel(p, root) for p in root.rglob("bracket*.step"))
-    assert steps == ["CAD/STEP/bracket (2).step", "CAD/STEP/bracket.step"]
+    assert steps == ["3D Models/STEP/bracket (2).step", "3D Models/STEP/bracket.step"]
 
     undo = svc.undo_last_batch()
     assert undo["restored"] == 3
@@ -352,7 +352,7 @@ def test_a_new_file_saved_into_the_wrong_folder_is_moved_to_the_right_one(
     # What the watcher does when each of these files appears.
     svc._process_paths([wrong, same_kind, mine], settle_seconds=0.0)
 
-    assert _where(root, "fusion_export.step") == ["CAD/STEP/fusion_export.step"]
+    assert _where(root, "fusion_export.step") == ["3D Models/STEP/fusion_export.step"]
     assert _where(root, "offer letter.pdf") == ["Documents/Career/offer letter.pdf"]
     assert _where(root, "arm.step") == ["My Robot Project/arm.step"]
 

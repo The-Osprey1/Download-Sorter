@@ -102,7 +102,7 @@ def test_a_day_with_every_v4_addition(app_paths: AppPaths, svc: SorterService) -
     assert len(summary["moved"]) == 7
     assert _where(root, "IMG_4021") == ["Images/HEIC/IMG_4021"]
     assert [p.split("/")[0] for p in _where(root, "voice memo.bin")] == ["Audio"]
-    assert _where(root, "bracket.step") == ["CAD/STEP/bracket.step"]
+    assert _where(root, "bracket.step") == ["3D Models/STEP/bracket.step"]
     assert _where(root, "lamp_shade.stl") == ["3D Models/STL/lamp_shade.stl"]
     assert _where(root, "lamp_notes.xyz") == ["Other/lamp_notes.xyz"]
     # Every type folder of a new install sorts by type only, so nothing needs a check (#104).
@@ -136,7 +136,7 @@ def test_a_day_with_every_v4_addition(app_paths: AppPaths, svc: SorterService) -
     assert _where(root, "lamp-render.png") == ["Projects/Desk Lamp/Images/lamp-render.png"]
     assert _where(root, "Lamp manual.pdf") == ["Projects/Desk Lamp/Documents/Lamp manual.pdf"]
     assert _where(root, "lamp_notes.xyz") == ["Other/lamp_notes.xyz"]  # not ticked, so it stayed
-    assert _where(root, "bracket.step") == ["CAD/STEP/bracket.step"]  # no word, untouched
+    assert _where(root, "bracket.step") == ["3D Models/STEP/bracket.step"]  # no word, untouched
     fill_batch = res["batch_id"]
 
     # 3. New downloads with the word land in the project, sorted by type, even with
@@ -145,7 +145,7 @@ def test_a_day_with_every_v4_addition(app_paths: AppPaths, svc: SorterService) -
     _write(root / "lamp photo", HEIC)
     _write(root / "invoice.pdf", PDF)
     svc.scan_top_level_now(settle_seconds=0.0)
-    assert _where(root, "lamp_arm.step") == ["Projects/Desk Lamp/CAD/lamp_arm.step"]
+    assert _where(root, "lamp_arm.step") == ["Projects/Desk Lamp/3D Models/lamp_arm.step"]
     assert _where(root, "lamp photo") == ["Projects/Desk Lamp/Images/lamp photo"]
     assert [p.split("/")[0] for p in _where(root, "invoice.pdf")] == ["Documents"]
 
@@ -154,7 +154,7 @@ def test_a_day_with_every_v4_addition(app_paths: AppPaths, svc: SorterService) -
     svc.scan_top_level_now(settle_seconds=0.0)
     arms = sorted(p for p in (root.rglob("lamp_arm*.step")))
     assert sorted(p.read_bytes() for p in arms) == sorted([STEP, STEP + b"rev B\n"])
-    assert all(_rel(p, root).startswith("Projects/Desk Lamp/CAD/") for p in arms)
+    assert all(_rel(p, root).startswith("Projects/Desk Lamp/3D Models/") for p in arms)
 
     # 5. Mark done moves the whole project folder in one piece and stops it catching files.
     done = fd.set_project_done(svc.config, "Projects\\Desk Lamp", True)

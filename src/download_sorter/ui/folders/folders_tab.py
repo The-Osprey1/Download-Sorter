@@ -394,6 +394,9 @@ UNLISTED_TIP = "This folder is in Downloads, but it isn't one of your folders, s
 MIRROR_DEPTH = 5
 MIRROR_LIMIT = 3000
 MISSING_TAG = "not made yet"
+ROLE_MANUAL = Qt.ItemDataRole.UserRole + 7  # one of your folders that nothing is sorted into
+MANUAL_TAG = "by hand"
+MANUAL_TIP = "One of your folders. Nothing is sorted here on its own: only files you put here yourself."
 MISSING_TIP = "Not in Downloads yet. It's made when the first file arrives, or click Create it now."
 
 
@@ -514,6 +517,7 @@ class _FolderRowDelegate(QStyledItemDelegate):
         count = int(index.data(ROLE_COUNT) or 0)
         missing = bool(index.data(ROLE_MISSING))
         unlisted = bool(index.data(ROLE_UNLISTED))
+        manual = bool(index.data(ROLE_MANUAL)) and not missing and not unlisted
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         if unlisted:
@@ -536,7 +540,7 @@ class _FolderRowDelegate(QStyledItemDelegate):
             opt.palette = pal
         tag_font = QFont(option.font)
         tag_font.setPointSizeF(max(7.0, tag_font.pointSizeF() * 0.82))
-        tag_text = MISSING_TAG if missing else (UNLISTED_TAG if unlisted else "")
+        tag_text = MISSING_TAG if missing else (UNLISTED_TAG if unlisted else (MANUAL_TAG if manual else ""))
         tag_w = QFontMetrics(tag_font).horizontalAdvance(tag_text) if tag_text else 0
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         # Draw hover and selection ourselves across the whole row, then let the
@@ -579,7 +583,7 @@ class _FolderRowDelegate(QStyledItemDelegate):
                     for dy in (-4, 0, 4):
                         painter.drawEllipse(QPoint(cx + dx, cy + dy), 1, 1)
                 right -= 16
-            if count and not missing and unlisted:
+            if count and not missing and (unlisted or manual):
                 text = str(count)
                 w = option.fontMetrics.horizontalAdvance(text) + 10
                 pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
@@ -3179,7 +3183,6 @@ class FoldersTab(QWidget):
         self.tree.clear()
         by_id: dict[str, QTreeWidgetItem] = {}
         icon = make_vector_icon("folder", "#64B5FF", 16)
-        manual_icon = make_vector_icon("folder", "#8E8E93", 16)
         project_icon = make_vector_icon("folder", AMBER, 16)
         done_icon = make_vector_icon("folder", "#636366", 16)
         cfg = self.config()
@@ -3235,7 +3238,12 @@ class FoldersTab(QWidget):
                 tip = fd.describe_cues(fd.folder_cues(cfg, path, arch)) + "\nDrag onto another folder to put it inside."
                 if path.lower() in to_check:
                     tip = "Also sorts by name or website. Click to see the choices.\n" + tip
-                item = _row(node.name, path, tip, manual_icon if manual else icon, drag=True)
+                if manual:
+                    tip = MANUAL_TIP + "\nDrag onto another folder to put it inside."
+                # Same blue folder as the others (grey means "not set up"); a quiet
+                # "by hand" tag says nothing is sorted here on its own.
+                item = _row(node.name, path, tip, icon, drag=True)
+                item.setData(0, ROLE_MANUAL, manual)
                 item.setData(0, ROLE_CHECK, path.lower() in to_check)
                 parent.addChild(item)
                 by_id[node.id] = item
@@ -3268,7 +3276,7 @@ class FoldersTab(QWidget):
                 path = fd.path_of(arch, child)
                 if path.lower() in project_paths or fd.is_fixed_projects_folder(path):
                     continue
-                item = _row(child.name, path, "A folder inside Projects", manual_icon, drag=False)
+                item = _row(child.name, path, "A folder inside Projects", make_vector_icon("folder", "#8E8E93", 16), drag=False)
                 proj_head.addChild(item)
         if proj_head.childCount() == 0:
             empty = QTreeWidgetItem(["No projects yet"])

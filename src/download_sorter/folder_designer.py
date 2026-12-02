@@ -405,6 +405,10 @@ def set_cues(cfg: Config, path: str, cues: FolderCues) -> Change:
         for other in list(arch.nodes):
             if other.id == node.id or other.keywords or other.domains:
                 continue
+            if arch.is_descendant_of(other.id, node.id):
+                # A folder inside this one (CAD\\STL inside CAD) keeps its types: the
+                # more specific folder still wins, so nothing needs to move.
+                continue
             lost = [e for e in other.extensions if e in want]
             if not lost:
                 continue

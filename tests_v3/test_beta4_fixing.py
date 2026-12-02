@@ -52,7 +52,7 @@ def _rel_parts(root: Path, path: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 def test_projects_come_before_rules_and_types_and_survive_a_save() -> None:
     cfg = Config.new_install()
-    assert _dest(cfg, "lamp_base_v3.step").lower().startswith("cad")
+    assert _dest(cfg, "lamp_base_v3.step") == "3D Models\\STEP"  # CAD lives inside 3D Models
     cfg, project = fixes.add_project(cfg, "Lamp", "lamp, shade")
     assert project.folder == "Projects\\Lamp"
     for name in ("lamp_base_v3.step", "lamp_shade_layers.svg", "Shade-wiring.pdf"):
