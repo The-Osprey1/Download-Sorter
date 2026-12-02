@@ -68,6 +68,27 @@ _MIME_BY_EXT: dict[str, str] = {
 }
 
 
+_FTYP_BRAND_EXTS: dict[bytes, str] = {
+    b"qt  ": ".mov",
+    b"heic": ".heic",
+    b"heix": ".heic",
+    b"heim": ".heic",
+    b"heis": ".heic",
+    b"hevc": ".heic",
+    b"hevx": ".heic",
+    b"mif1": ".heic",
+    b"msf1": ".heic",
+    b"avif": ".avif",
+    b"avis": ".avif",
+    b"M4A ": ".m4a",
+    b"M4B ": ".m4a",
+    b"3gp4": ".3gp",
+    b"3gp5": ".3gp",
+    b"3gp6": ".3gp",
+    b"3g2a": ".3gp",
+}
+
+
 def sniff_magic_extension(path: Path | None) -> str:
     """Detect common file extensions from magic bytes and ZIP container structure."""
     if path is None:
@@ -98,9 +119,9 @@ def sniff_magic_extension(path: Path | None) -> str:
         if fourcc == b"AVI ":
             return ".avi"
     if len(head) >= 12 and head[4:8] == b"ftyp":
-        if head[8:12] == b"qt  ":
-            return ".mov"
-        return ".mp4"
+        # The brand after "ftyp" says what the container holds: iPhone photos
+        # (HEIC) and AVIF images use the same box as MP4 video, as do M4A songs.
+        return _FTYP_BRAND_EXTS.get(head[8:12], ".mp4")
     if head.startswith(b"ID3") or (
         len(head) >= 4
         and head[0] == 0xFF
@@ -680,9 +701,17 @@ def _evaluate_rule(
 
     if rule.regex_pattern:
         try:
-            rm = re.search(rule.regex_pattern, candidate.stem, flags=re.IGNORECASE)
+            compiled = re.compile(rule.regex_pattern, flags=re.IGNORECASE)
+            rm = compiled.search(candidate.stem)
         except re.error:
+            compiled = None
             rm = None
+        if captured_groups is not None and compiled is not None:
+            # Every named group starts empty, so a rule that matched by keyword or
+            # website while its pattern did not (or an optional group that took
+            # nothing) never leaves a literal "{acct}" in the folder or file name.
+            for group_name in compiled.groupindex:
+                captured_groups.setdefault(group_name, "")
         if rm:
             if captured_groups is not None:
                 captured_groups.update({k: v for k, v in rm.groupdict().items() if v})

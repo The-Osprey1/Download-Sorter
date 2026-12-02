@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from pathlib import Path
 import sys
 
@@ -12,21 +13,44 @@ from download_sorter.db import StateDB
 from download_sorter.fs_ops import undo_batch
 from download_sorter.ipc import DEFAULT_IPC_NAME, send_ipc_command
 from download_sorter.paths import AppPaths
-from download_sorter.router import FileCandidate, evaluate
+from download_sorter.router import FileCandidate, candidate_from_path, evaluate
 from download_sorter.service import SorterService
 
 # The running app answers these once the files have actually been moved.
 _WORK_REPLY_TIMEOUT_MS = 120_000
 
 
+def _explain_candidate(filename: str, url: str) -> FileCandidate:
+    """The file to explain: the real one when ``filename`` names a file on disk.
+
+    A real file brings what a bare name cannot: the website Windows recorded it
+    came from, its size and age, its contents (for a ``.bin`` or ``.zip`` that is
+    really something else) and the words inside a PDF.
+    """
+    path = Path(filename).expanduser()
+    try:
+        is_file = path.is_file()
+    except OSError:
+        is_file = False
+    if not is_file:
+        return FileCandidate(filename=filename, source_url=url)
+    cand = candidate_from_path(path.resolve())
+    return replace(cand, source_url=url) if url else cand
+
+
 def _print_explain(filename: str, url: str, paths: AppPaths) -> int:
     cfg = load_config(paths)
-    dec = evaluate(FileCandidate(filename=filename, source_url=url), cfg)
+    cand = _explain_candidate(filename, url)
+    dec = evaluate(cand, cfg)
     print(f"File:     {filename}")
+    if cand.path is not None and not url and cand.source_url:
+        print(f"From:     {cand.source_url}")
     if url:
         print(f"URL:      {url}")
     print(f"Action:   {dec.action.upper()}")
     print(f"Dest:     {dec.relative_dest.parent if dec.relative_dest else '(stays in Downloads)'}")
+    if dec.relative_dest is not None and dec.relative_dest.name != cand.filename:
+        print(f"New name: {dec.relative_dest.name}")
     print(f"Why:      {dec.reason}")
     print("Trace:")
     for step in dec.trace:
@@ -113,6 +137,10 @@ def main(argv: list[str] | None = None) -> int:
         data_dir=args.data_dir or default.data_dir,
         downloads_dir=args.watch_dir,
     )
+    # The running app sorts its own Downloads with its own history. When another
+    # folder or data folder is named, do the work here instead of handing it over,
+    # or "--sort-now --watch-dir D:\\Scans" would tidy Downloads.
+    use_running_app = args.watch_dir is None and args.data_dir is None
 
     if args.explain:
         return _print_explain(args.explain, args.url, paths)
@@ -142,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Stopped." if resp else "Not running.")
         return 0
     if args.file_held:
-        resp = send_ipc_command("file_held", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS)
+        resp = send_ipc_command("file_held", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS) if use_running_app else None
         if resp is not None:
             print(f"Filed {resp.get('moved', 0)} held .3MF file(s).")
             return 0
@@ -150,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Filed {len(res['moved'])} held .3MF file(s).")
         return 0
     if args.sort_now:
-        resp = send_ipc_command("sort_now", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS)
+        resp = send_ipc_command("sort_now", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS) if use_running_app else None
         if resp is not None:
             print(f"Moved {resp.get('moved', 0)} file(s).")
             return 0
@@ -158,7 +186,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Moved {len(res['moved'])} file(s).")
         return 0
     if args.undo:
-        resp = send_ipc_command("undo", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS)
+        # Undo works from the history, so only another data folder needs doing here.
+        resp = send_ipc_command("undo", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS) if args.data_dir is None else None
         if resp is not None:
             print(f"Restored {resp.get('restored', 0)} file(s).")
             return 0

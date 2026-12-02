@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **More file types have a folder (`config.py`).** OpenSCAD (`.scad`) and FreeCAD (`.fcstd`) files go to `CAD\OpenSCAD` and `CAD\FreeCAD`; `.heif` photos go to `Images\HEIC`, Photoshop files to `Images\PSD`, and camera raw photos (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.raf`, `.orf`, `.rw2`) to `Images\RAW`; `.mpg` and `.mpeg` go to Videos; `.opus` and `.m4b` go to Audio. Before, all of these landed in Other. This applies to new setups and to **Return to Defaults**; a saved setup keeps its own list.
+- **`--explain` reads a real file (`cli.py`).** Give it a path to a file on disk and it uses what that file carries: the website Windows recorded it came from, its size and age, its contents (a `.bin` that is really a PDF) and the words inside a PDF. It also prints **New name** when a rule would rename the file. A bare file name works as before.
+
+### Fixed
+- **Renaming no longer drops the file's extension (`dest.py`).** A rename like `{year}_{stem}` turned `Invoice No.123.pdf` into `2026_Invoice No.123`, with no `.pdf`, because any dot in the new name was taken for an extension; `{stem}` turned `archive.tar.gz` into `archive.tar`. The extension now stays unless the rename writes its own (`{stem}.{ext}`, `{stem}.txt`).
+- **No literal `{acct}` in folder or file names (`router.py`, `dest.py`).** A rule with a pattern that matched by word or website while its pattern found nothing kept the pattern's placeholders, so a file could be renamed `{acct}-statement.pdf` or filed in a folder named `{client}`. Unfilled placeholders are now empty, and the dash or underscore they leave at either end of the name is removed.
+- **iPhone photos and songs without an extension are no longer filed as videos (`router.py`).** HEIC and AVIF photos and M4A songs use the same container as MP4 video, so a `.bin` or extensionless one went to Videos. The container's brand now decides: Images for HEIC and AVIF, Audio for M4A, Videos for MP4, MOV and 3GP.
+- **`--sort-now`, `--file-held` and `--undo` work on the folder you name (`cli.py`).** With the app running, `--sort-now --watch-dir D:\Scans` handed the job to the app, which tidied Downloads instead. With `--watch-dir` or `--data-dir` the command line now does the work itself; `--undo` hands over only when the data folder is the app's own.
+
 ## [4.0.0-beta.4] - 2026-11-29
 
 Fixing a wrong sort is now part of Tidy. The review shows where every file goes before anything moves, the files the app is unsure about come first, and every fix can become a rule you can read and change later. Projects group files by a word in their names, and a folder can learn a file type straight from Other.
