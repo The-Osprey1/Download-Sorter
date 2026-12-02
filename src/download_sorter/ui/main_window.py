@@ -3033,8 +3033,9 @@ class MainWindow(QMainWindow):
         card_claude_may = SettingCard("What Claude may do")
         for title, answer in (
             ("Look at your folders and the files in them", "Always"),
-            ("Move files", "Asks you each time"),
-            ("Change folders, file types and projects", "Asks you each time"),
+            ("Sort what's waiting, or move files", "Asks you each time"),
+            ("Add, rename, move, combine or remove folders", "Asks you each time"),
+            ("Change file types, words, sites and projects", "Asks you each time"),
             ("Undo its own changes", "Always"),
             ("Delete or replace files", "Never"),
         ):

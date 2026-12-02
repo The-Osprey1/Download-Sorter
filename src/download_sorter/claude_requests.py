@@ -239,7 +239,21 @@ def build_move_request(service: SorterService, request_id: str, raw: dict[str, A
 # ---------------------------------------------------------------------------
 # Changing folders (settings only; files follow through the normal preview)
 # ---------------------------------------------------------------------------
-_FOLDER_ACTIONS = ("add_folder", "set_folder", "add_project")
+_FOLDER_ACTIONS = (
+    "add_folder",
+    "set_folder",
+    "add_project",
+    "set_project",
+    "rename_folder",
+    "move_folder",
+    "merge_folder",
+    "remove_folder",
+    "make_project",
+    "project_done",
+)
+# These move a whole project folder on disk, and the settings change only once it
+# has moved, so each one goes in a request of its own.
+_PROJECT_MOVING = ("make_project", "project_done")
 
 
 def _merge(current: list[str], add: list[str], remove: list[str]) -> list[str]:
@@ -260,6 +274,93 @@ def _describe_cues(types: list[str], words: list[str], sites: list[str]) -> str:
     if sites:
         bits.append("sites " + ", ".join(sites))
     return "; ".join(bits) or "only what you put there by hand"
+
+
+_SHAPE_ACTIONS = ("set_project", "rename_folder", "move_folder", "merge_folder", "remove_folder", "make_project", "project_done")
+
+
+def _existing(cfg: Config, raw: dict[str, Any], key: str = "path") -> str:
+    path = clean_rel(raw.get(key))
+    if not path:
+        raise RequestError(f"Give the folder's {key}, exactly as get_folders lists it.")
+    if fd.find_node(fd.working_architecture(cfg), path) is None:
+        raise RequestError(f"There is no folder called {path}. See get_folders for the exact paths.")
+    return path
+
+
+def _shape_change(cfg: Config, action: str, raw: dict[str, Any], why: str) -> tuple[fd.Change, CardLine]:
+    """Changes to the folder layout itself. Files are only ever moved, never deleted."""
+    path = _existing(cfg, raw)
+    where = move_plan.crumb(path)
+    if action == "set_project":
+        project = fd.project_at(cfg, path)
+        if project is None:
+            raise RequestError(f"{path} is not a project. Use set_folder for other folders.")
+        words = _merge(list(project.keywords), _str_list(raw.get("add_words")), _str_list(raw.get("remove_words")))
+        if not words:
+            raise RequestError("A project needs at least one word.")
+        if [w.lower() for w in words] == [w.lower() for w in project.keywords]:
+            raise RequestError(f"That would not change {path}.")
+        change = fd.set_project_words(cfg, path, words)
+        return change, CardLine(f"Change project: {project.name}", "Catches files with " + _describe_cues([], words, []), why)
+    if action == "rename_folder":
+        new_name = _text(raw.get("new_name"), 80)
+        if not new_name:
+            raise RequestError("rename_folder needs new_name.")
+        change = fd.rename_folder(cfg, path, new_name)
+        if change.message == "No change":
+            raise RequestError(f"{path} already has that name.")
+        detail = "The folder and everything in it keep their place; only the name changes."
+        return change, CardLine(f"Rename folder: {where} → {fd.clean_name(new_name)}", detail, why)
+    if action == "move_folder":
+        into = clean_rel(raw.get("into"))
+        change = fd.move_folder(cfg, path, into)
+        target = move_plan.crumb(into) if into else "the top of Downloads"
+        return change, CardLine(f"Move folder: {where} into {target}", "Its files and folders go with it.", why)
+    if action == "merge_folder":
+        into = _existing(cfg, raw, "into")
+        change = fd.merge_folder(cfg, path, into)
+        detail = f"Its files go into {move_plan.crumb(into)}, which also catches what it caught. A file never replaces another."
+        return change, CardLine(f"Combine folder: {where} into {move_plan.crumb(into)}", detail, why)
+    if action == "remove_folder":
+        summary = fd.removal_summary(cfg, path)
+        change = fd.remove_folder(cfg, path)
+        parent = summary.get("parent") or ""
+        dest = move_plan.crumb(parent) if parent else "the top of Downloads"
+        detail = f"Nothing is deleted: its files move to {dest}"
+        if summary.get("subfolders"):
+            detail += f", along with the files in its {summary['subfolders']} folder(s) inside"
+        detail += "."
+        line = CardLine(f"Remove folder: {where}", detail, why)
+        if summary.get("rules"):
+            line.note = f"{summary['rules']} of your own rule(s) that send files here are removed too."
+        return change, line
+    if action == "make_project":
+        change = fd.make_project(cfg, path)
+        new_path = change.project_move[1] if change.project_move else path
+        detail = f"The whole folder moves to {move_plan.crumb(new_path)} with its files and folders inside."
+        return change, CardLine(f"Make a project: {where}", detail, why)
+    # project_done
+    project = fd.project_at(cfg, path)
+    if project is None:
+        raise RequestError(f"{path} is not a project.")
+    done = raw.get("done", True)
+    done = done if isinstance(done, bool) else str(done).strip().lower() not in ("false", "0", "no")
+    change = fd.set_project_done(cfg, path, done)
+    if change.message == "No change":
+        raise RequestError(f"{project.name} is already {'done' if done else 'active'}.")
+    if done:
+        return change, CardLine(f"Put away: {project.name}", "It moves to Projects › Done and stops catching new files.", why)
+    return change, CardLine(f"Bring back: {project.name}", "It moves back to Projects and catches its files again.", why)
+
+
+def _rewrite_path(path: str, old: str, new: str) -> str:
+    p, o = fd.norm_path(path), fd.norm_path(old)
+    if p.lower() == o.lower():
+        return fd.norm_path(new)
+    if p.lower().startswith(o.lower() + "\\"):
+        return fd.norm_path(new) + p[len(o):]
+    return p
 
 
 def _one_folder_change(cfg: Config, raw: dict[str, Any]) -> tuple[fd.Change, CardLine]:
@@ -285,6 +386,8 @@ def _one_folder_change(cfg: Config, raw: dict[str, Any]) -> tuple[fd.Change, Car
                 raise RequestError(f"Give the {name} project at least one word, like its name.")
             change = fd.add_project(cfg, name, words)
             return change, CardLine(f"New project: {name}", "Catches files with " + _describe_cues([], words, []), why)
+        if action in _SHAPE_ACTIONS:
+            return _shape_change(cfg, action, raw, why)
         # set_folder
         path = clean_rel(raw.get("path"))
         if not path:
@@ -329,6 +432,8 @@ def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any]) -> C
     req = ClaudeRequest(request_id, KIND_FOLDERS, _text(raw.get("note")))
     work = copy.deepcopy(cfg)
     disk_moves: list[tuple[str, str]] = []
+    removals: list[tuple[str, str | None]] = []
+    project_move: tuple[str, str] | None = None
     fills: list[str] = []
     for n, item in enumerate(items, start=1):
         if not isinstance(item, dict):
@@ -337,10 +442,20 @@ def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any]) -> C
             change, line = _one_folder_change(work, item)
         except RequestError as exc:
             raise RequestError(f"Change {n}: {exc}") from exc
-        if change.project_move or change.disk_removals:
-            raise RequestError(f"Change {n} would move or remove a project folder, which Claude can't do.")
+        if change.project_move:
+            if len(items) > 1:
+                raise RequestError(
+                    f"Change {n} moves a whole project folder, so send it in a request of its own."
+                )
+            project_move = change.project_move
         work = change.config
+        # Folders run on disk in this order: every move first, then every removal. A
+        # removal sent before a move that carries its folder somewhere else follows it.
+        for old, new in change.disk_moves:
+            removals = [(_rewrite_path(r, old, new), _rewrite_path(t, old, new) if t else t) for r, t in removals]
+            fills = [_rewrite_path(f, old, new) for f in fills]
         disk_moves += change.disk_moves
+        removals += change.disk_removals
         for p in change.all_fill_paths():
             if p and p.lower() not in {f.lower() for f in fills}:
                 fills.append(p)
@@ -351,7 +466,16 @@ def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any]) -> C
     message = "Claude: " + "; ".join(line.title for line in req.lines)
     if len(message) > 140:
         message = f"Claude made {len(req.lines)} folder changes"
-    req.change = fd.Change(work, message, disk_moves=disk_moves, fill_paths=fills)
+    if project_move is not None and len(req.lines) == 1:
+        message = "Claude: " + req.lines[0].title
+    req.change = fd.Change(
+        work,
+        message,
+        disk_moves=disk_moves,
+        disk_removals=removals,
+        fill_paths=fills,
+        project_move=project_move,
+    )
     return req
 
 

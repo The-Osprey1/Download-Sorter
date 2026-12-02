@@ -121,7 +121,13 @@ class ClaudeApprovalDialog(QDialog):
         if req.skipped:
             shown = "; ".join(req.skipped[:4]) + (f" and {len(req.skipped) - 4} more" if len(req.skipped) > 4 else "")
             lay.addWidget(_label(f"Left out: {shown}", "ClaudeFoot", self))
-        if req.kind == KIND_FOLDERS:
+        change = req.change
+        if req.kind == KIND_FOLDERS and change is not None and (change.disk_moves or change.disk_removals or change.project_move):
+            foot = (
+                "Folders move with everything inside. Nothing is deleted or replaced, and Undo in the Folders "
+                "screen or Activity puts it all back."
+            )
+        elif req.kind == KIND_FOLDERS:
             foot = "Only settings change now. If files then belong in a new place, you'll see them first."
         else:
             foot = "Nothing is deleted or replaced. You can undo this in Activity."
@@ -151,6 +157,20 @@ class _Entry:
     op_id: str = ""
     dialog: ClaudeApprovalDialog | None = None
     created: float = field(default_factory=time.time)
+
+
+def _folder_files_text(change: Any) -> str:
+    parts: list[str] = []
+    if change.project_move:
+        parts.append(
+            "The project folder moves on disk now, with everything inside. If Projects already has a folder "
+            "with that name, the person is asked what to do and the settings stay as they were."
+        )
+    if change.disk_moves or change.disk_removals:
+        parts.append("Folders move on disk with their files; nothing is deleted.")
+    if change.all_fill_paths():
+        parts.append("Loose files that now belong in a new or changed folder are shown to the person before they move.")
+    return " ".join(parts) or "No files needed to move."
 
 
 class ClaudeBridge(QObject):
@@ -243,9 +263,7 @@ class ClaudeBridge(QObject):
             entry.result = {
                 "message": "Approved. The folder settings changed.",
                 "changes": [line.title for line in req.lines],
-                "files": "Loose files that now belong in a new or changed folder are shown to the person before they move."
-                if change.all_fill_paths() or change.disk_moves
-                else "No files needed to move.",
+                "files": _folder_files_text(change),
             }
             return
         plan = req.plan

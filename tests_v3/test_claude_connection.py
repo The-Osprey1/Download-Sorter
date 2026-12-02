@@ -199,7 +199,74 @@ def test_folder_requests_join_into_one_edit(app_paths: AppPaths, service_instanc
     with pytest.raises(RequestError, match="Change 1"):
         build_folder_request(cfg, "r3", {"changes": [{"action": "set_folder", "path": "Nope"}]})
     with pytest.raises(RequestError, match="Unknown change"):
-        build_folder_request(cfg, "r3", {"changes": [{"action": "remove_folder", "path": "Documents"}]})
+        build_folder_request(cfg, "r3", {"changes": [{"action": "delete_folder", "path": "Documents"}]})
+
+
+def test_layout_changes_run_in_order_and_never_delete(app_paths: AppPaths, service_instance) -> None:
+    cfg = service_instance.config
+    base = build_folder_request(
+        cfg, "r4", {"changes": [{"action": "add_folder", "name": "Lamp", "parent": "Documents", "words": ["lamp"]}]}
+    ).change.config
+    req = build_folder_request(
+        base,
+        "r5",
+        {
+            "changes": [
+                {"action": "remove_folder", "path": "Documents\\Lamp", "why": "only one file"},
+                {"action": "rename_folder", "path": "Documents", "new_name": "Papers"},
+            ]
+        },
+    )
+    change = req.change
+    assert change is not None
+    arch = fd.working_architecture(change.config)
+    assert fd.find_node(arch, "Papers") is not None and fd.find_node(arch, "Documents") is None
+    assert change.disk_moves == [("Documents", "Papers")]
+    # The removal follows the rename, and its files go up a level: nothing is deleted.
+    assert change.disk_removals == [("Papers\\Lamp", "Papers")]
+    assert "Nothing is deleted" in req.lines[0].detail
+    assert req.lines[1].title.startswith("Rename folder")
+
+    moved = build_folder_request(base, "r6", {"changes": [{"action": "move_folder", "path": "Documents\\Lamp", "into": ""}]})
+    assert moved.change.disk_moves == [("Documents\\Lamp", "Lamp")]
+    tops = [n.name for n in fd.working_architecture(base).nodes_in_tier(1) if n.name not in ("Documents", "Projects")]
+    merged = build_folder_request(
+        base, "r7", {"changes": [{"action": "merge_folder", "path": "Documents\\Lamp", "into": tops[0]}]}
+    )
+    assert merged.change.disk_moves == [("Documents\\Lamp", tops[0])]
+    with pytest.raises(RequestError, match="inside the other"):
+        build_folder_request(base, "r7b", {"changes": [{"action": "merge_folder", "path": "Documents\\Lamp", "into": "Documents"}]})
+    with pytest.raises(RequestError, match="no folder called"):
+        build_folder_request(base, "r8", {"changes": [{"action": "merge_folder", "path": "Documents\\Lamp", "into": "Nope"}]})
+
+
+def test_project_moves_go_alone(app_paths: AppPaths, service_instance) -> None:
+    cfg = build_folder_request(
+        service_instance.config,
+        "p1",
+        {"changes": [{"action": "add_folder", "name": "Lamp", "parent": "Documents", "words": ["desklamp"]}]},
+    ).change.config
+    req = build_folder_request(cfg, "p2", {"changes": [{"action": "make_project", "path": "Documents\\Lamp"}]})
+    assert req.change.project_move == ("Documents\\Lamp", "Projects\\Lamp")
+    with pytest.raises(RequestError, match="request of its own"):
+        build_folder_request(
+            cfg,
+            "p3",
+            {
+                "changes": [
+                    {"action": "make_project", "path": "Documents\\Lamp"},
+                    {"action": "add_folder", "name": "Other Lamp", "words": ["lamp2"]},
+                ]
+            },
+        )
+    proj = req.change.config
+    done = build_folder_request(proj, "p4", {"changes": [{"action": "project_done", "path": "Projects\\Lamp"}]})
+    assert done.change.project_move == ("Projects\\Lamp", "Projects\\Done\\Lamp")
+    words = build_folder_request(
+        proj, "p5", {"changes": [{"action": "set_project", "path": "Projects\\Lamp", "add_words": ["lampshade"]}]}
+    )
+    lamp = next(p for p in words.change.config.projects if p.name == "Lamp")
+    assert "lampshade" in [w.lower() for w in lamp.keywords]
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +397,102 @@ def test_folder_changes_wait_for_approval_and_undo(app_paths: AppPaths, v3_qapp,
             trip.qapp.processEvents()
         assert fd.find_node(fd.working_architecture(trip.svc.config), "Documents\\Lamp Docs") is None
         assert trip.svc.config.rules == before.rules
+    finally:
+        trip.close()
+
+
+def _settle(trip: "_Trip", until: Any = None, seconds: float = 8.0) -> None:
+    """Let the window finish its disk work (it retries on a timer while another action runs)."""
+    from PySide6.QtTest import QTest
+
+    waited = 0.0
+    while waited < seconds:
+        trip.qapp.processEvents()
+        if until is None and not getattr(trip.win, "_action_running", False):
+            if waited >= 0.2:
+                return
+        elif until is not None and until():
+            return
+        QTest.qWait(50)
+        waited += 0.05
+
+
+def test_removing_a_folder_keeps_its_files_and_undoes(app_paths: AppPaths, v3_qapp, ready_file: Path) -> None:
+    trip = _Trip(app_paths, v3_qapp, "approve")
+    try:
+        cc.call_tool(
+            trip.backend,
+            "propose_folder_changes",
+            {"changes": [{"action": "add_folder", "name": "Lamp Notes", "words": ["lampnotes"]}]},
+        )
+        _settle(trip)
+        inside = app_paths.downloads_dir / "Lamp Notes"
+        inside.mkdir(parents=True, exist_ok=True)
+        kept = inside / "lampnotes.txt"
+        kept.write_text("notes", encoding="utf-8")
+        res = cc.call_tool(
+            trip.backend,
+            "propose_folder_changes",
+            {"changes": [{"action": "remove_folder", "path": "Lamp Notes"}]},
+        )
+        assert res["isError"] is False, res
+        out = res["structuredContent"]
+        assert out["status"] == "done" and "nothing is deleted" in out["files"]
+        up = app_paths.downloads_dir / "lampnotes.txt"
+        _settle(trip, up.is_file)
+        assert fd.find_node(fd.working_architecture(trip.svc.config), "Lamp Notes") is None
+        assert up.is_file() and not kept.exists()
+        undo = cc.call_tool(trip.backend, "undo_claude_change", {"request_id": out["request_id"]})
+        assert undo["isError"] is False, undo
+        _settle(trip, kept.is_file)
+        assert kept.is_file()
+        assert fd.find_node(fd.working_architecture(trip.svc.config), "Lamp Notes") is not None
+    finally:
+        trip.close()
+
+
+def test_renaming_a_folder_moves_it_on_disk(app_paths: AppPaths, v3_qapp, ready_file: Path) -> None:
+    trip = _Trip(app_paths, v3_qapp, "approve")
+    try:
+        docs = app_paths.downloads_dir / "Documents"
+        docs.mkdir(exist_ok=True)
+        (docs / "old.txt").write_text("x", encoding="utf-8")
+        res = cc.call_tool(
+            trip.backend,
+            "propose_folder_changes",
+            {"changes": [{"action": "rename_folder", "path": "Documents", "new_name": "Papers"}]},
+        )
+        assert res["structuredContent"]["status"] == "done", res
+        _settle(trip, (app_paths.downloads_dir / "Papers" / "old.txt").is_file)
+        assert (app_paths.downloads_dir / "Papers" / "old.txt").is_file()
+        assert fd.find_node(fd.working_architecture(trip.svc.config), "Papers") is not None
+    finally:
+        trip.close()
+
+
+def test_sort_waiting_asks_once_for_everything_the_rules_send(app_paths: AppPaths, v3_qapp, ready_file: Path) -> None:
+    trip = _Trip(app_paths, v3_qapp, "approve")
+    try:
+        moves, _left = cc.waiting_moves(trip.backend)
+        assert [m["file"] for m in moves] == ["lamp_wiring.pdf"]
+        target = moves[0]["to"]
+        res = cc.call_tool(trip.backend, "propose_sort_waiting", {})
+        assert res["isError"] is False, res
+        out = res["structuredContent"]
+        assert out["status"] == "done" and out["moved"] == 1 and out["asked_to_move"] == 1
+        assert (app_paths.downloads_dir.joinpath(*target.split("\\")) / "lamp_wiring.pdf").is_file()
+        again = cc.call_tool(trip.backend, "propose_sort_waiting", {})
+        assert again["structuredContent"]["status"] == "nothing_to_do"
+    finally:
+        trip.close()
+
+
+def test_sort_waiting_declined_moves_nothing(app_paths: AppPaths, v3_qapp, ready_file: Path) -> None:
+    trip = _Trip(app_paths, v3_qapp, "decline")
+    try:
+        res = cc.call_tool(trip.backend, "propose_sort_waiting", {})
+        assert res["structuredContent"]["status"] == "declined"
+        assert ready_file.is_file()
     finally:
         trip.close()
 
