@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
     QStyledItemDelegate,
     QStyleFactory,
     QStyleOptionViewItem,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QTreeWidgetItemIterator,
@@ -137,6 +138,18 @@ QPushButton#Token { font-size: 15px; font-weight: 600; color: #0A84FF; backgroun
 QPushButton#Token:hover { background: rgba(10,132,255,0.22); }
 QPushButton#Token[empty="true"] { color: #98989D; background: #1C1C1E; border: 1px dashed #3D3D41; }
 QFrame#Card { background: #1C1C1E; border: 1px solid #2C2C2E; border-radius: 12px; }
+QFrame#Section { background: transparent; border: none; }
+QLabel#SectionLabel { color: #8E8E93; font-size: 12px; font-weight: 600; }
+QLabel#Sentence { font-size: 16px; color: #F5F5F7; }
+QPushButton#LinkButton { background: transparent; border: none; color: #0A84FF; padding: 0px 2px;
+    font-size: 12px; }
+QPushButton#LinkButton:hover { color: #64B5FF; text-decoration: underline; }
+QFrame#FileRow { background: transparent; border: none; border-bottom: 1px solid #2C2C2E; }
+QLabel#FileGlyph { background: #2C2C2E; color: #AEAEB2; border-radius: 4px; font-size: 9px; font-weight: 700;
+    padding: 1px 4px; }
+QToolButton#SubTile { background: transparent; border: none; border-radius: 8px; color: #E5E5EA;
+    font-size: 12px; padding: 4px; }
+QToolButton#SubTile:hover { background: #232326; }
 QFrame#ClashNote { background: rgba(255,159,10,0.10); border: 1px solid rgba(255,159,10,0.40); border-radius: 10px; }
 QFrame#ConflictCard { background: rgba(255,159,10,0.07); border: 1px solid #FF9F0A; border-radius: 12px; }
 QLabel#ConflictTitle { font-size: 18px; font-weight: 700; color: #F5F5F7; }
@@ -290,6 +303,52 @@ def _tick_lines(lines: list[tuple[bool, str]]) -> str:
     return "<br>".join(out)
 
 
+def _type_phrase(name: str) -> str:
+    """'Documents' reads as 'documents'; '3D & CAD' reads as '3D & CAD files'."""
+    if name.endswith("s") and name[:1].isupper() and " " not in name:
+        return name.lower()
+    return f"{name} files"
+
+
+def _and_join(parts: list[str], word: str = "and") -> str:
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + f" {word} " + parts[-1]
+
+
+def _folder_sentence(cues: fd.FolderCues, *, has_extra: bool = False) -> str:
+    """What goes in a folder as one plain sentence, ending in a Change link (rich text)."""
+    from html import escape
+
+    link = live_color("#0A84FF")
+    grey = live_color("#8E8E93")
+    if cues.is_empty:
+        lead = "Nothing else is sorted here." if has_extra else "Only files you put here yourself."
+        return (
+            f"{escape(lead)} <a href=\"start\" style=\"color:{link};text-decoration:none\">"
+            "Sort files here automatically…</a>"
+        )
+    names, extra = fd.type_names_for(cues.extensions)
+    if names:
+        what = _and_join([_type_phrase(n) for n in names])
+    elif extra:
+        what = _and_join(extra[:3]) + " files"
+    else:
+        what = "files"
+    text = f"Gets {escape(what)}"
+    if cues.extensions:
+        shown = cues.extensions[:3]
+        rest = len(cues.extensions) - len(shown)
+        examples = ", ".join(shown) + (f" and {rest} more" if rest else "")
+        if names:
+            text += f' <span style="color:{grey}">({escape(examples)})</span>'
+    if cues.keywords:
+        text += " named " + escape(" or ".join(f"“{k}”" for k in cues.keywords[:4])) + ("…" if len(cues.keywords) > 4 else "")
+    if cues.domains:
+        text += " from " + escape(" or ".join(cues.domains[:3])) + ("…" if len(cues.domains) > 3 else "")
+    return f'{text}. <a href="change" style="color:{link};text-decoration:none">Change</a>'
+
+
 def _folder_summary(inside: int, waiting: int, missing: bool) -> str:
     """The line under a folder's name: '86 files inside · 3 waiting in Downloads'."""
     parts = []
@@ -331,7 +390,11 @@ def _card(parent: QWidget, obj: str = "Card") -> tuple[QFrame, QVBoxLayout]:
     frame = QFrame(parent)
     frame.setObjectName(obj)
     lay = QVBoxLayout(frame)
-    lay.setContentsMargins(14, 12, 14, 12)
+    if obj == "Section":
+        # Folder pages have no boxes: a section is a small grey label and its content.
+        lay.setContentsMargins(0, 6, 0, 0)
+    else:
+        lay.setContentsMargins(14, 12, 14, 12)
     lay.setSpacing(8)
     return frame, lay
 
@@ -346,28 +409,41 @@ _TYPE_GLYPH = {
 
 
 class _Tile(QFrame):
-    """A small file card used in "Recently sorted here"."""
+    """One file in "Waiting to go here" or "Recently sorted here": a plain list row."""
 
     def __init__(self, name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("Tile")
-        self.setFixedSize(120, 74)
+        self.setObjectName("FileRow")
+        self.setFixedHeight(34)
         self.setToolTip(name)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(8, 8, 8, 6)
-        lay.setSpacing(4)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 0, 2, 0)
+        lay.setSpacing(10)
         ext = Path(name).suffix.lower()
         badge = QLabel(_TYPE_GLYPH.get(ext, (ext[1:4] or "FILE").upper()), self)
-        badge.setStyleSheet(
-            "background: rgba(10,132,255,0.18); color: #64B5FF; border-radius: 5px; font-size: 10px;"
-            "font-weight: 700; padding: 2px 6px;"
-        )
-        badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        lay.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
+        badge.setObjectName("FileGlyph")
+        badge.setFixedWidth(34)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(badge)
         lbl = QLabel(self)
         lbl.setObjectName("TileName")
-        lbl.setText(lbl.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 102))
+        lbl.setText(lbl.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, 420))
         lay.addWidget(lbl, 1)
+
+
+def _sub_tile(name: str, tip: str, parent: QWidget, icon: str = "folder", color: str = "#64B5FF") -> QToolButton:
+    """A folder inside this one, drawn as a folder icon with its name under it."""
+    btn = QToolButton(parent)
+    btn.setObjectName("SubTile")
+    btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+    btn.setIcon(make_vector_icon(icon, color, 34))
+    btn.setIconSize(QSize(34, 34))
+    btn.setFixedWidth(96)
+    btn.setText(btn.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, 86).replace("&", "&&"))
+    btn.setToolTip(tip)
+    btn.setAccessibleName(name)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    return btn
 
 
 # ---------------------------------------------------------------------------
@@ -976,10 +1052,17 @@ class _FolderPage(QWidget):
         self.title.editingFinished.connect(self._commit_title)
         title_col.addWidget(self.title)
         # One line under the name: how many files are inside, and how many are waiting.
+        summary_row = QHBoxLayout()
+        summary_row.setSpacing(6)
         self.summary = QLabel("", body)
         self.summary.setObjectName("Breadcrumb")
         self.summary.setContentsMargins(8, 0, 0, 0)
-        title_col.addWidget(self.summary)
+        summary_row.addWidget(self.summary)
+        self.btn_show = _quiet_button("Show in File Explorer", "Open this folder", body, "LinkButton")
+        self.btn_show.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self.path))
+        summary_row.addWidget(self.btn_show)
+        summary_row.addStretch(1)
+        title_col.addLayout(summary_row)
         self.name_problem = QLabel("", body)
         self.name_problem.setObjectName("NameProblem")
         self.name_problem.hide()
@@ -1018,13 +1101,19 @@ class _FolderPage(QWidget):
         lay.addWidget(self.hint)
 
         # Sentence
-        self.sentence_card, sc_lay = _card(body)
-        eyebrow = QLabel("WHAT GOES HERE", self.sentence_card)
-        eyebrow.setObjectName("SideEyebrow")
-        sc_lay.addWidget(eyebrow)
-        self.sentence_host = QWidget(self.sentence_card)
-        self.sentence = FlowLayout(self.sentence_host, spacing=8)
-        sc_lay.addWidget(self.sentence_host)
+        # What goes here, as one plain sentence. Its Change link opens the choices.
+        self.sentence_card, sc_lay = _card(body, "Section")
+        self.sentence_host = self.sentence_card
+        self.sentence_label = QLabel("", self.sentence_card)
+        self.sentence_label.setObjectName("Sentence")
+        self.sentence_label.setWordWrap(True)
+        self.sentence_label.setTextFormat(Qt.TextFormat.RichText)
+        self.sentence_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard
+        )
+        self.sentence_label.setAccessibleName("What goes in this folder")
+        self.sentence_label.linkActivated.connect(self._open_change_menu)
+        sc_lay.addWidget(self.sentence_label)
         self.sentence_note = QLabel("", self.sentence_card)
         self.sentence_note.setObjectName("Muted")
         self.sentence_note.setWordWrap(True)
@@ -1058,10 +1147,10 @@ class _FolderPage(QWidget):
         lay.addWidget(self.clash)
 
         # Will land here
-        self.land_card, land_lay = _card(body)
+        self.land_card, land_lay = _card(body, "Section")
         land_head = QHBoxLayout()
         self.land_title = QLabel("Recently sorted here", self.land_card)
-        self.land_title.setObjectName("CardTitle")
+        self.land_title.setObjectName("SectionLabel")
         land_head.addWidget(self.land_title)
         land_head.addStretch(1)
         self.inside_label = QLabel("", self.land_card)
@@ -1069,24 +1158,32 @@ class _FolderPage(QWidget):
         land_head.addWidget(self.inside_label)
         land_lay.addLayout(land_head)
         self.tiles_host = QWidget(self.land_card)
-        self.tiles = FlowLayout(self.tiles_host, spacing=8)
+        self.tiles = QVBoxLayout(self.tiles_host)
+        self.tiles.setContentsMargins(0, 0, 0, 0)
+        self.tiles.setSpacing(0)
         land_lay.addWidget(self.tiles_host)
         self.land_empty = QLabel("Nothing sorted here yet.", self.land_card)
         self.land_empty.setWordWrap(True)
         self.land_empty.setTextFormat(Qt.TextFormat.RichText)
-        self.land_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.land_empty.setContentsMargins(12, 18, 12, 18)
+        self.land_empty.setAlignment(Qt.AlignmentFlag.AlignLeft)
+        self.land_empty.setContentsMargins(2, 4, 2, 4)
         self.land_empty.setObjectName("Muted")
         land_lay.addWidget(self.land_empty)
         lay.addWidget(self.land_card)
 
         # Subfolders
-        self.sub_card, sub_lay = _card(body)
+        self.sub_card, sub_lay = _card(body, "Section")
+        sub_head = QHBoxLayout()
         sub_title = QLabel("Folders inside", self.sub_card)
-        sub_title.setObjectName("CardTitle")
-        sub_lay.addWidget(sub_title)
+        sub_title.setObjectName("SectionLabel")
+        sub_head.addWidget(sub_title)
+        sub_head.addStretch(1)
+        self.btn_new_inside = _quiet_button("New folder inside…", "Make a folder inside this one", self.sub_card, "LinkButton")
+        self.btn_new_inside.clicked.connect(lambda: self.tab.new_folder(self.path))
+        sub_head.addWidget(self.btn_new_inside)
+        sub_lay.addLayout(sub_head)
         self.sub_host = QWidget(self.sub_card)
-        self.subs = FlowLayout(self.sub_host, spacing=8)
+        self.subs = FlowLayout(self.sub_host, spacing=4)
         sub_lay.addWidget(self.sub_host)
         lay.addWidget(self.sub_card)
 
@@ -1094,7 +1191,7 @@ class _FolderPage(QWidget):
         self.more_btn = _quiet_button("▸  More options", "Show more options for this folder", body, "Disclosure")
         self.more_btn.clicked.connect(self._toggle_more)
         lay.addWidget(self.more_btn, 0, Qt.AlignmentFlag.AlignLeft)
-        self.more, more_lay = _card(body)
+        self.more, more_lay = _card(body, "Section")
         auto_row = QHBoxLayout()
         auto_lbl = QLabel("Sort files here automatically", self.more)
         auto_row.addWidget(auto_lbl, 1)
@@ -1115,8 +1212,6 @@ class _FolderPage(QWidget):
         btn_skip.clicked.connect(self._edit_skip_words)
         btn_adv = _quiet_button("Advanced rule…", "Add a rule with PDF words, renaming, size or unzip", self.more)
         btn_adv.clicked.connect(lambda: self.tab.action_requested.emit("folders:new_advanced_rule", self.path))
-        btn_show = _quiet_button("Show in File Explorer", "Open this folder", self.more)
-        btn_show.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self.path))
         self.btn_make_project = _quiet_button(
             "Make this a project…", "Move this folder, with everything inside, into Projects", self.more
         )
@@ -1125,7 +1220,7 @@ class _FolderPage(QWidget):
         btn_proj.clicked.connect(lambda: self.tab.find_projects(self.path))
         btn_rm = _quiet_button("Remove folder…", "Remove this folder. Files inside are kept", self.more, "Danger")
         btn_rm.clicked.connect(lambda: self.tab.remove_folder(self.path))
-        for b in (self.btn_make_project, btn_skip, btn_adv, btn_show, btn_proj, btn_rm):
+        for b in (self.btn_make_project, btn_skip, btn_adv, btn_proj, btn_rm):
             self.more_buttons.addWidget(b)
         self.more.hide()
         lay.addWidget(self.more)
@@ -1177,52 +1272,22 @@ class _FolderPage(QWidget):
         btn.clicked.connect(_open)
         return btn
 
-    def _word(self, text: str) -> QLabel:
-        lbl = QLabel(text, self.sentence_host)
-        lbl.setObjectName("SentenceWord")
-        lbl.setMinimumHeight(32)
-        return lbl
+    def _open_change_menu(self, href: str = "change") -> None:
+        """The sentence's Change link: kinds of files, words in the name, websites."""
+        menu = QMenu(self.sentence_label)
+        if href == "start":
+            self._types_menu(menu)
+        else:
+            self._types_menu(menu.addMenu("Kinds of files"))
+            self._words_menu(menu.addMenu("Words in the name"))
+            self._sites_menu(menu.addMenu("Websites"))
+        menu.exec(QCursor.pos())
 
     def _build_sentence(self, cues: fd.FolderCues) -> None:
-        _clear_layout(self.sentence)
+        self.sentence_label.setText(_folder_sentence(cues, has_extra=bool(fd.extra_rules_for(self.tab.config(), self.path))))
         if cues.is_empty:
-            has_extra = bool(fd.extra_rules_for(self.tab.config(), self.path))
-            self.sentence.addWidget(
-                self._word("Nothing else is sorted here." if has_extra else "Only files you put here yourself.")
-            )
-            start = self._token(
-                "Sort files here automatically…",
-                "Pick file types or words that should land here",
-                self._types_menu,
-                empty=True,
-            )
-            self.sentence.addWidget(start)
-            self.sentence_note.setText("Nothing is moved here on its own. Drag files in, or pick what should land here.")
-            return
-        names, extra = fd.type_names_for(cues.extensions)
-        type_text = _short_type_label(names, extra)
-        type_full = " & ".join(names + extra) if (names or extra) else ""
-        name_text = (
-            "named " + " or ".join(f"“{k}”" for k in cues.keywords) if cues.keywords else "with any name"
-        )
-        from_text = "from " + " or ".join(cues.domains) if cues.domains else "from anywhere"
-        self.sentence.addWidget(self._word("Put"))
-        self.sentence.addWidget(
-            self._token(
-                type_text,
-                f"{type_full}\n\nChoose which kinds of files go here" if type_full != type_text else "Choose which kinds of files go here",
-                self._types_menu,
-                empty=not cues.extensions,
-            )
-        )
-        self.sentence.addWidget(
-            self._token(name_text, "Only files with these words in the name", self._words_menu, empty=not cues.keywords)
-        )
-        self.sentence.addWidget(
-            self._token(from_text, "Only files downloaded from these websites", self._sites_menu, empty=not cues.domains)
-        )
-        self.sentence.addWidget(self._word("in this folder."))
-        if cues.extensions and (cues.keywords or cues.domains):
+            self.sentence_note.setText("Nothing is moved here on its own. Drag files in, or choose what should land here.")
+        elif cues.extensions and (cues.keywords or cues.domains):
             joined = " or ".join(
                 x for x in ("the name matches" if cues.keywords else "", "the website matches" if cues.domains else "") if x
             )
@@ -1230,7 +1295,8 @@ class _FolderPage(QWidget):
         elif cues.keywords and cues.domains:
             self.sentence_note.setText("A file lands here when its name or its website matches.")
         else:
-            self.sentence_note.setText("Click any pill to change it.")
+            self.sentence_note.setText("")
+        self.sentence_note.setVisible(bool(self.sentence_note.text()))
 
     def _cues(self) -> fd.FolderCues:
         return fd.folder_cues(self.tab.config(), self.path)
@@ -1446,15 +1512,22 @@ class _FolderPage(QWidget):
 
         # Subfolders
         _clear_layout(self.subs)
-        for child in arch.children_of(node.id):
-            b = _quiet_button(child.name, f"Open {child.name}", self.sub_host)
-            b.setIcon(make_vector_icon("folder", "#64B5FF", 14))
-            b.clicked.connect(lambda _=False, p=fd.path_of(arch, child): self.tab.select_path(p))
+        children = list(arch.children_of(node.id))
+        for child in children:
+            child_path = fd.path_of(arch, child)
+            missing = self.tab.is_missing(child_path)
+            b = _sub_tile(
+                child.name,
+                f"{child.name}: not in Downloads yet" if missing else f"Open {child.name}",
+                self.sub_host,
+                "folder_dashed" if missing else "folder",
+                "#8E8E93" if missing else "#64B5FF",
+            )
+            b.clicked.connect(lambda _=False, p=child_path: self.tab.select_path(p))
             self.subs.addWidget(b)
-        if node.tier < arch.MAX_TIERS:
-            add = _quiet_button("+ New folder inside", f"Make a folder inside {node.name}", self.sub_host)
-            add.clicked.connect(lambda: self.tab.new_folder(self.path))
-            self.subs.addWidget(add)
+        self.sub_host.setVisible(bool(children))
+        self.btn_new_inside.setVisible(node.tier < arch.MAX_TIERS)
+        self.btn_new_inside.setToolTip(f"Make a folder inside {node.name}")
 
         self.refresh_preview()
         if changed:

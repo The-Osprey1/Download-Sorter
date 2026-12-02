@@ -80,6 +80,23 @@ QFrame#TopStatusBar {
     min-height: 56px;
     max-height: 56px;
 }
+QPushButton#PlaceButton {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: #F5F5F7;
+    font-size: 15px;
+    font-weight: 600;
+    padding: 4px 8px;
+    text-align: left;
+}
+QPushButton#PlaceButton:hover {
+    background-color: #2C2C2E;
+}
+QLabel#SortingLabel {
+    color: #A1A1A6;
+    font-size: 13px;
+}
 QFrame#SegControl {
     background-color: #2C2C2E;
     border: none;
