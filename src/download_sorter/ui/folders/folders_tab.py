@@ -1021,11 +1021,15 @@ class _FolderPage(QWidget):
         btn_adv.clicked.connect(lambda: self.tab.action_requested.emit("folders:new_advanced_rule", self.path))
         btn_show = _quiet_button("Show in File Explorer", "Open this folder", self.more)
         btn_show.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self.path))
+        self.btn_make_project = _quiet_button(
+            "Make this a project…", "Move this folder, with everything inside, into Projects", self.more
+        )
+        self.btn_make_project.clicked.connect(lambda: self.tab.make_project_from(self.path))
         btn_proj = _quiet_button("Find projects inside", "Make projects from files here that belong together", self.more)
         btn_proj.clicked.connect(lambda: self.tab.find_projects(self.path))
         btn_rm = _quiet_button("Remove folder…", "Remove this folder. Files inside are kept", self.more, "Danger")
         btn_rm.clicked.connect(lambda: self.tab.remove_folder(self.path))
-        for b in (btn_skip, btn_adv, btn_show, btn_proj, btn_rm):
+        for b in (self.btn_make_project, btn_skip, btn_adv, btn_show, btn_proj, btn_rm):
             self.more_buttons.addWidget(b)
         self.more.hide()
         lay.addWidget(self.more)
@@ -2128,6 +2132,11 @@ class _UnlistedPage(QWidget):
         )
         self.btn_add.clicked.connect(lambda: self.tab.add_unlisted(self.path))
         add_row.addWidget(self.btn_add)
+        self.btn_project = _quiet_button(
+            "Make this a project…", "Move this folder, with everything inside, into Projects", card
+        )
+        self.btn_project.clicked.connect(lambda: self.tab.make_project_from(self.path))
+        add_row.addWidget(self.btn_project)
         add_row.addStretch(1)
         cl.addLayout(add_row)
         lay.addWidget(card)
@@ -2865,6 +2874,22 @@ class FoldersTab(QWidget):
         """Ask before moving files. Tests replace this."""
         ans = QMessageBox.question(self, title, text)
         return ans == QMessageBox.StandardButton.Yes
+
+    def make_project_from(self, path: str) -> bool:
+        """Turn a folder into a project, after saying what will happen. Undo puts it back."""
+        rel = fd.norm_path(path)
+        leaf = rel.split("\\")[-1]
+        if not fd.can_become_project(self.config(), rel):
+            self.notice.emit(f"“{leaf}” can't become a project.", None)
+            return False
+        text = (
+            f"“{leaf}” moves to Projects › {leaf}, with its files and any folders inside. "
+            f"New downloads with “{leaf}” in their names go there too.\n\n"
+            "Nothing is replaced, and you can undo it."
+        )
+        if not self.confirm(f"Make “{leaf}” a project?", text):
+            return False
+        return self.apply(lambda c: fd.make_project(c, rel))
 
     def add_unlisted(self, path: str) -> None:
         """List a real folder as one of your folders, as it is. Nothing moves."""
@@ -3618,6 +3643,8 @@ class FoldersTab(QWidget):
         if self.is_unlisted(path):
             menu = QMenu(self)
             menu.addAction("Add to my folders").triggered.connect(lambda: self.add_unlisted(path))
+            if fd.can_become_project(self.config(), path):
+                menu.addAction("Make this a project…").triggered.connect(lambda: self.make_project_from(path))
             menu.addAction("Move its files into…").triggered.connect(lambda: self.select_path(path))
             menu.addAction("Show in File Explorer").triggered.connect(
                 lambda: self.action_requested.emit("tree:open_explorer", path)
@@ -3660,9 +3687,7 @@ class FoldersTab(QWidget):
         merge_menu.setEnabled(bool(merges))
         menu.addSeparator()
         if fd.can_become_project(cfg, path):
-            menu.addAction("Make it a project").triggered.connect(
-                lambda: self.apply(lambda c: fd.make_project(c, path))
-            )
+            menu.addAction("Make this a project…").triggered.connect(lambda: self.make_project_from(path))
         menu.addAction("Find projects inside").triggered.connect(lambda: self.find_projects(path))
         menu.addAction("Show in File Explorer").triggered.connect(lambda: self.action_requested.emit("tree:open_explorer", path))
         menu.addSeparator()

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Make this a project** works on any folder: a folder you fill by hand, one with folders inside, or a real folder in Downloads that isn't set up. It's on the folder page under More options and in the right-click menu. The app asks first, then moves the whole folder, with its files and the folders inside, to Projects › name. New downloads with the folder's name (or the words it already sorted by) go there too, and Undo puts it back.
+
 ## [4.0.0-beta.7] - 2026-12-02
 
 ### Changed

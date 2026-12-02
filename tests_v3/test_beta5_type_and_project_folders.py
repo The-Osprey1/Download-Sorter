@@ -113,7 +113,7 @@ def test_word_folders_can_become_projects_and_their_files_move_along() -> None:
     assert fd.find_node(fd.working_architecture(change.config), "Drone") is None
     # Files already there keep their place: no type folders until asked.
     assert _dest(change.config, "drone_arm.stl") == "Projects\\Drone"
-    assert not fd.can_become_project(change.config, "Images")
+    assert not fd.can_become_project(change.config, "Projects\\Drone")
 
 
 def test_folders_inside_projects_are_not_offered_as_type_folders() -> None:

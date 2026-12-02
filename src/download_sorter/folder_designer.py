@@ -895,39 +895,56 @@ def set_project_done(cfg: Config, path: str, done: bool) -> Change:
 
 
 def can_become_project(cfg: Config, path: str) -> bool:
-    """True for a folder outside Projects that catches files by words in their names."""
-    if in_projects_area(path):
+    """True for any folder outside Projects that isn't one the app keeps for itself.
+
+    It may be one of your folders or a real folder in Downloads the settings don't list.
+    """
+    clean = norm_path(path)
+    if not clean or in_projects_area(clean):
         return False
-    arch = working_architecture(cfg)
-    node = find_node(arch, path)
-    return node is not None and bool(node.keywords) and not arch.children_of(node.id)
+    from download_sorter.fs_ops import DUPLICATES_DIR
+
+    top = clean.split("\\")[0]
+    if _same(top, DUPLICATES_DIR) or top.startswith((".", "$", "~")):
+        return False
+    if _same(clean, cfg.default_folder):
+        return False
+    return True
 
 
 def make_project(cfg: Config, path: str) -> Change:
-    """Turn a folder that catches files by name into a project in the Projects folder.
+    """Turn a folder into a project in the Projects folder.
 
-    Its files move along to ``Projects\\<name>``, and the move can be undone.
+    The whole folder moves to ``Projects\\<name>`` on disk, with its files and the
+    folders inside, and the move can be undone. The project catches new files by the
+    words the folder already sorted by, or else by the folder's own name. Folders
+    inside it keep only what is in them: they stop catching file types of their own.
     """
     from download_sorter.fixes import FixError
     from download_sorter.fixes import add_project as _add
-
-    if not can_become_project(cfg, path):
-        raise DesignerError("Only a folder that catches files by words in their names can become a project.")
-    arch = working_architecture(cfg)
-    node = find_node(arch, path)
-    assert node is not None
-    old_path = path_of(arch, node)
     from download_sorter.fixes import word_strength
 
-    words = [w for w in node.keywords if word_strength(w) >= 3]
+    if not can_become_project(cfg, path):
+        raise DesignerError("This folder can't become a project.")
+    arch = working_architecture(cfg)
+    node = find_node(arch, path)
+    old_path = path_of(arch, node) if node is not None else norm_path(path)
+    name = old_path.split("\\")[-1]
+    words = [w for w in (node.keywords if node is not None else []) if word_strength(w) >= 3]
+    if not words:
+        if word_strength(name) < 3:
+            raise DesignerError(
+                f"“{name}” is too short to find files by. Rename it to three letters or more first."
+            )
+        words = [name]
     try:
-        work, project = _add(copy.deepcopy(cfg), node.name, words)
+        work, project = _add(copy.deepcopy(cfg), name, words)
     except FixError as exc:
         raise DesignerError(str(exc)) from exc
     # Files already inside keep their place in the project, without type folders.
     work.projects[-1].by_type = False
     if find_node(arch, project.folder) is not None:
-        raise DesignerError(f"Projects already has a folder called “{node.name}”.")
+        raise DesignerError(f"Projects already has a folder called “{name}”.")
     new_path = norm_path(project.folder)
     word_set = {w.lower() for w in words}
     kept: list[Rule] = []
@@ -941,11 +958,30 @@ def make_project(cfg: Config, path: str) -> Change:
         r.destination = _rewrite(r.destination, old_path, new_path)
         kept.append(r)
     work.rules = kept
-    arch.remove_node(node.id)
-    arch.ensure_path_chain(project.folder, is_custom=True)
+    for p in work.projects[:-1]:
+        p.folder = _rewrite(p.folder, old_path, new_path)
+    work.kept_name_folders = [_rewrite(k, old_path, new_path) for k in work.kept_name_folders]
+    inside = arch.children_of(node.id) if node is not None else []
+    if node is not None and inside:
+        # Bring the folders inside along: the project keeps them, as plain folders.
+        for sub in arch.descendants_of(node.id):
+            sub.extensions, sub.keywords, sub.domains, sub.exclude_keywords = [], [], [], []
+            sub.premade_key = MANUAL_KEY
+        node.extensions, node.keywords, node.domains, node.exclude_keywords = [], [], [], []
+        node.premade_key = ""
+        home = arch.ensure_path_chain(PROJECTS_FOLDER, is_custom=True)
+        if home is None or not arch.reparent_node(node.id, home.id):
+            raise DesignerError(f"“{name}” has too many folders inside to fit in Projects.")
+    else:
+        if node is not None:
+            arch.remove_node(node.id)
+        arch.ensure_path_chain(project.folder, is_custom=True)
+    message = f"“{project.name}” is now a project"
+    if inside:
+        message += ", with its folders inside"
     return Change(
         _compile(arch, work),
-        f"“{project.name}” is now a project",
+        message,
         project_move=(old_path, new_path),
         selected_path=new_path,
     )
