@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 import math
 import os
 import random
@@ -928,6 +929,49 @@ def _draw_party_shades(p: QPainter) -> None:
     p.drawLine(QPointF(41.5, 35.8), QPointF(43.8, 37.9))
 
 
+def _draw_night_cap(p: QPainter) -> None:
+    """Night Owl: a floppy starry nightcap that droops to the side, with a pom-pom."""
+    cap = QPainterPath()
+    cap.moveTo(17, 14)
+    cap.quadTo(20, 2, 36, 2.5)
+    cap.quadTo(52, 3, 57, 13)
+    cap.quadTo(59, 18, 56.5, 21)
+    cap.quadTo(52, 11, 45, 14)
+    cap.closeSubpath()
+    p.setPen(_round_pen("#1C2E5A", 1.0))
+    p.setBrush(QColor("#2B3A8C"))
+    p.drawPath(cap)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#FFD60A"))
+    for sx, sy, r in ((27, 8, 1.3), (36, 6, 1.0), (44, 9, 1.2), (51, 12, 0.9)):
+        p.drawEllipse(QPointF(sx, sy), r, r)
+    p.setBrush(QColor("#F5F5F7"))
+    p.drawRoundedRect(QRectF(15.5, 11.5, 31, 4.5), 2.2, 2.2)
+    p.drawEllipse(QPointF(57, 22.5), 3.4, 3.4)
+
+
+def _draw_space_helmet(p: QPainter) -> None:
+    """Space Cadet: a round glass helmet with a shine and a little antenna."""
+    p.setPen(_round_pen("#C7C7CC", 1.4))
+    p.drawLine(QPointF(32, 4.5), QPointF(32, 0.8))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#FF375F"))
+    p.drawEllipse(QPointF(32, 1.6), 1.6, 1.6)
+    p.setPen(QPen(QColor(230, 245, 255, 220), 1.6))
+    p.setBrush(QColor(140, 200, 255, 46))
+    p.drawEllipse(QPointF(32, 33), 29.5, 29.0)
+    p.setPen(_round_pen("#FFFFFF", 2.0))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    shine = QPainterPath()
+    shine.moveTo(12, 24)
+    shine.quadTo(15, 13, 25, 9)
+    p.drawPath(shine)
+    # The collar ring where the helmet meets the suit.
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#AEAEB2"))
+    p.drawRoundedRect(QRectF(13, 57.5, 38, 5), 2.5, 2.5)
+
+
 def _draw_skin_behind(p: QPainter, skin_id: str) -> None:
     """Parts of a look that sit behind Sorty's body (the Stunt Star cape)."""
     if skin_id != "stunt":
@@ -992,6 +1036,10 @@ def _draw_skin_front(p: QPainter, skin_id: str, *, party_mode: bool) -> None:
             tail.moveTo(*a)
             tail.quadTo(QPointF(*b), QPointF(*c))
             p.drawPath(tail)
+    elif skin_id == "owl" and not party_mode:
+        _draw_night_cap(p)
+    elif skin_id == "rocket" and not party_mode:
+        _draw_space_helmet(p)
     elif skin_id == "school":
         collar = QPainterPath()
         collar.moveTo(8.8, 43)
@@ -1090,6 +1138,11 @@ class SortyMascotWidget(QWidget):
 
     clicked = Signal(str)
     easter_egg_triggered = Signal()
+    # A secret found on Sorty himself: "owl" (a click late at night) or
+    # "rocket" (holding him down). Only a Sorty with ``hidden_eggs`` set sends it.
+    secret_found = Signal(str)
+    HOLD_MS = 3000
+    NIGHT_HOURS = range(0, 4)  # midnight to 4 AM
 
     POSES = (
         "smart",
@@ -1138,6 +1191,10 @@ class SortyMascotWidget(QWidget):
         self._click_timestamps: list[float] = []
         self._tip_index = -1
         self._skin: str | None = None  # None: wear the look picked in Settings
+        self.hidden_eggs = False
+        self._owl_seen = False  # the night owl comes out once per run
+        self._holding = False
+        self._hold_clock = QElapsedTimer()
         _LIVE_SORTIES.add(self)
         self.setFixedSize(size, size)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1191,6 +1248,15 @@ class SortyMascotWidget(QWidget):
         self._party_timer = QTimer(self)
         self._party_timer.setSingleShot(True)
         self._party_timer.timeout.connect(self._end_party_mode)
+
+        # Press and hold: Sorty rumbles more and more, then blasts off.
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.setInterval(self.HOLD_MS)
+        self._hold_timer.timeout.connect(self._on_held)
+        self._rumble_timer = QTimer(self)
+        self._rumble_timer.setInterval(33)
+        self._rumble_timer.timeout.connect(self.update)
 
     @property
     def pose(self) -> str:
@@ -1341,6 +1407,11 @@ class SortyMascotWidget(QWidget):
             self.clicked.emit(secret)
             return secret
 
+        if self.hidden_eggs and not self._owl_seen and self._hour() in self.NIGHT_HOURS:
+            self._owl_seen = True
+            self.secret_found.emit("owl")
+            return "owl"
+
         self._tip_index = (self._tip_index + 1) % len(self.SORTY_TIPS)
         tip = self.SORTY_TIPS[self._tip_index]
         if self._pose != "sleeping" and not self._party_mode:
@@ -1355,10 +1426,43 @@ class SortyMascotWidget(QWidget):
         self.clicked.emit(tip)
         return tip
 
+    @staticmethod
+    def _hour() -> int:
+        return datetime.now().hour
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.trigger_cute_tip()
+            if self.hidden_eggs:
+                self._holding = True
+                self._hold_clock.start()
+                self._hold_timer.start()
+                if animations_enabled():
+                    self._rumble_timer.start()
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._stop_hold()
+        super().mouseReleaseEvent(event)
+
+    def _stop_hold(self) -> None:
+        self._holding = False
+        self._hold_timer.stop()
+        self._rumble_timer.stop()
+        self.update()
+
+    def _on_held(self) -> None:
+        """Held for three seconds: lift off."""
+        self._stop_hold()
+        self.secret_found.emit("rocket")
+
+    def _rumble(self) -> tuple[float, float]:
+        """How far Sorty shakes while he is held, growing until lift-off."""
+        if not self._holding or not self._hold_clock.isValid():
+            return 0.0, 0.0
+        ms = float(self._hold_clock.elapsed())
+        power = max(0.0, min(1.0, (ms - 500.0) / (self.HOLD_MS - 500.0)))
+        return 1.3 * power * math.sin(ms / 17.0), 0.8 * power * math.sin(ms / 23.0)
 
     def _step(self) -> None:
         self._tick = (self._tick + 1) % 3000
@@ -1385,6 +1489,7 @@ class SortyMascotWidget(QWidget):
             self._blink_timer.start()
 
     def hideEvent(self, event) -> None:
+        self._stop_hold()
         if self._blink_timer.isActive():
             self._blink_timer.stop()
         if self._blink_end_timer.isActive():
@@ -1416,6 +1521,9 @@ class SortyMascotWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.save()
         p.scale(width / 64.0, height / 64.0)
+        if self._holding:
+            dx, dy = self._rumble()
+            p.translate(dx, dy)
 
         # Static calm Y at rest; gentle 2px settle on pose change; playful hop+tilt on click/party
         settle = math.sin(self._pose_prog * math.pi) * -2.0 if self._pose_prog < 1.0 else 0.0
