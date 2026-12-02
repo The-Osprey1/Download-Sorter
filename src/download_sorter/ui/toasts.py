@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 from download_sorter.ui.appearance import qcolor
+from download_sorter.ui.motion import animations_enabled
 
 
 CATEGORY_COLORS: dict[str, str] = {
@@ -628,9 +629,17 @@ class ToastNotification(QFrame):
         self.show()
         self.raise_()
 
-        self.art_widget.start_entrance()
         if not self.is_duplicate:
             self.sorty.celebrate(1800)
+        self._step_clock.start()
+        self._tick_timer.start()
+        self._hard_timeout_timer.start(self._duration_ms + 250)
+        if not animations_enabled():
+            # Windows' "Animation effects" is off: appear in place, nothing slides.
+            self.move(target)
+            self.setWindowOpacity(1.0)
+            return
+        self.art_widget.start_entrance()
 
         group = QParallelAnimationGroup(self)
         pos_anim = QPropertyAnimation(self, b"pos", group)
@@ -651,15 +660,14 @@ class ToastNotification(QFrame):
         self._slide_group = group
         group.start()
 
-        self._step_clock.start()
-        self._tick_timer.start()
-        self._hard_timeout_timer.start(self._duration_ms + 250)
-
     def move_to_slot(self, slot: int) -> None:
         self._slot = max(0, int(slot))
         if self._closing:
             return
         target = self._anchor_top_right(self._slot)
+        if not animations_enabled():
+            self.move(target)
+            return
         anim = QPropertyAnimation(self, b"pos", self)
         anim.setDuration(220)
         anim.setStartValue(self.pos())

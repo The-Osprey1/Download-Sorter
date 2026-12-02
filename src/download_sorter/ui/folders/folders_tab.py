@@ -65,7 +65,7 @@ from download_sorter import folder_designer as fd
 from download_sorter.config import Config
 from download_sorter.fs_ops import DUPLICATES_DIR
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
-from download_sorter.ui.motion import crossfade_stacked_widget, fade_in, make_vector_icon
+from download_sorter.ui.motion import animations_enabled, crossfade_stacked_widget, fade_in, make_vector_icon
 from download_sorter.ui.settings_widgets import MacToggle
 from download_sorter.ui.workers import run_async
 from download_sorter.ui.folders.tidy_review import TidyReviewDialog, folder_menu
@@ -629,7 +629,7 @@ class _FolderTree(QTreeWidget):
             self.setStyle(fusion)
         self.setHeaderHidden(True)
         self.setIndentation(16)
-        self.setAnimated(True)
+        self.setAnimated(animations_enabled())  # folders open in place when Windows' animations are off
         # Top rows are the section headings; folders sit one step in, under them.
         self.setRootIsDecorated(False)
         self.setUniformRowHeights(False)
@@ -3624,6 +3624,55 @@ class FoldersTab(QWidget):
                 self.show_page(PAGE_FOLDER)
 
         run_async(_work, _done, lambda err: self.notice.emit(f"Could not look inside “{leaf}”: {err}", None), parent=self)
+
+    def run_welcome(
+        self,
+        *,
+        change_folder: Callable[[], str] | None = None,
+        add_to_chrome: Callable[[], None] | None = None,
+    ) -> None:
+        """First launch: the three-step welcome, then use the existing folders that were ticked."""
+        from download_sorter.architecture import scan_existing_folders
+        from download_sorter.ui.welcome import WelcomeSheet
+
+        root = self.service.watch_root
+
+        def _work() -> dict[str, Any]:
+            res = scan_existing_folders(root)
+            try:
+                loose = sum(1 for p in root.iterdir() if p.is_file() and not p.name.startswith("."))
+            except OSError:
+                loose = 0
+            return {"scan": res, "loose": loose}
+
+        def _done(res: dict[str, Any]) -> None:
+            scanned = res["scan"]["architecture"]
+            new = fd.new_folders_in(self.config(), scanned)
+            sheet = WelcomeSheet(
+                str(root),
+                [(_crumb(p), p) for p in new],
+                int(res["loose"]),
+                change_folder=change_folder,
+                add_to_chrome=add_to_chrome,
+                parent=self.window(),
+            )
+            sheet.exec()
+            if sheet.folder_changed:
+                QTimer.singleShot(0, self.use_existing_folders)
+            else:
+                chosen = sheet.chosen_folders()
+                if chosen and self.apply(lambda cfg: fd.adopt_existing_folders(cfg, scanned, chosen)):
+                    self._selected = chosen[0]
+                    self.show_page(PAGE_FOLDER)
+            if sheet.wants_chrome and add_to_chrome is not None:
+                QTimer.singleShot(0, add_to_chrome)
+
+        run_async(
+            _work,
+            _done,
+            lambda err: self.notice.emit(f"Could not read your Downloads: {err}", None),
+            parent=self,
+        )
 
     def use_existing_folders(self, when_none: str = "") -> None:
         """Offer the folders already in Downloads as sorting folders. Nothing moves.

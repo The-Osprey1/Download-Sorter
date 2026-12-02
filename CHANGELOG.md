@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Make this a project** works on any folder: a folder you fill by hand, one with folders inside, or a real folder in Downloads that isn't set up. It's on the folder page under More options and in the right-click menu. The app asks first, then moves the whole folder, with its files and the folders inside, to Projects › name. New downloads with the folder's name (or the words it already sorted by) go there too, and Undo puts it back.
 
+- **Light mode (`ui/appearance.py`).** The app follows Windows' light or dark setting, or you pick Light or Dark in Settings › General › Look. It switches straight away. Every screen gets its light version from one rule, so the two can't drift apart.
+- **A three-step welcome (`ui/welcome.py`).** A first launch now says hello, shows the folder being kept tidy (with a way to pick another), offers the folders already in Downloads with ticks, and ends with how many files are waiting for Tidy and the optional Chrome helper. Nothing moves until you say so.
+
+### Changed
+- **One slim toolbar.** The header is one 56 px bar with the app's status, Folders | Activity | Settings in the middle, and the actions on the right. The version shows once, at the bottom. The progress card is one line with a thin bar, never shows "Preparing…" under a finished bar, and the start-up folder check only shows in the status line.
+- **Folders not made yet fold into one sidebar row.** When two or more top folders aren't in Downloads yet, they sit under one "Not made yet" row with their count and **Create all**, so the folders you really have stay in view. Each folder page has a line under its name: how many files are inside and how many are waiting.
+- **The file tester puts a tick or a cross in front of each reason**, so you can see what won and what stepped aside.
+- **Activity starts with the last change and one button to undo it**, then the list of recent changes, then what is still in Downloads. A Tidy that went to many folders says where, like "4 to Documents, 3 to Images".
+- **Friendlier empty states** on folder pages and in Activity.
+- **Reduced motion.** With Windows' "Animation effects" off, notices appear in place and folders open without sliding.
+
 ### Fixed
 - **Testers on a beta or release candidate are offered the final release (`update_check.version_key`).** The update check compared only the three numbers, so 4.0.0 looked the same as 4.0.0-beta.7 and nobody on a 4.0 beta would ever be told about 4.0.0. A test version now counts as older than its final release, in the order alpha, beta, rc, then the release. Downloaded installers are now matched with their test label too (`updater.clean_old_downloads`), so a saved `v4.0.0-beta.7` installer is cleared once you run 4.0.0-beta.7.
 - **A test tag can no longer become the release everyone is offered (`.github/workflows/release.yml`).** A tag such as `v4.0.0-rc.1` is now always published as a pre-release and never marked Latest, so 3.6.1 users are not offered it. Before, that needed the `RELEASE_AS_PRERELEASE` setting to be remembered every time.

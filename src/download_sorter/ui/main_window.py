@@ -5000,10 +5000,21 @@ class MainWindow(QMainWindow):
         """
         self.complete_walkthrough()
         self.tabs.setCurrentWidget(self.folders_tab)
-        self.folders_tab.use_existing_folders(
-            when_none="New downloads are sorted by type. Add your own folders here, or open the Guide."
+        self.folders_tab.run_welcome(
+            change_folder=self._welcome_change_folder,
+            add_to_chrome=self.open_chrome_setup,
         )
         return True
+
+    def _welcome_change_folder(self) -> str:
+        """Welcome › Use a different folder: pick it and save it now. Returns the folder, or ''."""
+        chosen = QFileDialog.getExistingDirectory(self, "Choose a folder to keep tidy", str(self.service.watch_root))
+        if not chosen:
+            return ""
+        self._refresh_settings_fields()
+        self.edit_watch_folder.setText(chosen)
+        self._autosave_settings()
+        return chosen
 
     def _maybe_show_first_run_walkthrough(self) -> None:
         if self._first_run_prompted or os.environ.get("PYTEST_CURRENT_TEST"):
