@@ -42,7 +42,7 @@ QDialog#WalkthroughModal {
 
 /* === TYPOGRAPHY & PILLS === */
 QLabel#AppTitle {
-    font-size: 17px;
+    font-size: 14px;
     font-weight: 600;
     color: #F5F5F7;
 }
@@ -73,14 +73,35 @@ QLabel#MonoPath {
 
 /* === UNIFIED TOOLBAR & SURFACE CARDS === */
 QFrame#TopStatusBar {
-    background: qlineargradient(
-        x1: 0, y1: 0, x2: 0, y2: 1,
-        stop: 0 #222225,
-        stop: 0.08 #1C1C1E,
-        stop: 1 #1C1C1E
-    );
-    border: 1px solid #2C2C2E;
-    border-radius: 14px;
+    background-color: #1C1C1E;
+    border: none;
+    border-bottom: 1px solid #2C2C2E;
+    border-radius: 0px;
+    min-height: 56px;
+    max-height: 56px;
+}
+QFrame#SegControl {
+    background-color: #2C2C2E;
+    border: none;
+    border-radius: 9px;
+}
+QPushButton#SegButton {
+    background: transparent;
+    color: #A1A1A6;
+    border: none;
+    border-radius: 7px;
+    padding: 5px 16px;
+    font-weight: 500;
+    min-height: 20px;
+}
+QPushButton#SegButton:hover:!checked {
+    color: #F5F5F7;
+}
+QPushButton#SegButton:checked {
+    background-color: #111113;
+    border: 1px solid #3A3A3C;
+    color: #F5F5F7;
+    font-weight: 600;
 }
 QFrame#RibbonDivider {
     background-color: #2C2C2E;

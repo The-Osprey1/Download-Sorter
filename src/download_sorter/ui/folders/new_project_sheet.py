@@ -16,7 +16,7 @@ from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
 from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter import project_finder as pf
@@ -291,7 +292,7 @@ class NewProjectSheet(QDialog):
         if ticked is None:
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             for col in range(3):
-                item.setForeground(col, QColor("#8E8E93"))
+                item.setForeground(col, qcolor("#8E8E93"))
         else:
             item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(0, Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
@@ -342,7 +343,7 @@ class NewProjectSheet(QDialog):
         font = QFont(self.found.font())
         font.setBold(True)
         gap.setFont(0, font)
-        gap.setForeground(0, QColor("#AEAEB2"))
+        gap.setForeground(0, qcolor("#AEAEB2"))
         self.found.addTopLevelItem(gap)
         gap.setFirstColumnSpanned(True)  # only works once the row is in the list
 

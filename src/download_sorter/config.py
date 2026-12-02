@@ -636,6 +636,8 @@ class Config:
     check_for_updates: bool = True
     # Sorty's short opening animation when the app is opened by hand.
     startup_animation: bool = True
+    # Light or dark: "system" follows Windows, or "light" / "dark".
+    appearance: str = "system"
     # Sorty's Easter eggs found so far, the look Sorty wears, and the hidden
     # Customization section (opens after the first secret).
     found_eggs: list[str] = field(default_factory=list)
@@ -683,6 +685,8 @@ class Config:
         self.tutorial_completed = bool(self.tutorial_completed)
         self.check_for_updates = bool(self.check_for_updates)
         self.startup_animation = bool(self.startup_animation)
+        if self.appearance not in ("system", "light", "dark"):
+            self.appearance = "system"
         from download_sorter.sorty_skins import normalize_eggs, normalize_skin
 
         self.found_eggs = normalize_eggs(self.found_eggs)
@@ -816,6 +820,7 @@ class Config:
             "tutorial_completed": self.tutorial_completed,
             "check_for_updates": self.check_for_updates,
             "startup_animation": self.startup_animation,
+            "appearance": self.appearance,
             "found_eggs": list(self.found_eggs),
             "sorty_skin": self.sorty_skin,
             "customization_seen": self.customization_seen,
@@ -863,6 +868,7 @@ class Config:
             tutorial_completed=data.get("tutorial_completed", False),
             check_for_updates=data.get("check_for_updates", True),
             startup_animation=bool(data.get("startup_animation", True)),
+            appearance=str(data.get("appearance") or "system"),
             found_eggs=list(data.get("found_eggs") or []),
             sorty_skin=str(data.get("sorty_skin") or "classic"),
             customization_seen=bool(data.get("customization_seen", False)),

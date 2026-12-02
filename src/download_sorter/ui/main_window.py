@@ -17,7 +17,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
 from download_sorter.about import __version__
 from download_sorter.chrome_bridge import (
     EXTENSION_ID as CHROME_EXTENSION_ID,
@@ -1024,7 +1025,7 @@ class WalkthroughDialog(QDialog):
         shadow = QGraphicsDropShadowEffect(container)
         shadow.setBlurRadius(32)
         shadow.setOffset(0, 10)
-        shadow.setColor(QColor(0, 0, 0, 165))
+        shadow.setColor(qcolor(0, 0, 0, 165))
         container.setGraphicsEffect(shadow)
         outer.addWidget(container)
 
@@ -1494,16 +1495,16 @@ class DuplicateManagerDialog(QDialog):
             orig_abs = str(entry.get("existing_path") or "").strip()
             orig_item = QTableWidgetItem(orig_rel if orig_rel else "— (not matched)")
             orig_item.setToolTip(orig_abs if orig_abs else "No matching older file found inside Downloads")
-            orig_item.setForeground(QColor("#64D2FF" if orig_rel else "#636366"))
+            orig_item.setForeground(qcolor("#64D2FF" if orig_rel else "#636366"))
             self.tbl_dups.setItem(idx, 2, orig_item)
 
             sub_item = QTableWidgetItem(str(entry["subfolder"]))
-            sub_item.setForeground(QColor("#8E8E93"))
+            sub_item.setForeground(qcolor("#8E8E93"))
             self.tbl_dups.setItem(idx, 3, sub_item)
 
             ts = datetime.fromtimestamp(float(entry["mtime"])).strftime("%Y-%m-%d %H:%M")
             ts_item = QTableWidgetItem(ts)
-            ts_item.setForeground(QColor("#8E8E93"))
+            ts_item.setForeground(qcolor("#8E8E93"))
             self.tbl_dups.setItem(idx, 4, ts_item)
 
             sz_item = QTableWidgetItem(_format_bytes(int(entry["size_bytes"])))
@@ -1826,11 +1827,15 @@ class MainWindow(QMainWindow):
 
         central = QWidget(self)
         self.setCentralWidget(central)
-        root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(20, 16, 20, 14)
-        root_layout.setSpacing(14)
-
-        root_layout.addWidget(self._build_header())
+        outer_layout = QVBoxLayout(central)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.setSpacing(0)
+        # One slim toolbar across the top: name and status, the three sections, actions.
+        outer_layout.addWidget(self._build_header())
+        root_layout = QVBoxLayout()
+        root_layout.setContentsMargins(16, 12, 16, 10)
+        root_layout.setSpacing(10)
+        outer_layout.addLayout(root_layout, 1)
 
         self.banner = AnimatedBanner(self)
         root_layout.addWidget(self.banner)
@@ -1860,6 +1865,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.folders_tab, make_vector_icon("folder", "#F5F5F7", 15), "Folders")
         self.tabs.addTab(self._home_tab, make_vector_icon("home", "#8E8E93", 15), "Activity")
         self.tabs.addTab(self._settings_tab, make_vector_icon("settings", "#8E8E93", 15), "Settings")
+        # The toolbar's segmented control switches sections; the tab bar itself is hidden.
+        self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self._sync_header_for_tab()  # the header is built before the tabs; sync it now too
         root_layout.addWidget(self.tabs, 1)
@@ -1888,10 +1895,10 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> AnimatedRibbon:
         bar = AnimatedRibbon(self)
         row = QHBoxLayout(bar)
-        row.setContentsMargins(16, 10, 16, 10)
-        row.setSpacing(12)
+        row.setContentsMargins(14, 6, 14, 6)
+        row.setSpacing(10)
 
-        self.header_mascot = SortyMascotWidget(size=42, parent=bar)
+        self.header_mascot = SortyMascotWidget(size=34, parent=bar)
         self.header_mascot.setToolTip("Click Sorty for a tip & cute animation!")
         self.header_mascot.clicked.connect(self._on_sorty_clicked)
         self.header_mascot.easter_egg_triggered.connect(self.trigger_easter_egg)
@@ -1918,10 +1925,10 @@ class MainWindow(QMainWindow):
         # Hidden in a narrow window (see resizeEvent); the dot and the Auto-Sort
         # button say the same thing.
         self.lbl_status_badge.setMinimumWidth(1)
+        # The version shows once, at the bottom of the window.
+        self.lbl_version_badge.setVisible(False)
+        self.lbl_status_badge.setVisible(False)
         brand_top.addWidget(title)
-        brand_top.addWidget(self.lbl_version_badge)
-        brand_top.addWidget(self.lbl_status_dot)
-        brand_top.addWidget(self.lbl_status_badge)
         brand_top.addStretch(1)
         brand_col.addLayout(brand_top)
 
@@ -1944,10 +1951,14 @@ class MainWindow(QMainWindow):
             "QPushButton:hover { color: #64D2FF; }"
         )
         self.btn_watch_switcher.clicked.connect(self._open_watch_switcher_menu)
+        watch_row.addWidget(self.lbl_status_dot)
         watch_row.addWidget(self.lbl_watch_path, 1)
         watch_row.addWidget(self.btn_watch_switcher)
         brand_col.addLayout(watch_row)
         row.addLayout(brand_col, 1)
+
+        row.addWidget(self._build_section_switcher(bar), 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addStretch(1)
 
         self.btn_pause = CollapsibleRibbonBtn(
             "Auto-Sort: ON",
@@ -2565,6 +2576,23 @@ class MainWindow(QMainWindow):
             )
         )
         lay_gen.addWidget(card_folders)
+
+        card_look = SettingCard("Look")
+        self.combo_appearance = QComboBox()
+        self.combo_appearance.addItem("Match Windows", "system")
+        self.combo_appearance.addItem("Light", "light")
+        self.combo_appearance.addItem("Dark", "dark")
+        self.combo_appearance.setAccessibleName("Appearance")
+        self.combo_appearance.activated.connect(lambda _i: self._on_appearance_changed())
+        card_look.add_row(
+            SettingRow(
+                "Appearance",
+                "Light or dark. Match Windows follows the colour mode in Windows Settings.",
+                controls=self.combo_appearance,
+                search_words="light dark theme mode colour color appearance",
+            )
+        )
+        lay_gen.addWidget(card_look)
 
         card_win = SettingCard("With Windows")
         self.chk_startup = MacToggle()
@@ -3297,7 +3325,32 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Refresh & Actions
     # ------------------------------------------------------------------
+    def _build_section_switcher(self, parent: QWidget) -> QFrame:
+        """Folders | Activity | Settings, as one segmented control in the toolbar."""
+        seg = QFrame(parent)
+        seg.setObjectName("SegControl")
+        lay = QHBoxLayout(seg)
+        lay.setContentsMargins(3, 3, 3, 3)
+        lay.setSpacing(2)
+        self._section_group = QButtonGroup(seg)
+        self._section_group.setExclusive(True)
+        self.section_buttons: list[QPushButton] = []
+        for i, name in enumerate(("Folders", "Activity", "Settings")):
+            btn = QPushButton(name, seg)
+            btn.setObjectName("SegButton")
+            btn.setCheckable(True)
+            btn.setChecked(i == 0)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"Show {name}")
+            btn.clicked.connect(lambda _=False, idx=i: self.tabs.setCurrentIndex(idx))
+            self._section_group.addButton(btn, i)
+            self.section_buttons.append(btn)
+            lay.addWidget(btn)
+        return seg
+
     def _on_tab_changed(self, index: int) -> None:
+        for i, btn in enumerate(getattr(self, "section_buttons", [])):
+            btn.setChecked(i == index)
         for i, icon_name in enumerate(self._tab_icon_names):
             col = "#F5F5F7" if i == index else "#8E8E93"
             self.tabs.setTabIcon(i, make_vector_icon(icon_name, col, 15))
@@ -3642,6 +3695,7 @@ class MainWindow(QMainWindow):
         *,
         pass_progress: bool = False,
         finish_text: str = "Done",
+        quiet: bool = False,
     ) -> None:
         """Run a file-moving service call off the GUI thread, then ``on_done(result)``.
 
@@ -3653,19 +3707,24 @@ class MainWindow(QMainWindow):
             return
         self._action_running = True
         self.header_mascot.set_working(True, mode="scanning")
-        self.progress_hud.start(busy_text, detail="Preparing...", total=0)
+        if not quiet:  # a quick check at start-up only says so in the status line
+            self.progress_hud.start(busy_text, detail="", total=0)
         self.lbl_footer.setText(busy_text)
 
         def _on_progress(done: int, total: int, label: str) -> None:
             if total > 0:
                 self.header_mascot.set_working(True, mode="working")
                 self._sorty_tosses_file(label)
-            self.progress_hud.update_progress(done, total, label)
+            if not quiet:
+                self.progress_hud.update_progress(done, total, label)
 
         def _finished(result: Any) -> None:
             self._action_running = False
             self._restore_mascot_resting()
-            self.progress_hud.finish(finish_text, kind="success")
+            if not quiet:
+                self.progress_hud.finish(finish_text, kind="success")
+            elif self.lbl_footer.text() == busy_text:
+                self.lbl_footer.setText(finish_text)
             on_done(result)
 
         def _failed(message: str) -> None:
@@ -3905,6 +3964,7 @@ class MainWindow(QMainWindow):
         self.chk_notifications.setChecked(cfg.notifications_enabled)
         self.chk_check_updates.setChecked(cfg.check_for_updates)
         self.chk_startup_animation.setChecked(cfg.startup_animation)
+        self.combo_appearance.setCurrentIndex(max(0, self.combo_appearance.findData(cfg.appearance)))
         self._refresh_customization()
         self.spin_ribbon_timeout.setValue(max(1.0, min(30.0, float(cfg.ribbon_timeout_seconds))))
         self.spin_ribbon_timeout.setEnabled(cfg.notifications_enabled)
@@ -4031,7 +4091,7 @@ class MainWindow(QMainWindow):
             tag = "MATCH" if step.matched else "SKIP "
             item = QListWidgetItem(f"[{tag}] {step.stage} | {step.label}: {step.detail}")
             if step.matched:
-                item.setForeground(QColor("#30D158"))
+                item.setForeground(qcolor("#30D158"))
             self.list_test_trace.addItem(item)
 
     def _commit_config(self, cfg: Config) -> None:
@@ -4602,6 +4662,7 @@ class MainWindow(QMainWindow):
         cfg.notifications_enabled = self.chk_notifications.isChecked()
         cfg.check_for_updates = self.chk_check_updates.isChecked()
         cfg.startup_animation = self.chk_startup_animation.isChecked()
+        cfg.appearance = str(self.combo_appearance.currentData() or "system")
         cfg.ribbon_timeout_seconds = float(self.spin_ribbon_timeout.value())
         cfg.quick_switcher_enabled = self.chk_quick_switcher.isChecked()
         cfg.quick_switcher_timeout_seconds = float(self.spin_qs_timeout.value())
@@ -4706,7 +4767,7 @@ class MainWindow(QMainWindow):
             self.tbl_sim.setCellWidget(idx, 1, holder)
 
             dest_item = QTableWidgetItem(dest_text)
-            dest_item.setForeground(QColor("#8E8E93"))
+            dest_item.setForeground(qcolor("#8E8E93"))
             self.tbl_sim.setItem(idx, 2, dest_item)
             self.tbl_sim.setItem(idx, 3, QTableWidgetItem(why_text))
 
@@ -4949,7 +5010,8 @@ class MainWindow(QMainWindow):
             lambda: self.service.run_startup_repairs(),
             _done,
             busy_text="Checking your folders…",
-            finish_text="Folders checked",
+            finish_text="All folders checked",
+            quiet=True,
         )
 
     def offer_repair_moves(self, restored: list[str]) -> None:
@@ -5020,6 +5082,13 @@ class MainWindow(QMainWindow):
                 if self.instructions_widget.isHidden() == show_intro:
                     self.instructions_widget.setVisible(show_intro)
                     _relayout_up(self.instructions_widget)
+
+    def _on_appearance_changed(self) -> None:
+        """Settings > General > Appearance: switch now and save."""
+        from download_sorter.ui import appearance
+
+        appearance.set_preference(str(self.combo_appearance.currentData() or "system"))
+        self._autosave_settings()
 
     def _show_home_intro(self) -> bool:
         return not self.service.config.tutorial_completed and self.height() >= self.HOME_INTRO_MIN_HEIGHT

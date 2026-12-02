@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
 from download_sorter.ui.motion import _keep, animations_enabled
 from download_sorter.ui.theme import PALETTE, set_widget_prop
 
@@ -89,11 +90,11 @@ class MacToggle(QCheckBox):
         radius = rect.height() / 2.0
 
         if self._quiet:
-            off_c = QColor(44, 44, 46)
-            on_c = QColor(92, 92, 98)
+            off_c = qcolor(44, 44, 46)
+            on_c = qcolor(92, 92, 98)
         else:
-            off_c = QColor("#39393D")
-            on_c = QColor(PALETTE["accent_green"])
+            off_c = qcolor("#39393D")
+            on_c = qcolor(PALETTE["accent_green"])
         t = max(0.0, min(1.0, self._thumb_pos))
         track_color = QColor(
             int(off_c.red() + (on_c.red() - off_c.red()) * t),
@@ -105,7 +106,7 @@ class MacToggle(QCheckBox):
 
         painter.setBrush(track_color)
         border_alpha = 45 if (self._quiet and t > 0.5) else 22
-        painter.setPen(QPen(QColor(255, 255, 255, border_alpha), 1.0))
+        painter.setPen(QPen(qcolor(255, 255, 255, border_alpha), 1.0))
         painter.drawRoundedRect(rect, radius, radius)
 
         thumb_d = rect.height() - 4.0
@@ -114,7 +115,7 @@ class MacToggle(QCheckBox):
         thumb_x = min_x + (max_x - min_x) * t
         thumb_rect = QRectF(thumb_x, rect.top() + 2.0, thumb_d, thumb_d)
 
-        painter.setBrush(QColor("#FFFFFF") if self.isEnabled() else QColor("#8E8E93"))
+        painter.setBrush(qcolor("#FFFFFF") if self.isEnabled() else qcolor("#8E8E93"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(thumb_rect)
 

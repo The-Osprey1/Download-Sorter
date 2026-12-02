@@ -41,6 +41,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
+
 
 CATEGORY_COLORS: dict[str, str] = {
     "cad": "#69E6AD",
@@ -214,7 +216,7 @@ class CategoryArtWidget(QWidget):
         super().__init__(parent)
         self.setFixedSize(46, 46)
         self._kind = kind
-        self._accent = QColor(accent_hex)
+        self._accent = qcolor(accent_hex)
         self.art_progress = 1.0
 
         self._anim = QVariantAnimation(self)
@@ -263,9 +265,9 @@ class CategoryArtWidget(QWidget):
             p.setClipPath(clip)
             sx = -28.0 + (prog * 84.0)
             grad = QLinearGradient(sx, 0.0, sx + 18.0, 22.0)
-            grad.setColorAt(0.0, QColor(255, 255, 255, 0))
-            grad.setColorAt(0.5, QColor(255, 255, 255, 58))
-            grad.setColorAt(1.0, QColor(255, 255, 255, 0))
+            grad.setColorAt(0.0, qcolor(255, 255, 255, 0))
+            grad.setColorAt(0.5, qcolor(255, 255, 255, 58))
+            grad.setColorAt(1.0, qcolor(255, 255, 255, 0))
             p.fillRect(rect, grad)
 
     def _paint_glyph(self, p: QPainter, col: QColor, kind: str) -> None:
@@ -399,7 +401,7 @@ class ToastNotification(QFrame):
             accent_hex = "#FF9F0A"
 
         self._kind = kind
-        self._accent = QColor(accent_hex)
+        self._accent = qcolor(accent_hex)
         self._badge_label = badge_label
 
         self.setObjectName("SideRibbon")
@@ -733,12 +735,12 @@ class ToastNotification(QFrame):
         p.setClipPath(clip)
 
         # Apple Dark Elevated Surface (#1C1C1E)
-        p.setBrush(QColor(28, 28, 30, 246))
+        p.setBrush(qcolor(28, 28, 30, 246))
         if self._hovered:
             border_col = QColor(self._accent)
             border_col.setAlpha(155)
         else:
-            border_col = QColor("#2C2C2E")
+            border_col = qcolor("#2C2C2E")
         p.setPen(QPen(border_col, 1.0))
         p.drawRoundedRect(body, 13.0, 13.0)
 
@@ -748,7 +750,7 @@ class ToastNotification(QFrame):
         p.drawRoundedRect(QRectF(0.0, 10.0, 4.0, self.height() - 20.0), 2.0, 2.0)
 
         # Bottom Timeout Track + Depleting Progress Bar
-        p.setBrush(QColor(44, 44, 46, 180))
+        p.setBrush(qcolor(44, 44, 46, 180))
         p.drawRect(QRectF(0.0, self.height() - 3.0, float(self.width()), 3.0))
 
         bar_col = QColor(self._accent)

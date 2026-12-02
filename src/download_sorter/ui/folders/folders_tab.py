@@ -24,7 +24,7 @@ from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtGui import QAction, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
     QWidgetItem,
 )
 
+from download_sorter.ui.appearance import qcolor
 from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter.config import Config
@@ -384,12 +385,12 @@ class _FolderRowDelegate(QStyledItemDelegate):
             font.setBold(True)
             painter.setFont(font)
             hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
-            painter.setPen(QColor("#AEAEB2" if (hovered and section == SECTION_DONE) else "#8E8E93"))
+            painter.setPen(qcolor("#AEAEB2" if (hovered and section == SECTION_DONE) else "#8E8E93"))
             r = option.rect.adjusted(4, 6, -4, 0)
             painter.drawText(r, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
             if section == SECTION_PROJECTS:
                 cx, cy = r.right() - 8, r.center().y()
-                painter.setPen(QPen(QColor("#3395FF" if hovered else ACCENT), 1.8, Qt.PenStyle.SolidLine,
+                painter.setPen(QPen(qcolor("#3395FF" if hovered else ACCENT), 1.8, Qt.PenStyle.SolidLine,
                                     Qt.PenCapStyle.RoundCap))
                 painter.drawLine(QPoint(cx - 5, cy), QPoint(cx + 5, cy))
                 painter.drawLine(QPoint(cx, cy - 5), QPoint(cx, cy + 5))
@@ -402,15 +403,15 @@ class _FolderRowDelegate(QStyledItemDelegate):
                 w = QFontMetrics(small).horizontalAdvance(label) + 14
                 pill = QRect(r.right() - w, r.center().y() - 9, w, 18)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(255, 159, 10, 64 if hovered else 40))
+                painter.setBrush(qcolor(255, 159, 10, 64 if hovered else 40))
                 painter.drawRoundedRect(pill, 9, 9)
                 painter.setFont(small)
-                painter.setPen(QColor("#FFC56B"))
+                painter.setPen(qcolor("#FFC56B"))
                 painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, label)
             if section == SECTION_DONE:
                 w = QFontMetrics(font).horizontalAdvance(text)
                 cx, cy = r.left() + w + 10, r.center().y()
-                painter.setPen(QPen(QColor("#8E8E93"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.setPen(QPen(qcolor("#8E8E93"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 if self._tree.isExpanded(index):
                     painter.drawPolyline([QPoint(cx - 3, cy - 1), QPoint(cx, cy + 2), QPoint(cx + 3, cy - 1)])
                 else:
@@ -438,7 +439,7 @@ class _FolderRowDelegate(QStyledItemDelegate):
             opt.icon = self._unlisted_icon
             pal = QPalette(opt.palette)
             for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-                pal.setColor(group, QPalette.ColorRole.Text, QColor("#AEAEB2"))
+                pal.setColor(group, QPalette.ColorRole.Text, qcolor("#AEAEB2"))
             opt.palette = pal
         if missing:
             # Not in Downloads yet: dashed outline, grey italic name, "not made yet" on the right.
@@ -448,8 +449,8 @@ class _FolderRowDelegate(QStyledItemDelegate):
             opt.font = italic
             pal = QPalette(opt.palette)
             for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-                pal.setColor(group, QPalette.ColorRole.Text, QColor("#8E8E93"))
-                pal.setColor(group, QPalette.ColorRole.HighlightedText, QColor("#AEAEB2"))
+                pal.setColor(group, QPalette.ColorRole.Text, qcolor("#8E8E93"))
+                pal.setColor(group, QPalette.ColorRole.HighlightedText, qcolor("#AEAEB2"))
             opt.palette = pal
         tag_font = QFont(option.font)
         tag_font.setPointSizeF(max(7.0, tag_font.pointSizeF() * 0.82))
@@ -478,20 +479,20 @@ class _FolderRowDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             if selected or (hovered and not tree.dragging):
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(10, 132, 255, 56) if selected else QColor("#232326"))
+                painter.setBrush(qcolor(10, 132, 255, 56) if selected else qcolor("#232326"))
                 painter.drawRoundedRect(option.rect.adjusted(0, 1, -1, -1), 6, 6)
             if is_target:
                 r = option.rect.adjusted(1, 1, -2, -2)
-                painter.setPen(QPen(QColor(ACCENT), 2))
-                painter.setBrush(QColor(10, 132, 255, 60))
+                painter.setPen(QPen(qcolor(ACCENT), 2))
+                painter.setBrush(qcolor(10, 132, 255, 60))
                 painter.drawRoundedRect(r, 6, 6)
             style = opt.widget.style() if opt.widget is not None else tree.style()
             style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
             right = option.rect.right() - 6
             if hovered and not tree.dragging:
-                painter.setPen(QColor("#636366"))
+                painter.setPen(qcolor("#636366"))
                 cx, cy = right - 4, option.rect.center().y()
-                painter.setBrush(QColor("#636366"))
+                painter.setBrush(qcolor("#636366"))
                 for dx in (-2, 2):
                     for dy in (-4, 0, 4):
                         painter.drawEllipse(QPoint(cx + dx, cy + dy), 1, 1)
@@ -501,14 +502,14 @@ class _FolderRowDelegate(QStyledItemDelegate):
                 w = option.fontMetrics.horizontalAdvance(text) + 10
                 pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#2C2C2E"))
+                painter.setBrush(qcolor("#2C2C2E"))
                 painter.drawRoundedRect(pill, 9, 9)
-                painter.setPen(QColor("#AEAEB2"))
+                painter.setPen(qcolor("#AEAEB2"))
                 painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
                 right -= w + 4
             if tag_text:
                 painter.setFont(tag_font)
-                painter.setPen(QColor("#FFB340" if missing else "#98989D"))
+                painter.setPen(qcolor("#FFB340" if missing else "#98989D"))
                 tag_rect = QRect(right - tag_w, option.rect.top(), tag_w, option.rect.height())
                 painter.drawText(tag_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tag_text)
                 right -= tag_w + 4
@@ -517,14 +518,14 @@ class _FolderRowDelegate(QStyledItemDelegate):
                 w = option.fontMetrics.horizontalAdvance(text) + 10
                 pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor("#2C2C2E"))
+                painter.setBrush(qcolor("#2C2C2E"))
                 painter.drawRoundedRect(pill, 9, 9)
-                painter.setPen(QColor("#AEAEB2"))
+                painter.setPen(qcolor("#AEAEB2"))
                 painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
                 right -= w + 4
             if needs_check:
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(AMBER))
+                painter.setBrush(qcolor(AMBER))
                 painter.drawEllipse(QPoint(right - 5, option.rect.center().y()), 3, 3)
         finally:
             painter.restore()
@@ -563,8 +564,8 @@ class _FolderTree(QTreeWidget):
         self.setItemDelegate(_FolderRowDelegate(self))
         pal = self.palette()
         for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-            pal.setColor(group, QPalette.ColorRole.Highlight, QColor(0, 0, 0, 0))
-            pal.setColor(group, QPalette.ColorRole.HighlightedText, QColor("#F5F5F7"))
+            pal.setColor(group, QPalette.ColorRole.Highlight, qcolor(0, 0, 0, 0))
+            pal.setColor(group, QPalette.ColorRole.HighlightedText, qcolor("#F5F5F7"))
         self.setPalette(pal)
         self.can_drop: Callable[[str, str], bool] = lambda _src, _dst: True
         self._drag_path = ""
@@ -581,7 +582,7 @@ class _FolderTree(QTreeWidget):
         painter.save()
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(QPen(QColor("#8E8E93"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(QPen(qcolor("#8E8E93"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             cx = rect.right() - self.indentation() // 2
             cy = rect.center().y()
             if self.isExpanded(index):

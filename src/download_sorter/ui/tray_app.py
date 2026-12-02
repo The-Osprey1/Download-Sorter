@@ -264,6 +264,15 @@ def run_app(
     install_screen_reader_names(app)
     # Before any window is built: every style set from here on follows Windows' text size.
     install_text_scaling(read_windows_text_scale())
+    # Light or dark, before any window is built (follows Windows unless set in Settings).
+    from download_sorter.config import load_config
+    from download_sorter.ui import appearance
+
+    try:
+        appearance.set_preference(load_config(app_paths).appearance)
+    except Exception:  # noqa: BLE001 - a broken settings file must not stop the app
+        appearance.set_preference("system")
+    appearance.install(appearance._preference)
     icon = app_icon()
     app.setWindowIcon(icon)
 

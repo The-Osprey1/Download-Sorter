@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QDrag, QFont
+from PySide6.QtGui import QBrush, QDrag, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
 from download_sorter import fixes
 from download_sorter.fixes import PlanItem, RuleOption
 
@@ -419,7 +420,7 @@ class _ReviewTree(QTreeWidget):
                 pass
         self._hover = head
         if head is not None:
-            tint = QBrush(QColor(10, 132, 255, 46))
+            tint = QBrush(qcolor(10, 132, 255, 46))
             head.setBackground(0, tint)
             head.setBackground(1, tint)
             head.setText(1, "Drop to move here")
@@ -594,7 +595,7 @@ class TidyReviewDialog(QDialog):
             head.setData(0, ROLE_DEST, names[key])
             head.setData(1, Qt.ItemDataRole.UserRole, f"{len(idxs)}")
             head.setFont(0, bold)
-            head.setForeground(1, QBrush(QColor(MUTED)))
+            head.setForeground(1, QBrush(qcolor(MUTED)))
             head.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
             self.tree.addTopLevelItem(head)
             for i in sorted(idxs, key=lambda j: self.items[j].filename.lower()):
@@ -605,7 +606,7 @@ class TidyReviewDialog(QDialog):
                 child.setData(1, Qt.ItemDataRole.UserRole, tag)
                 child.setToolTip(0, f"{it.filename}\nGoes to {fixes.crumb(it.dest)}" + (f"\nFrom {it.host}" if it.host else ""))
                 if color:
-                    child.setForeground(1, QBrush(QColor(color)))
+                    child.setForeground(1, QBrush(qcolor(color)))
                 child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
                 head.addChild(child)
             head.setExpanded(True)

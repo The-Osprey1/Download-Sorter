@@ -55,6 +55,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.appearance import qcolor
+
 REDUCED_MOTION_ENV = "DOWNLOAD_SORTER_REDUCED_MOTION"
 _SPI_GETCLIENTAREAANIMATION = 0x1042
 
@@ -285,11 +287,11 @@ class AnimatedBanner(QFrame):
         bg, border, accent, symbol = _BANNER_STYLES.get(kind, _BANNER_STYLES["info"])
         self.setStyleSheet(
             f"QFrame#animatedBanner {{ background-color: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
-            "QFrame#animatedBanner QLabel { color: #EFF3FA; }"
+            "QFrame#animatedBanner QLabel { color: #F5F5F7; }"
             f"QFrame#animatedBanner QPushButton {{ background: transparent; color: {accent}; border: 1px solid {border}; "
             "border-radius: 6px; padding: 3px 10px; font-weight: 600; }"
             "QFrame#animatedBanner QPushButton:hover { background-color: rgba(255,255,255,0.08); }"
-            "QFrame#animatedBanner QPushButton#bannerCloseBtn { border: none; color: #B4C0D4; padding: 0; font-size: 13px; font-weight: 700; }"
+            "QFrame#animatedBanner QPushButton#bannerCloseBtn { border: none; color: #AEAEB2; padding: 0; font-size: 13px; font-weight: 700; }"
             "QFrame#animatedBanner QPushButton#bannerCloseBtn:hover { background-color: rgba(255,255,255,0.14); color: #FFFFFF; }"
         )
         self._icon.setText(symbol)
@@ -2025,7 +2027,7 @@ class WalkthroughDiagramCanvas(QWidget):
 class SortingProgressHUD(QFrame):
     """Inline Apple Sequoia dark-mode processing HUD with 60fps QPainter shimmer progress bar."""
 
-    _TARGET_HEIGHT = 68
+    _TARGET_HEIGHT = 42
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -2055,8 +2057,8 @@ class SortingProgressHUD(QFrame):
         self._raw_detail = ""
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 10, 16, 16)
-        outer.setSpacing(6)
+        outer.setContentsMargins(14, 6, 12, 10)
+        outer.setSpacing(0)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
@@ -2067,17 +2069,18 @@ class SortingProgressHUD(QFrame):
         spacer_dot.setFixedSize(16, 16)
         header.addWidget(spacer_dot)
 
-        text_col = QVBoxLayout()
+        # One line: what is happening, then the file it is on.
+        text_col = QHBoxLayout()
         text_col.setContentsMargins(0, 0, 0, 0)
-        text_col.setSpacing(1)
+        text_col.setSpacing(10)
 
         self._title_label = QLabel("Processing...")
-        self._title_label.setStyleSheet("color: #FFFFFF; font-size: 13px; font-weight: 600; background: transparent;")
+        self._title_label.setStyleSheet("color: #F5F5F7; font-size: 13px; font-weight: 600; background: transparent;")
         self._detail_label = QLabel("")
-        self._detail_label.setStyleSheet("color: #8E8E93; font-size: 11px; background: transparent;")
+        self._detail_label.setStyleSheet("color: #8E8E93; font-size: 12px; background: transparent;")
         self._detail_label.setMinimumWidth(80)
         text_col.addWidget(self._title_label)
-        text_col.addWidget(self._detail_label)
+        text_col.addWidget(self._detail_label, 1)
         header.addLayout(text_col, 1)
 
         self._count_pill = QLabel("")
@@ -2096,7 +2099,6 @@ class SortingProgressHUD(QFrame):
         header.addWidget(self._pct_pill)
 
         outer.addLayout(header)
-        outer.addSpacing(10)
 
     @property
     def mode(self) -> str:
@@ -2211,10 +2213,9 @@ class SortingProgressHUD(QFrame):
         self._target_progress = 1.0
         self._display_progress = 1.0
         self._title_label.setText(title)
-        if detail:
-            self._raw_detail = detail
-            self._refresh_elided_detail()
-        self._pct_pill.setText("100%" if self._mode == "success" else "Done")
+        self._raw_detail = detail  # never leave "Preparing..." under a finished bar
+        self._refresh_elided_detail()
+        self._pct_pill.setText("Done" if self._mode == "success" else "Stopped")
         self._apply_pct_style("warning" if self._mode == "warning" else "success")
         self.update()
 
@@ -2264,47 +2265,47 @@ class SortingProgressHUD(QFrame):
 
         card = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         if self._mode == "success":
-            border_color = QColor(48, 209, 88, 150)
+            border_color = qcolor(48, 209, 88, 150)
         elif self._mode == "warning":
-            border_color = QColor(255, 159, 10, 150)
+            border_color = qcolor(255, 159, 10, 150)
         else:
             glow_alpha = int(85 + 55 * (0.5 + 0.5 * math.sin(self._pulse)))
-            border_color = QColor(10, 132, 255, glow_alpha)
+            border_color = qcolor(10, 132, 255, glow_alpha)
 
-        p.setBrush(QColor("#1C1C1E"))
+        p.setBrush(qcolor("#1C1C1E"))
         p.setPen(QPen(border_color, 1.1))
         p.drawRoundedRect(card, 10.0, 10.0)
 
         # Animated pulsing orb or completion dot at (24, 24)
-        orb_cx, orb_cy = 24.0, 23.0
+        orb_cx, orb_cy = 22.0, (self.height() - 4.0) / 2.0
         if self._mode == "success":
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(48, 209, 88, 55))
+            p.setBrush(qcolor(48, 209, 88, 55))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 8.0, 8.0)
-            p.setBrush(QColor("#30D158"))
+            p.setBrush(qcolor("#30D158"))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 5.5, 5.5)
-            p.setPen(QPen(QColor("#111113"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setPen(QPen(qcolor("#111113"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             p.drawPolyline([QPointF(orb_cx - 2.4, orb_cy + 0.2), QPointF(orb_cx - 0.5, orb_cy + 2.2), QPointF(orb_cx + 2.6, orb_cy - 2.0)])
         elif self._mode == "warning":
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 159, 10, 55))
+            p.setBrush(qcolor(255, 159, 10, 55))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 8.0, 8.0)
-            p.setBrush(QColor("#FF9F0A"))
+            p.setBrush(qcolor("#FF9F0A"))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 4.5, 4.5)
         else:
             pulse_r = 6.2 + 2.6 * (0.5 + 0.5 * math.sin(self._pulse))
             halo_alpha = int(40 + 50 * (0.5 + 0.5 * math.cos(self._pulse)))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(10, 132, 255, halo_alpha))
+            p.setBrush(qcolor(10, 132, 255, halo_alpha))
             p.drawEllipse(QPointF(orb_cx, orb_cy), pulse_r, pulse_r)
-            p.setBrush(QColor("#64D2FF" if self._mode == "indeterminate" else "#0A84FF"))
+            p.setBrush(qcolor("#64D2FF" if self._mode == "indeterminate" else "#0A84FF"))
             p.drawEllipse(QPointF(orb_cx, orb_cy), 3.6, 3.6)
 
-        # 6px capsule track along bottom of card
-        track = QRectF(16.0, self.height() - 15.0, max(20.0, self.width() - 32.0), 6.0)
+        # 3px track along bottom of card
+        track = QRectF(14.0, self.height() - 6.0, max(20.0, self.width() - 28.0), 3.0)
         track_path = QPainterPath()
-        track_path.addRoundedRect(track, 3.0, 3.0)
-        p.fillPath(track_path, QColor("#111113"))
+        track_path.addRoundedRect(track, 1.5, 1.5)
+        p.fillPath(track_path, qcolor("#111113"))
 
         p.save()
         p.setClipPath(track_path)
@@ -2313,38 +2314,38 @@ class SortingProgressHUD(QFrame):
             eased = 0.5 * (1.0 - math.cos(2.0 * math.pi * self._phase))
             x = track.left() + (track.width() + shuttle_w * 0.6) * eased - shuttle_w * 0.5
             grad = QLinearGradient(x, 0.0, x + shuttle_w, 0.0)
-            grad.setColorAt(0.0, QColor(10, 132, 255, 0))
-            grad.setColorAt(0.42, QColor("#0A84FF"))
-            grad.setColorAt(0.62, QColor("#64D2FF"))
-            grad.setColorAt(1.0, QColor(10, 132, 255, 0))
+            grad.setColorAt(0.0, qcolor(10, 132, 255, 0))
+            grad.setColorAt(0.42, qcolor("#0A84FF"))
+            grad.setColorAt(0.62, qcolor("#64D2FF"))
+            grad.setColorAt(1.0, qcolor(10, 132, 255, 0))
             p.fillRect(QRectF(x, track.top(), shuttle_w, track.height()), grad)
         else:
             frac = max(0.03, min(1.0, self._display_progress))
             fill_w = max(8.0, track.width() * frac)
             fill_rect = QRectF(track.left(), track.top(), fill_w, track.height())
             fill_path = QPainterPath()
-            fill_path.addRoundedRect(fill_rect, 3.0, 3.0)
+            fill_path.addRoundedRect(fill_rect, 1.5, 1.5)
 
             base_grad = QLinearGradient(fill_rect.left(), 0.0, fill_rect.right(), 0.0)
             if self._mode == "success":
-                base_grad.setColorAt(0.0, QColor("#28B84D"))
-                base_grad.setColorAt(1.0, QColor("#30D158"))
+                base_grad.setColorAt(0.0, qcolor("#28B84D"))
+                base_grad.setColorAt(1.0, qcolor("#30D158"))
             elif self._mode == "warning":
-                base_grad.setColorAt(0.0, QColor("#D97706"))
-                base_grad.setColorAt(1.0, QColor("#FF9F0A"))
+                base_grad.setColorAt(0.0, qcolor("#D97706"))
+                base_grad.setColorAt(1.0, qcolor("#FF9F0A"))
             else:
-                base_grad.setColorAt(0.0, QColor("#0060DF"))
-                base_grad.setColorAt(0.7, QColor("#0A84FF"))
-                base_grad.setColorAt(1.0, QColor("#5AC8FA"))
+                base_grad.setColorAt(0.0, qcolor("#0060DF"))
+                base_grad.setColorAt(0.7, qcolor("#0A84FF"))
+                base_grad.setColorAt(1.0, qcolor("#5AC8FA"))
             p.fillPath(fill_path, base_grad)
 
             if self._mode == "determinate":
                 sweep_w = 110.0
                 sweep_x = fill_rect.left() - sweep_w + (fill_rect.width() + sweep_w * 2.0) * self._phase
                 spec = QLinearGradient(sweep_x, 0.0, sweep_x + sweep_w, 0.0)
-                spec.setColorAt(0.0, QColor(255, 255, 255, 0))
-                spec.setColorAt(0.5, QColor(255, 255, 255, 115))
-                spec.setColorAt(1.0, QColor(255, 255, 255, 0))
+                spec.setColorAt(0.0, qcolor(255, 255, 255, 0))
+                spec.setColorAt(0.5, qcolor(255, 255, 255, 115))
+                spec.setColorAt(1.0, qcolor(255, 255, 255, 0))
                 p.fillRect(QRectF(sweep_x, fill_rect.top(), sweep_w, fill_rect.height()), spec)
         p.restore()
 
