@@ -114,8 +114,11 @@ def resolve_native_host_target(data_dir: Path) -> Path:
         f'"{python_exe}" -m download_sorter --native-host %*\r\n'
     )
     try:
-        if not shim_path.exists() or shim_path.read_text(encoding="utf-8") != shim_body:
-            shim_path.write_text(shim_body, encoding="utf-8")
+        # Bytes, not text: text mode on Windows would turn each \r\n into \r\r\n,
+        # so the file never matched and was rewritten on every install.
+        data = shim_body.encode("utf-8")
+        if not shim_path.exists() or shim_path.read_bytes() != data:
+            shim_path.write_bytes(data)
     except OSError:
         pass
     return shim_path
