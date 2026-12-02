@@ -92,9 +92,9 @@ Downloads
       └── Holiday 2026
 ```
 
-**You can see where a file will go before it moves.** The Activity screen lists every file still in Downloads, the folder it will go to, and why.
+**You can always see what happened, and what will happen next.** The Activity screen shows the last change at the top with one button to undo it, then your recent changes, then every file still in Downloads with the folder it will go to and why.
 
-![The Activity screen listing each file in Downloads, the folder it will go to and the reason](docs/images/v4/preview-before-it-moves.png)
+![The Activity screen: the last change with an Undo button, recent changes, and the files still in Downloads with where each will go](docs/images/v4/preview-before-it-moves.png)
 
 **Shape your folders the way you like.** The Folders screen shows every folder as a simple sentence, like "Put .pdf files with any name from anywhere in this folder." Click any part of the sentence to change it. Drag a folder onto another to put it inside.
 
@@ -136,6 +136,10 @@ New downloads are sorted automatically. Files that were already sitting in Downl
 ### Chrome extension (optional)
 
 If you use Google Chrome, go to **Settings** and choose **Add to Chrome**. Download Sorter does the setup and then shows you, with pictures, the few clicks Chrome needs. The extension adds a **Sort Now** button and a right-click **Save & Sort to** option. You don't need it for normal sorting.
+
+### Light or dark
+
+Download Sorter matches the light or dark mode you use in Windows. To pick one yourself, go to **Settings** and change **Appearance**.
 
 ### Sorty, your helper
 
