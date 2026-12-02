@@ -44,6 +44,11 @@ Fixing a wrong sort is now part of Tidy. The review shows where every file goes 
 - **The Chrome extension could lose its link to the app after the tests ran on the same PC.** A test registered the Chrome, Edge and Brave host keys against its own temporary folder. The write came from the setup dialog's start-up timer firing after that test ended. Tests now write every registry key (browser hosts, start with Windows, right-click menus) under a throwaway test branch for the whole run, and the run fails if a real key changed.
 - **Put it in, from the Still in Downloads list, failed.** It called a file-move helper that no longer exists. It now uses the same recorded, undoable move as Move to….
 
+- **A rule suggestion shows on the folder it is about.** "You moved 3 files with 'receipt' to Finance\Receipts. Make that automatic?" used to appear on whichever folder page was open. It now shows only on the page of the folder the files went to, and Make it automatic or Not now act on that suggestion.
+
+### Removed
+- **Folder guessing ("Experimental AI").** The app no longer guesses a folder for files that no rule or file type covers. That removes the "Guess from where you moved similar files before" switch on the Everything else page, the Smart Sorting card in Settings (hints, auto-sort, confidence, Smart Scan, Insights and Reset Learned Data), the hint in the Chrome extension, and the filename samples kept for it in `learned_routes.json` (dropped the next time that file is saved). A review found it rarely ran, could be certain from the file type alone (two tax PDFs were enough for it to send every PDF it saw to Taxes), and learned from its own guesses. Unmatched files now always go to Other or stay in Downloads, as you chose. Rule suggestions from files you move by hand, and the keyword picking when scanning your folders, stay. Old settings files that still carry the switches load without them.
+
 ## [4.0.0-beta.3] - 2026-11-28
 
 Phase 1 of the v4.0 launch plan: no click lands in an old v3 screen any more, and each feature has one plain name. This beta also adds one-click Add to Chrome and fixes Bambu Studio and OrcaSlicer recent lists after a move.

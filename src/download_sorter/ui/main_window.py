@@ -72,14 +72,11 @@ from download_sorter.config import (
     stored_watch_folder,
 )
 from download_sorter.learning import (
-    clear_learned_routes,
     dismiss_suggestion,
-    get_ai_model_summary,
     get_rule_suggestions,
 )
 from download_sorter.paths import AppPaths
 from download_sorter.quick_switcher import normalize_hotkey, parse_hotkey
-from download_sorter.router import candidate_from_path, evaluate
 from download_sorter.service import SorterService
 from download_sorter import update_check, updater
 from download_sorter.ui.accessibility import name_controls_for_screen_readers
@@ -1778,229 +1775,6 @@ def _draft_rule_from_suggestion(sugg: dict[str, Any]) -> Rule:
     )
 
 
-def _confirm_clear_ai_memory(parent: QWidget, data_dir: Path, *, confirm: bool = True) -> bool:
-    """Confirm and clear locally learned AI route patterns and rule suggestions."""
-    if confirm:
-        ans = QMessageBox.question(
-            parent,
-            "Reset Experimental AI Memory",
-            "Clear all locally learned routing patterns and rule suggestions? Your rules and files stay untouched.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
-            return False
-    clear_learned_routes(data_dir)
-    return True
-
-
-class ExperimentalAIInsightsDialog(QDialog):
-    """Inspect local Naive Bayes & TF-IDF predictions and learned rule suggestions."""
-
-    def __init__(
-        self,
-        service: SorterService,
-        *,
-        on_create_rule: Callable[[dict[str, Any]], bool] | None = None,
-        on_reset_memory: Callable[[], None] | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.service = service
-        self._on_create_rule = on_create_rule
-        self._on_reset_memory = on_reset_memory
-
-        self.setObjectName("ExperimentalAIInsightsDialog")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setWindowTitle("Experimental AI Insights (100% Offline)")
-        self.setMinimumSize(700, 480)
-        self.resize(760, 520)
-        self.setStyleSheet(
-            STYLESHEET
-            + "\nQDialog#ExperimentalAIInsightsDialog { background-color: #111113; color: #F5F5F7; }"
-        )
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(12)
-
-        hdr = QHBoxLayout()
-        hdr.setSpacing(10)
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        lbl_title = QLabel("Experimental AI Insights")
-        lbl_title.setObjectName("CardTitle")
-        lbl_sub = QLabel(
-            "Learns only from where your own files were sorted. Nothing leaves your PC."
-        )
-        lbl_sub.setObjectName("MutedText")
-        lbl_sub.setWordWrap(True)
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(lbl_sub)
-        hdr.addLayout(title_col, 1)
-
-        self.lbl_model_pill = _make_badge("0 moves · 0 folders", "primary")
-        hdr.addWidget(self.lbl_model_pill)
-        root.addLayout(hdr)
-
-        lbl_pred_hdr = QLabel("Live Predictions for Top-Level Downloads")
-        lbl_pred_hdr.setStyleSheet("color: #AEAEB2; font-size: 11.5px; font-weight: 600;")
-        root.addWidget(lbl_pred_hdr)
-
-        self.tbl_predictions = QTableWidget(0, 4)
-        self.tbl_predictions.setHorizontalHeaderLabels(
-            ["File", "Predicted Folder", "Confidence", "Why"]
-        )
-        _style_table(self.tbl_predictions)
-        phdr = self.tbl_predictions.horizontalHeader()
-        phdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        phdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        phdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        phdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.tbl_predictions.setColumnWidth(2, scaled_px(92))
-        self.tbl_predictions.setMinimumHeight(160)
-        root.addWidget(self.tbl_predictions, 1)
-
-        lbl_sugg_hdr = QLabel("Learned Rule Suggestions")
-        lbl_sugg_hdr.setStyleSheet("color: #AEAEB2; font-size: 11.5px; font-weight: 600;")
-        root.addWidget(lbl_sugg_hdr)
-
-        self.list_suggestions = QListWidget()
-        self.list_suggestions.setMaximumHeight(130)
-        self.list_suggestions.currentItemChanged.connect(lambda *_: self._sync_buttons())
-        root.addWidget(self.list_suggestions)
-
-        footer = QHBoxLayout()
-        footer.setSpacing(8)
-        self.btn_reset_ai = InteractiveRibbonBtn(
-            "Reset AI Memory",
-            make_vector_icon("refresh", "#F5F5F7", 14),
-        )
-        self.btn_reset_ai.setObjectName("GhostButton")
-        self.btn_reset_ai.setToolTip("Clear learned filename tokens and manual routing tallies")
-        self.btn_reset_ai.clicked.connect(lambda: self.reset_memory(confirm=True))
-        footer.addWidget(self.btn_reset_ai)
-
-        self.btn_make_rule = InteractiveRibbonBtn(
-            "Make Rule from Selected",
-            make_vector_icon("plus", "#FFFFFF", 14),
-        )
-        self.btn_make_rule.setObjectName("PrimaryButton")
-        self.btn_make_rule.setToolTip("Create a deterministic Custom Rule from the highlighted suggestion")
-        self.btn_make_rule.clicked.connect(self._on_make_rule_clicked)
-        footer.addWidget(self.btn_make_rule)
-
-        footer.addStretch(1)
-        btn_close = QPushButton("Close")
-        btn_close.clicked.connect(self.accept)
-        footer.addWidget(btn_close)
-        root.addLayout(footer)
-
-        self.reload()
-
-    def reload(self) -> None:
-        learner = self.service.get_route_learner()
-        summary = get_ai_model_summary(self.service.db, self.service.paths.data_dir, learner=learner)
-        self.lbl_model_pill.setText(
-            f"{summary['sample_count']} moves · {summary['folder_count']} folders · {summary['vocab_size']} words"
-        )
-
-        cfg = self.service.config
-        min_conf = max(0.50, min(0.95, float(cfg.ai_min_confidence) / 100.0))
-
-        watch_dir = self.service.watch_root
-        files: list[Path] = []
-        if watch_dir.is_dir():
-            files = [
-                p
-                for p in sorted(watch_dir.iterdir(), key=lambda x: x.name.lower())
-                if p.is_file() and not p.name.startswith(".")
-            ][:25]
-
-        self.tbl_predictions.setRowCount(len(files))
-        for idx, fp in enumerate(files):
-            cand = candidate_from_path(fp, lazy_zone=True)
-            dec = evaluate(cand, cfg)
-            pred = learner.predict_folder(
-                fp.name,
-                source_url=cand.ensure_source_url(),
-                ext=fp.suffix,
-                min_confidence=min_conf,
-            )
-            self.tbl_predictions.setItem(idx, 0, QTableWidgetItem(fp.name))
-            if pred is not None:
-                dest_txt = pred.destination.replace("\\", "/")
-                conf_txt = f"{int(round(pred.confidence * 100))}%"
-                why_txt = ", ".join(pred.top_reasons) or "Learned move history"
-                col = QColor("#64D2FF")
-            elif dec.match_type != "fallback":
-                dest_txt = f"(Deterministic: {dec.matched_rule or dec.match_type})"
-                conf_txt = "—"
-                why_txt = dec.reason
-                col = QColor("#8E8E93")
-            else:
-                dest_txt = "Need more samples"
-                conf_txt = "—"
-                why_txt = "Move or sort a few similar files to teach this pattern"
-                col = QColor("#636366")
-            dest_item = QTableWidgetItem(dest_txt)
-            dest_item.setForeground(col)
-            conf_item = QTableWidgetItem(conf_txt)
-            conf_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.tbl_predictions.setItem(idx, 1, dest_item)
-            self.tbl_predictions.setItem(idx, 2, conf_item)
-            self.tbl_predictions.setItem(idx, 3, QTableWidgetItem(why_txt))
-
-        self.list_suggestions.clear()
-        suggestions = get_rule_suggestions(cfg, self.service.paths.data_dir)
-        if suggestions:
-            for sugg in suggestions:
-                item = QListWidgetItem(f"{sugg['summary']}  →  {sugg['destination']}")
-                item.setData(Qt.ItemDataRole.UserRole, sugg)
-                self.list_suggestions.addItem(item)
-            self.list_suggestions.setCurrentRow(0)
-        else:
-            empty = QListWidgetItem(
-                "No pending suggestions yet — manual moves or Chrome re-routes will surface new patterns here."
-            )
-            empty.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.list_suggestions.addItem(empty)
-        self._sync_buttons()
-
-    def _sync_buttons(self) -> None:
-        cur = self.list_suggestions.currentItem()
-        has_sugg = cur is not None and isinstance(cur.data(Qt.ItemDataRole.UserRole), dict)
-        self.btn_make_rule.setEnabled(has_sugg)
-
-    def _on_make_rule_clicked(self) -> None:
-        cur = self.list_suggestions.currentItem()
-        if cur is None:
-            return
-        sugg = cur.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(sugg, dict):
-            return
-        created = False
-        if self._on_create_rule is not None:
-            created = bool(self._on_create_rule(sugg))
-        else:
-            dlg = RuleEditorDialog(_draft_rule_from_suggestion(sugg), parent=self)
-            if dlg.exec() == QDialog.DialogCode.Accepted:
-                cfg = copy.deepcopy(self.service.config)
-                cfg.rules.append(dlg.build_rule())
-                self.service.update_config(cfg)
-                created = True
-        if created:
-            self.reload()
-
-    def reset_memory(self, *, confirm: bool = True) -> bool:
-        if not _confirm_clear_ai_memory(self, self.service.paths.data_dir, confirm=confirm):
-            return False
-        if self._on_reset_memory is not None:
-            self._on_reset_memory()
-        self.reload()
-        return True
-
-
 class MainWindow(QMainWindow):
     """Unified, Apple-clean Download Sorter control window."""
 
@@ -2514,6 +2288,7 @@ class MainWindow(QMainWindow):
         # Learned suggestion: shown when the same kind of file has been moved into the
         # same folder by hand a few times (see learning.py). Hidden when there is none.
         self._current_suggestion: dict[str, Any] | None = None
+        self._rule_suggestions: list[dict[str, Any]] = []
         self.frm_rule_suggestion = QFrame()
         self.frm_rule_suggestion.setObjectName("RuleSuggestion")
         self.frm_rule_suggestion.setStyleSheet(
@@ -2800,11 +2575,11 @@ class MainWindow(QMainWindow):
         lay_gen.addStretch(1)
 
         # ==================================================================
-        # Page 2: Sorting & Holds (Opt-in Holds/Grouping, Archives, On-Device AI)
+        # Page 2: Sorting & Holds (Opt-in Holds/Grouping, Archives)
         # ==================================================================
         page_sorting, lay_sort = _make_scroll_page(
             "Sorting & Holds",
-            "Optional file holds, ZIP files, and on-device smart sorting.",
+            "Optional file holds and ZIP files.",
         )
 
         card_holds = SettingCard(
@@ -2871,62 +2646,6 @@ class MainWindow(QMainWindow):
         )
         lay_sort.addWidget(card_archives)
 
-        self.lbl_ai_badge = _make_badge("ON-DEVICE", "primary")
-        card_ai = SettingCard(
-            "Smart Sorting (On-Device)",
-            "Learns from your own sorting history to suggest folders for unclear filenames. Nothing leaves your PC.",
-            header_right_widget=self.lbl_ai_badge,
-        )
-        self.chk_ai_smart_hints = MacToggle()
-        self.chk_ai_smart_hints.toggled.connect(lambda _c: self._sync_ai_badge_preview())
-        card_ai.add_row(
-            SettingRow(
-                "Smart Folder Hints",
-                "Show a suggested folder for unclear filenames in the Activity preview.",
-                controls=self.chk_ai_smart_hints,
-            )
-        )
-        self.chk_ai_auto_route = MacToggle()
-        self.chk_ai_auto_route.toggled.connect(lambda _c: self._sync_ai_badge_preview())
-        card_ai.add_row(
-            SettingRow(
-                "Auto-Sort Unmatched Files",
-                "Automatically file unrecognized items when on-device confidence meets your threshold.",
-                controls=self.chk_ai_auto_route,
-            )
-        )
-        self.spin_ai_confidence = QSpinBox()
-        self.spin_ai_confidence.setRange(50, 95)
-        self.spin_ai_confidence.setSingleStep(5)
-        self.spin_ai_confidence.setSuffix("%")
-        self.spin_ai_confidence.setFixedWidth(84)
-        self.chk_ai_scan_keywords = MacToggle()
-        self.chk_ai_scan_keywords.setToolTip("Use local keyword scoring when scanning existing folders")
-        card_ai.add_row(
-            SettingRow(
-                "Confidence Threshold && Smart Scan",
-                "Minimum certainty (%) required before auto-routing, plus folder keyword scanning.",
-                controls=[self.spin_ai_confidence, self.chk_ai_scan_keywords],
-                compact=True,
-            )
-        )
-        self.btn_ai_insights = InteractiveRibbonBtn("Insights...", make_vector_icon("bolt", "#64D2FF", 14))
-        self.btn_ai_insights.setToolTip("Inspect local offline folder predictions, learned words, and rule suggestions")
-        self.btn_ai_insights.clicked.connect(self.open_ai_insights_dialog)
-        self.btn_ai_reset = InteractiveRibbonBtn("Reset Learned Data", make_vector_icon("refresh", "#F5F5F7", 14))
-        self.btn_ai_reset.setObjectName("GhostButton")
-        self.btn_ai_reset.setToolTip("Clear locally learned patterns without changing your rules or files")
-        self.btn_ai_reset.clicked.connect(lambda: self._on_reset_ai_clicked(confirm=True))
-        card_ai.add_row(
-            SettingRow(
-                "Local Model & Insights",
-                "Review learned sorting patterns or reset local learning.",
-                controls=[self.btn_ai_insights, self.btn_ai_reset],
-                compact=True,
-            ),
-            with_divider=False,
-        )
-        lay_sort.addWidget(card_ai)
         lay_sort.addStretch(1)
 
         # ==================================================================
@@ -3144,9 +2863,6 @@ class MainWindow(QMainWindow):
             self.chk_hold_3mf,
             self.chk_auto_unzip_all,
             self.chk_zip_keep_original,
-            self.chk_ai_smart_hints,
-            self.chk_ai_auto_route,
-            self.chk_ai_scan_keywords,
             self.chk_notifications,
             self.chk_quick_switcher,
             self.chk_startup,
@@ -3639,6 +3355,7 @@ class MainWindow(QMainWindow):
         except Exception:
             logging.debug("Could not read learned rule suggestions", exc_info=True)
             suggestions = []
+        self._rule_suggestions = list(suggestions)
         self._current_suggestion = suggestions[0] if suggestions else None
         if self._current_suggestion is not None:
             more = len(suggestions) - 1
@@ -3648,7 +3365,7 @@ class MainWindow(QMainWindow):
             self.lbl_rule_suggestion.setText(text)
             self.btn_rule_suggestion_compact.setToolTip(text)
         if hasattr(self, "folders_tab"):
-            self.folders_tab.set_suggestion(self._current_suggestion)
+            self.folders_tab.set_suggestions(self._rule_suggestions)
         self._place_rule_suggestion()
 
     def _place_rule_suggestion(self) -> None:
@@ -3700,7 +3417,15 @@ class MainWindow(QMainWindow):
         self._accept_rule_suggestion_dict(sugg)
 
     def _dismiss_rule_suggestion(self) -> None:
-        sugg = self._current_suggestion
+        self._dismiss_rule_suggestion_dict(self._current_suggestion)
+
+    def _suggestion_by_key(self, key: str) -> dict[str, Any] | None:
+        """The learned suggestion with ``key``, or the top one when no key is given."""
+        if not key:
+            return self._current_suggestion
+        return next((s for s in self._rule_suggestions if str(s.get("key")) == key), None)
+
+    def _dismiss_rule_suggestion_dict(self, sugg: dict[str, Any] | None) -> None:
         if sugg is None:
             return
         try:
@@ -3742,54 +3467,7 @@ class MainWindow(QMainWindow):
         self.chk_zip_keep_original.setEnabled(bool(cfg.auto_unzip_all))
         self.chk_startup.setChecked(is_startup_enabled())
         self.chk_context_menu.setChecked(is_context_menu_enabled())
-        self.chk_ai_smart_hints.setChecked(bool(cfg.ai_smart_hints_enabled))
-        self.chk_ai_auto_route.setChecked(bool(cfg.ai_auto_route_fallback))
-        self.spin_ai_confidence.setValue(max(50, min(95, int(cfg.ai_min_confidence))))
-        self.chk_ai_scan_keywords.setChecked(bool(cfg.ai_smart_scan_keywords))
-        self._sync_ai_badge_preview()
         self._refresh_chrome_status()
-
-    def _sync_ai_badge_preview(self) -> None:
-        if not hasattr(self, "lbl_ai_badge"):
-            return
-        hints_on = self.chk_ai_smart_hints.isChecked()
-        auto_on = self.chk_ai_auto_route.isChecked()
-        self.spin_ai_confidence.setEnabled(hints_on or auto_on)
-        if auto_on:
-            self.lbl_ai_badge.setText("AUTO-ROUTE ON")
-            self.lbl_ai_badge.setProperty("variant", "success")
-        elif hints_on:
-            self.lbl_ai_badge.setText("EXPERIMENTAL · ON")
-            self.lbl_ai_badge.setProperty("variant", "primary")
-        else:
-            self.lbl_ai_badge.setText("OFF")
-            self.lbl_ai_badge.setProperty("variant", "neutral")
-        _refresh_style(self.lbl_ai_badge)
-
-    def open_ai_insights_dialog(self) -> ExperimentalAIInsightsDialog:
-        """Open the local Experimental AI Insights dialog."""
-        dlg = ExperimentalAIInsightsDialog(
-            self.service,
-            on_create_rule=self._accept_rule_suggestion_dict,
-            on_reset_memory=self._after_ai_memory_reset,
-            parent=self,
-        )
-        dlg.exec()
-        return dlg
-
-    def _after_ai_memory_reset(self) -> None:
-        self._refresh_rule_suggestion()
-        self._update_live_tester()
-        self._start_snapshot()
-
-    def _on_reset_ai_clicked(self, *, confirm: bool = True) -> bool:
-        if not _confirm_clear_ai_memory(self, self.service.paths.data_dir, confirm=confirm):
-            return False
-        self._after_ai_memory_reset()
-        msg = "Cleared local Experimental AI memory."
-        self.banner.show_message(msg, kind="info")
-        self.lbl_footer.setText(msg)
-        return True
 
     def _refresh_chrome_status(self) -> None:
         if not hasattr(self, "lbl_chrome_status"):
@@ -4406,10 +4084,6 @@ class MainWindow(QMainWindow):
         cfg.hold_3mf_days = int(self.spin_hold_days.value())
         cfg.auto_unzip_all = self.chk_auto_unzip_all.isChecked()
         cfg.zip_keep_original = self.chk_zip_keep_original.isChecked()
-        cfg.ai_smart_hints_enabled = self.chk_ai_smart_hints.isChecked()
-        cfg.ai_auto_route_fallback = self.chk_ai_auto_route.isChecked()
-        cfg.ai_min_confidence = int(self.spin_ai_confidence.value())
-        cfg.ai_smart_scan_keywords = self.chk_ai_scan_keywords.isChecked()
         self._commit_config(cfg)
         if cfg.auto_align_existing and not cfg.paused and not os.environ.get("PYTEST_CURRENT_TEST"):
             QTimer.singleShot(150, self._on_sort_now)
@@ -5083,9 +4757,11 @@ class MainWindow(QMainWindow):
         elif action == "folders:new_advanced_rule" and arg:
             self._open_new_advanced_rule(arg)
         elif action == "accept_suggestion":
-            self._accept_rule_suggestion()
+            sugg = self._suggestion_by_key(arg)
+            if sugg is not None:
+                self._accept_rule_suggestion_dict(sugg)
         elif action == "dismiss_suggestion":
-            self._dismiss_rule_suggestion()
+            self._dismiss_rule_suggestion_dict(self._suggestion_by_key(arg))
         elif action == "open_full_rule_editor" and arg:
             for idx, r in enumerate(self.service.config.rules):
                 if r.id == arg:

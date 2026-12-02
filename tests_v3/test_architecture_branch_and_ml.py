@@ -1,4 +1,4 @@
-"""Tests for Folder Architecture progressive disclosure, connected box roles, and Phase 1 local ML."""
+"""Tests for Folder Architecture, keyword scanning, and rule suggestions learned from manual moves."""
 
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ from download_sorter.architecture import (
 )
 from download_sorter.config import Config, Rule, load_config, save_config
 from download_sorter.learning import (
-    TokenRouteLearner,
-    get_ai_model_summary,
     get_rule_suggestions,
     record_manual_route,
 )
@@ -22,7 +20,6 @@ from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
 from download_sorter.ui import motion
 from download_sorter.ui.main_window import (
-    ExperimentalAIInsightsDialog,
     MainWindow,
     RuleEditorDialog,
 )
@@ -53,10 +50,10 @@ def _click_canvas(canvas, pt: QPointF) -> None:  # noqa: ANN001
 
 
 # ---------------------------------------------------------------------------
-# 3. Phase 1 Local Statistical ML (TokenRouteLearner + TF-IDF Scan Folders)
+# 3. Rule suggestions from manual moves + keyword scoring when scanning folders
 # ---------------------------------------------------------------------------
 
-def test_token_route_learner_suggestions_and_predictions(app_paths: AppPaths) -> None:
+def test_manual_moves_become_rule_suggestions(app_paths: AppPaths) -> None:
     cfg = Config.with_starter_defaults()
     dd = app_paths.data_dir
 
@@ -79,19 +76,11 @@ def test_token_route_learner_suggestions_and_predictions(app_paths: AppPaths) ->
     assert any(s["keyword"] == "receipt" and s["destination"] == r"Finance\Receipts" for s in kw_suggestions)
     assert any(s["keyword"] == "syllabus" and s["destination"] == r"School\Courses" for s in kw_suggestions)
 
-    # Train statistical learner from persisted store and verify explainable prediction
-    learner = TokenRouteLearner()
-    assert learner.train_from_store(dd) == 5
+    # Folder guessing was removed: the store keeps only counts, not filename samples.
+    import json
 
-    pred = learner.predict_folder("airline_receipt_apr.pdf")
-    assert pred is not None
-    assert pred.destination == r"Finance\Receipts"
-    assert pred.confidence >= 0.60
-    assert any("receipt" in r for r in pred.top_reasons)
-
-    # Unseen / ambiguous filename should return None rather than guessing wildly
-    unknown = learner.predict_folder("totally_unrelated_xyz.bin")
-    assert unknown is None
+    store = json.loads((dd / "learned_routes.json").read_text(encoding="utf-8"))
+    assert "samples" not in store
 
 
 def test_scan_folder_architecture_tfidf_ranks_distinctive_keywords(app_paths: AppPaths) -> None:
@@ -117,14 +106,14 @@ def test_scan_folder_architecture_tfidf_ranks_distinctive_keywords(app_paths: Ap
 
 
 # ---------------------------------------------------------------------------
-# 4. Multi-Row Bus Routing, Collapse Affordance & End-to-End ML Wiring
+# 4. Accepting a learned rule suggestion
 # ---------------------------------------------------------------------------
 
 
 
 
 
-def test_accept_keyword_rule_suggestion_and_service_explain_smart_hint(
+def test_accept_keyword_rule_suggestion_and_no_folder_guessing(
     v3_qapp, app_paths: AppPaths, monkeypatch  # noqa: ANN001
 ) -> None:
     for fname in ("acme_receipt_jan.xyz", "coffee_receipt_feb.xyz", "hotel_receipt_mar.xyz"):
@@ -143,10 +132,10 @@ def test_accept_keyword_rule_suggestion_and_service_explain_smart_hint(
     save_config(Config.with_starter_defaults(), app_paths)
     svc = SorterService(app_paths)
     try:
-        # 1. SorterService.explain() appends Smart Hint on fallback matches
+        # 1. No folder guessing: an unmatched file stays a plain fallback with no guessed step
         dec = svc.explain("airline_receipt_apr.xyz")
         assert dec.match_type == "fallback"
-        assert any(step.stage == "Smart Hint" and "Finance/Receipts" in step.detail for step in dec.trace)
+        assert not any("Finance" in step.detail for step in dec.trace)
 
         # 2. MainWindow._accept_rule_suggestion pre-fills keyword rule from learned suggestion
         win = MainWindow(svc)
@@ -155,6 +144,19 @@ def test_accept_keyword_rule_suggestion_and_service_explain_smart_hint(
             v3_qapp.processEvents()
             assert win._current_suggestion is not None
             assert win._current_suggestion.get("keyword") == "receipt"
+
+            # The folder page offers a suggestion only on the folder it is about
+            page = win.folders_tab.page_folder
+            page.path = "Manuals"
+            page.set_hints(win._rule_suggestions)
+            assert not page.hint.isHidden()
+            assert "Manuals" in page.hint_text.text()
+            page.path = r"Finance\Receipts"
+            page.set_hints(win._rule_suggestions)
+            assert "receipt" in page.hint_text.text()
+            page.path = "Images"
+            page.set_hints(win._rule_suggestions)
+            assert page.hint.isHidden()
 
             captured: dict[str, object] = {}
 
@@ -216,17 +218,30 @@ def test_fade_in_detaches_opacity_effect_and_version_badges_visible(
 
 
 # ---------------------------------------------------------------------------
-# 6. Subfolder Removal Confirmation ("Are You Sure?") & Experimental AI Card
+# 6. Folder guessing removed: old settings load and unmatched files are left alone
 # ---------------------------------------------------------------------------
 
 
 
-def test_experimental_ai_settings_auto_route_insights_and_reset(
+def test_old_guessing_settings_are_ignored_and_unmatched_files_stay(
     v3_qapp, app_paths: AppPaths  # noqa: ANN001
 ) -> None:
+    import json
+
     cfg = Config.with_starter_defaults()
     cfg.fallback_mode = "leave"
     save_config(cfg, app_paths)
+    # A setup saved by an older version still carries the guessing switches.
+    raw = json.loads(app_paths.config_file.read_text(encoding="utf-8"))
+    raw.update(
+        ai_smart_hints_enabled=True,
+        ai_auto_route_fallback=True,
+        ai_min_confidence=60,
+        ai_smart_scan_keywords=False,
+    )
+    app_paths.config_file.write_text(json.dumps(raw), encoding="utf-8")
+    reloaded = load_config(app_paths)
+    assert not hasattr(reloaded, "ai_auto_route_fallback")
 
     for idx in range(4):
         record_manual_route(
@@ -236,7 +251,6 @@ def test_experimental_ai_settings_auto_route_insights_and_reset(
             ext=".bin",
             filename=f"receipt_invoice_{idx}.bin",
         )
-
     dl = app_paths.downloads_dir
     unmatched_file = dl / "uber_receipt_oct.bin"
     unmatched_file.write_bytes(b"receipt-data")
@@ -244,45 +258,13 @@ def test_experimental_ai_settings_auto_route_insights_and_reset(
     svc = SorterService(app_paths)
     win = MainWindow(svc)
     try:
-        # Enable Experimental AI Auto-Route & adjust threshold via Settings controls
-        win.chk_ai_smart_hints.setChecked(True)
-        win.chk_ai_auto_route.setChecked(True)
-        win.spin_ai_confidence.setValue(60)
-        win.chk_ai_scan_keywords.setChecked(False)
-        win._save_settings_form()
-
-        reloaded = load_config(app_paths)
-        assert reloaded.ai_smart_hints_enabled is True
-        assert reloaded.ai_auto_route_fallback is True
-        assert reloaded.ai_min_confidence == 60
-        assert reloaded.ai_smart_scan_keywords is False
-        assert win.lbl_ai_badge.text() == "AUTO-ROUTE ON"
-
-        # Explain & scan_top_level_now upgrade fallback to ai_smart_route when enabled
+        assert not hasattr(win, "chk_ai_auto_route")
         dec = svc.explain("uber_receipt_oct.bin", "https://billing.example.com/oct")
-        assert dec.action == "move"
-        assert dec.match_type == "ai_smart_route"
-        assert str(dec.relative_dest).startswith(r"Finance\Receipts")
-
-        res = svc.scan_top_level_now(settle_seconds=0.0)
-        assert len(res["moved"]) == 1
-        assert (dl / "Finance" / "Receipts" / "uber_receipt_oct.bin").is_file()
-
-        # Insights dialog inspects live model stats & clears learned memory cleanly
-        extra_file = dl / "receipt_taxi.bin"
-        extra_file.write_bytes(b"taxi")
-        dlg = ExperimentalAIInsightsDialog(svc, parent=win)
-        assert "5 moves" in dlg.lbl_model_pill.text()
-        assert dlg.tbl_predictions.rowCount() == 1
-        assert "Finance/Receipts" in dlg.tbl_predictions.item(0, 1).text()
-        assert dlg.reset_memory(confirm=False) is True
-        assert get_rule_suggestions(reloaded, app_paths.data_dir) == []
-        summary = get_ai_model_summary(svc.db, app_paths.data_dir)
-        assert summary["sample_count"] == 1  # only the 1 StateDB move remains after clearing manual memory
-        dlg.close()
-
-        plain_scan = scan_folder_architecture(dl, use_tfidf=False)
-        assert plain_scan["folder_count"] >= 1
+        assert dec.match_type == "fallback"
+        assert dec.action == "leave"
+        svc.scan_top_level_now(settle_seconds=0.0)
+        assert unmatched_file.is_file()
+        assert not (dl / "Finance" / "Receipts" / "uber_receipt_oct.bin").exists()
     finally:
         win.close()
         svc.stop(timeout=1.0)

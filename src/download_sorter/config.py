@@ -618,11 +618,6 @@ class Config:
     check_for_updates: bool = True
     # Folder Architecture and Sort Lower Tiers. Setups saved before this existed keep them.
     show_advanced_tools: bool = True
-    # Experimental 100% offline statistical AI features (Naive Bayes & TF-IDF).
-    ai_smart_hints_enabled: bool = True
-    ai_auto_route_fallback: bool = False
-    ai_min_confidence: int = 65
-    ai_smart_scan_keywords: bool = True
     rules: list[Rule] = field(default_factory=list)
     # Projects come first: a file whose name holds a project word goes to that project.
     projects: list[Project] = field(default_factory=list)
@@ -659,10 +654,6 @@ class Config:
         self.tutorial_completed = bool(self.tutorial_completed)
         self.check_for_updates = bool(self.check_for_updates)
         self.show_advanced_tools = bool(self.show_advanced_tools)
-        self.ai_smart_hints_enabled = bool(self.ai_smart_hints_enabled)
-        self.ai_auto_route_fallback = bool(self.ai_auto_route_fallback)
-        self.ai_min_confidence = max(50, min(95, int(self.ai_min_confidence or 65)))
-        self.ai_smart_scan_keywords = bool(self.ai_smart_scan_keywords)
         self.rules = [r if isinstance(r, Rule) else Rule.from_dict(r) for r in self.rules]
         projects = [p if isinstance(p, Project) else Project.from_dict(p) for p in (self.projects or [])]
         self.projects = [p for p in projects if p.name and p.keywords]
@@ -788,10 +779,6 @@ class Config:
             "tutorial_completed": self.tutorial_completed,
             "check_for_updates": self.check_for_updates,
             "show_advanced_tools": self.show_advanced_tools,
-            "ai_smart_hints_enabled": self.ai_smart_hints_enabled,
-            "ai_auto_route_fallback": self.ai_auto_route_fallback,
-            "ai_min_confidence": self.ai_min_confidence,
-            "ai_smart_scan_keywords": self.ai_smart_scan_keywords,
             "rules": [r.to_dict() for r in self.rules],
             "projects": [p.to_dict() for p in self.projects],
             "repairs_done": list(self.repairs_done),
@@ -833,10 +820,6 @@ class Config:
             tutorial_completed=data.get("tutorial_completed", False),
             check_for_updates=data.get("check_for_updates", True),
             show_advanced_tools=bool(data.get("show_advanced_tools", True)),
-            ai_smart_hints_enabled=bool(data.get("ai_smart_hints_enabled", True)),
-            ai_auto_route_fallback=bool(data.get("ai_auto_route_fallback", False)),
-            ai_min_confidence=int(data.get("ai_min_confidence", 65) or 65),
-            ai_smart_scan_keywords=bool(data.get("ai_smart_scan_keywords", True)),
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],
             projects=[Project.from_dict(item) for item in data.get("projects") or [] if isinstance(item, dict)],
             repairs_done=list(data.get("repairs_done") or []),
