@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Undo now sticks while Auto-Sort is on.** The file went back to Downloads, and Auto-Sort moved it away again within a second. A file you undo now stays where Undo put it, also after a restart or an edit, until you press Tidy. A new download with the same name is sorted as usual.
+- **Type folders stopped working after an edit.** Setups saved by 3.x could lose folders like Images › PNG or Documents › Text the first time anything changed on the Folders screen, so new files landed loose in the main folder. They now stay, and a setup that already lost them gets back the ones that are really in Downloads. No files are moved.
+- **Newer file types went to Other on existing setups.** Types the app learned since 3.0 (calendar files, MATLAB, camera raw photos and others) now go to the main folders you already have. No new folders are made.
+- **"Start when I sign in to Windows" could start an old copy.** The switch showed On even when Windows started another copy of the app. The installed app now points that entry at itself when it opens.
 
 ## [4.0.0-rc.2] - 2026-12-02
 
