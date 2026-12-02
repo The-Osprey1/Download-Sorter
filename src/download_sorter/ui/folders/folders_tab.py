@@ -24,7 +24,7 @@ from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import QAction, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -484,7 +484,7 @@ class _FolderRowDelegate(QStyledItemDelegate):
         super().__init__(tree)
         self._tree = tree
         self._missing_icon = make_vector_icon("folder_dashed", "#8E8E93", 16)
-        self._unlisted_icon = make_vector_icon("folder", "#8E8E93", 16)
+        self._selected_icon = make_vector_icon("folder", "#FFFFFF", 16)
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802, ANN001
         size = super().sizeHint(option, index)
@@ -505,20 +505,20 @@ class _FolderRowDelegate(QStyledItemDelegate):
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             font = QFont(option.font)
-            font.setPointSizeF(max(7.0, font.pointSizeF() * 0.9))
-            font.setBold(True)
+            font.setPointSizeF(max(7.0, font.pointSizeF() * 0.92))
+            font.setWeight(QFont.Weight.DemiBold)
             painter.setFont(font)
             hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
             painter.setPen(qcolor("#AEAEB2" if (hovered and section == SECTION_DONE) else "#8E8E93"))
             r = option.rect.adjusted(4, 6, -4, 0)
             painter.drawText(r, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
-            if section == SECTION_PROJECTS:
+            if section in (SECTION_PROJECTS, SECTION_TYPES):
                 cx, cy = r.right() - 8, r.center().y()
                 painter.setPen(QPen(qcolor("#3395FF" if hovered else ACCENT), 1.8, Qt.PenStyle.SolidLine,
                                     Qt.PenCapStyle.RoundCap))
                 painter.drawLine(QPoint(cx - 5, cy), QPoint(cx + 5, cy))
                 painter.drawLine(QPoint(cx, cy - 5), QPoint(cx, cy + 5))
-            checks = int(index.data(ROLE_CHECK) or 0)
+            checks = 0  # the yellow dots on the rows say which folders need a look
             if section == SECTION_TYPES and checks:
                 small = QFont(option.font)
                 small.setPointSizeF(max(7.0, small.pointSizeF() * 0.85))
@@ -592,33 +592,27 @@ class _FolderRowDelegate(QStyledItemDelegate):
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         count = int(index.data(ROLE_COUNT) or 0)
         missing = bool(index.data(ROLE_MISSING))
-        unlisted = bool(index.data(ROLE_UNLISTED))
-        manual = bool(index.data(ROLE_MANUAL)) and not missing and not unlisted
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
-        if unlisted:
-            # A real folder the app doesn't sort into: grey folder, softer name, "not set up".
-            opt.icon = self._unlisted_icon
-            pal = QPalette(opt.palette)
-            for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
-                pal.setColor(group, QPalette.ColorRole.Text, qcolor("#AEAEB2"))
-            opt.palette = pal
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        # One meaning per colour: every real folder gets the same blue folder, whether
+        # the app sorts into it or not (the folder page says which). Only a folder that
+        # isn't in Downloads yet looks different: a dashed outline and a grey name.
         if missing:
-            # Not in Downloads yet: dashed outline, grey italic name, "not made yet" on the right.
             opt.icon = self._missing_icon
-            italic = QFont(opt.font)
-            italic.setItalic(True)
-            opt.font = italic
             pal = QPalette(opt.palette)
             for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
                 pal.setColor(group, QPalette.ColorRole.Text, qcolor("#8E8E93"))
-                pal.setColor(group, QPalette.ColorRole.HighlightedText, qcolor("#AEAEB2"))
             opt.palette = pal
-        tag_font = QFont(option.font)
-        tag_font.setPointSizeF(max(7.0, tag_font.pointSizeF() * 0.82))
-        tag_text = MISSING_TAG if missing else (UNLISTED_TAG if unlisted else (MANUAL_TAG if manual else ""))
-        tag_w = QFontMetrics(tag_font).horizontalAdvance(tag_text) if tag_text else 0
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        if selected:
+            if not missing:
+                opt.icon = self._selected_icon
+            pal = QPalette(opt.palette)
+            for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+                pal.setColor(group, QPalette.ColorRole.Text, QColor("#FFFFFF"))
+            opt.palette = pal
+        tag_text = ""
+        tag_w = 0
         # Draw hover and selection ourselves across the whole row, then let the
         # style draw only the icon and name, so nothing paints a second bar.
         opt.state &= ~QStyle.StateFlag.State_Selected
@@ -641,7 +635,7 @@ class _FolderRowDelegate(QStyledItemDelegate):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             if selected or (hovered and not tree.dragging):
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(qcolor(10, 132, 255, 56) if selected else qcolor("#232326"))
+                painter.setBrush(qcolor(ACCENT) if selected else qcolor("#232326"))
                 painter.drawRoundedRect(option.rect.adjusted(0, 1, -1, -1), 6, 6)
             if is_target:
                 r = option.rect.adjusted(1, 1, -2, -2)
@@ -659,36 +653,22 @@ class _FolderRowDelegate(QStyledItemDelegate):
                     for dy in (-4, 0, 4):
                         painter.drawEllipse(QPoint(cx + dx, cy + dy), 1, 1)
                 right -= 16
-            if count and not missing and (unlisted or manual):
+            if count and not missing:
+                # A plain grey count, like Finder: no pill.
                 text = str(count)
-                w = option.fontMetrics.horizontalAdvance(text) + 10
-                pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(qcolor("#2C2C2E"))
-                painter.drawRoundedRect(pill, 9, 9)
-                painter.setPen(qcolor("#AEAEB2"))
-                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
-                right -= w + 4
-            if tag_text:
-                painter.setFont(tag_font)
-                painter.setPen(qcolor("#FFB340" if missing else "#98989D"))
-                tag_rect = QRect(right - tag_w, option.rect.top(), tag_w, option.rect.height())
-                painter.drawText(tag_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tag_text)
-                right -= tag_w + 4
-            elif count:
-                text = str(count)
-                w = option.fontMetrics.horizontalAdvance(text) + 10
-                pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(qcolor("#2C2C2E"))
-                painter.drawRoundedRect(pill, 9, 9)
-                painter.setPen(qcolor("#AEAEB2"))
-                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
-                right -= w + 4
+                w = option.fontMetrics.horizontalAdvance(text) + 4
+                painter.setFont(option.font)
+                painter.setPen(QColor("#D8E8FF") if selected else qcolor("#8E8E93"))
+                painter.drawText(
+                    QRect(right - w, option.rect.top(), w, option.rect.height()),
+                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                    text,
+                )
+                right -= w + 6
             if needs_check:
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(qcolor(AMBER))
-                painter.drawEllipse(QPoint(right - 5, option.rect.center().y()), 3, 3)
+                painter.drawEllipse(QPoint(right - 5, option.rect.center().y()), 4, 4)
         finally:
             painter.restore()
 
@@ -2483,12 +2463,11 @@ class FoldersTab(QWidget):
         sl = QVBoxLayout(side)
         sl.setContentsMargins(12, 12, 12, 10)
         sl.setSpacing(6)
-        eb = QLabel("WHERE WOULD A FILE GO?", side)
-        eb.setObjectName("SideEyebrow")
-        sl.addWidget(eb)
+        # The tester is a search field: no heading, the placeholder says what it does.
         self.tester = QLineEdit(side)
         self.tester.setObjectName("TesterField")
-        self.tester.setPlaceholderText("Type a file name, like invoice.pdf")
+        self.tester.setPlaceholderText("Where would a file go?")
+        self.tester.setToolTip("Type a file name, like invoice.pdf, to see where it would go")
         self.tester.setAccessibleName("Where would a file go?")
         self.tester.setClearButtonEnabled(True)
         self.tester.textChanged.connect(self._on_tester)
@@ -2508,16 +2487,14 @@ class FoldersTab(QWidget):
         sl.addWidget(self.tester_reason)
         self._tester_dest = ""
 
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 8, 0, 0)
-        yf = QLabel("YOUR FOLDERS", side)
-        yf.setObjectName("SideEyebrow")
-        head.addWidget(yf, 1)
+        # New folder is the + on the Folders heading in the list; this button only
+        # anchors its menu and answers keyboard and screen-reader users.
         self.btn_new = _quiet_button("+", "New folder", side, "SideTool")
         self.btn_new.setAccessibleName("New folder")
         self.btn_new.clicked.connect(self._open_new_menu)
-        head.addWidget(self.btn_new)
-        sl.addLayout(head)
+        self.btn_new.setFixedSize(1, 1)
+        self.btn_new.setFlat(True)
+        sl.addSpacing(4)
 
         self.tree = _FolderTree(side)
         self.tree.can_drop = self._can_drop
@@ -2558,10 +2535,21 @@ class FoldersTab(QWidget):
         self.missing_bar.hide()
         sl.addWidget(self.missing_bar)
 
-        hf = QLabel("HANDLED AUTOMATICALLY", side)
-        hf.setObjectName("SideEyebrow")
-        hf.setToolTip("The app looks after these on its own. You don't need to set anything up.")
-        sl.addWidget(hf)
+        # Everything else, Duplicates and Waiting fold into one quiet row.
+        self.btn_handled = _quiet_button(
+            "Handled for you  ›",
+            "Everything else, Duplicates and Waiting: the app looks after these on its own",
+            side,
+            "Disclosure",
+        )
+        self.btn_handled.setCheckable(True)
+        self.btn_handled.toggled.connect(self._show_handled)
+        sl.addWidget(self.btn_handled)
+        self.handled_box = QWidget(side)
+        hb = QVBoxLayout(self.handled_box)
+        hb.setContentsMargins(0, 0, 0, 0)
+        hb.setSpacing(2)
+        self.handled_box.hide()
         self.row_other = self._side_row(
             "Everything else",
             "Into a folder for its type",
@@ -2584,7 +2572,9 @@ class FoldersTab(QWidget):
             side,
         )
         for r in (self.row_other, self.row_dupes, self.row_wait):
-            sl.addWidget(r)
+            r.setParent(self.handled_box)
+            hb.addWidget(r)
+        sl.addWidget(self.handled_box)
         split.addWidget(side)
 
         # Detail + tray ---------------------------------------------------
@@ -2690,6 +2680,10 @@ class FoldersTab(QWidget):
         btn._badge = badge  # type: ignore[attr-defined]
         btn.clicked.connect(lambda: self.show_page(page))
         return btn
+
+    def _show_handled(self, on: bool) -> None:
+        self.handled_box.setVisible(on)
+        self.btn_handled.setText("Handled for you  ⌄" if on else "Handled for you  ›")
 
     @staticmethod
     def _set_badge(row: QPushButton, count: int) -> None:
@@ -3283,7 +3277,7 @@ class FoldersTab(QWidget):
 
         # By type: every folder outside Projects, nested as on disk.
         type_nodes = [n for n in arch.nodes if not fd.in_projects_area(fd.path_of(arch, n))]
-        types_head = self._section_item("By type", SECTION_TYPES)
+        types_head = self._section_item("Folders", SECTION_TYPES)
         # Two or more top folders not in Downloads yet fold into one "Not made yet" row,
         # so the real folders stay in view.
         missing_top = [
@@ -3327,7 +3321,7 @@ class FoldersTab(QWidget):
             types_head.setToolTip(
                 0,
                 f"{n} type folder{'s' if n != 1 else ''} also sort{'s' if n == 1 else ''} by name or website. "
-                f"Click “{_check_pill_text(n)}” to see {'it' if n == 1 else 'them'}.",
+                "A yellow dot marks each one.",
             )
         if not type_nodes:
             empty = QTreeWidgetItem(["No type folders yet"])
@@ -3495,8 +3489,8 @@ class FoldersTab(QWidget):
             return
         if section == SECTION_PROJECTS:
             QTimer.singleShot(0, self.new_project)
-        elif section == SECTION_TYPES and getattr(self, "_checks", None):
-            QTimer.singleShot(0, self.open_next_check)
+        elif section == SECTION_TYPES:
+            QTimer.singleShot(0, self._open_new_menu)
 
     def open_next_check(self) -> None:
         """Open the next type folder that also sorts by name or website, after the one open now."""
@@ -3516,6 +3510,8 @@ class FoldersTab(QWidget):
         self.row_wait.setVisible(bool(getattr(self.config(), "hold_3mf_enabled", False)) or n_w > 0)
         for row, page in ((self.row_other, PAGE_OTHER), (self.row_dupes, PAGE_DUPES), (self.row_wait, PAGE_WAITING)):
             row.setChecked(self._page == page)
+        if self._page in (PAGE_OTHER, PAGE_DUPES, PAGE_WAITING) and not self.btn_handled.isChecked():
+            self.btn_handled.setChecked(True)
 
     def _stack_index(self) -> int:
         """The page to show: a project gets its own page; other folders the sentence page."""
@@ -3997,7 +3993,7 @@ class FoldersTab(QWidget):
         )
         menu.addSeparator()
         menu.addAction("New project from a word…").triggered.connect(lambda: self.new_project())
-        menu.exec(self.btn_new.mapToGlobal(self.btn_new.rect().bottomLeft()))
+        menu.exec(QCursor.pos())
 
     # ------------------------------------------------------------------
     # Still in Downloads + Tidy

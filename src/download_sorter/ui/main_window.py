@@ -1847,12 +1847,13 @@ class MainWindow(QMainWindow):
         # One slim toolbar across the top: name and status, the three sections, actions.
         outer_layout.addWidget(self._build_header())
         root_layout = QVBoxLayout()
-        root_layout.setContentsMargins(16, 12, 16, 10)
-        root_layout.setSpacing(10)
+        # Edge to edge, like a Finder window: each screen sets its own inner margins.
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
         outer_layout.addLayout(root_layout, 1)
 
-        self.banner = AnimatedBanner(self)
-        root_layout.addWidget(self.banner)
+        # Results show as a small note over the bottom of the window, with Undo.
+        self.banner = AnimatedBanner(central, floating=True)
 
         self.progress_hud = SortingProgressHUD(self)
         root_layout.addWidget(self.progress_hud)
@@ -1998,10 +1999,21 @@ class MainWindow(QMainWindow):
         return card
 
     def _build_home_tab(self) -> QWidget:
+        """Activity: a plain history of changes, grouped by day, each with Undo.
+
+        The older cards (how it works, last change, Still in Downloads table) are
+        still built, because other code keeps them current, but they live in a
+        hidden holder: the Folders screen already shows what is still in Downloads,
+        and every change here has its own Undo.
+        """
         tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(14)
+        page = QVBoxLayout(tab)
+        page.setContentsMargins(28, 20, 28, 16)
+        page.setSpacing(12)
+        self._activity_hidden = QWidget(tab)
+        self._activity_hidden.hide()
+        layout = QVBoxLayout(self._activity_hidden)
+        layout.setContentsMargins(0, 0, 0, 0)
 
         # Collapsible Onboarding Card (hidden completely once walkthrough completes)
         self.instructions_widget = QFrame()
@@ -2252,10 +2264,45 @@ class MainWindow(QMainWindow):
         self.btn_view_changes.clicked.connect(lambda: _view(0))
         self.btn_view_files.clicked.connect(lambda: _view(1))
         _view(0)
-        # What changed comes first; the files still waiting sit below it.
         layout.addWidget(act_card, 3)
         layout.addWidget(sim_card, 2)
+
+        # What shows: a title, the two views, one More menu, and the history.
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel("Activity")
+        title.setObjectName("PageTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        views = QFrame(tab)
+        views.setObjectName("SegControl")
+        views_row = QHBoxLayout(views)
+        views_row.setContentsMargins(3, 3, 3, 3)
+        views_row.setSpacing(2)
+        for b in (self.btn_view_changes, self.btn_view_files):
+            b.setParent(views)
+            b.setObjectName("SegButton")
+            views_row.addWidget(b)
+            _fit_bold_text(b)
+        head.addWidget(views)
+        self.btn_activity_more = QPushButton("More  ▾")
+        self.btn_activity_more.setObjectName("GhostButton")
+        self.btn_activity_more.setToolTip("Old Files, search, duplicates and tidying files inside folders")
+        self.btn_activity_more.setAccessibleName("More activity tools")
+        self.btn_activity_more.clicked.connect(self._open_activity_more_menu)
+        head.addWidget(self.btn_activity_more)
+        page.addLayout(head)
+        self.activity_stack.setParent(tab)
+        page.addWidget(self.activity_stack, 1)
         return tab
+
+    def _open_activity_more_menu(self) -> None:
+        menu = QMenu(self.btn_activity_more)
+        menu.addAction("Search sorted files…").triggered.connect(self._open_quick_search)
+        menu.addAction("Old Files…").triggered.connect(self._open_detox_dialog)
+        menu.addAction("Duplicates…").triggered.connect(self._open_duplicates_dialog)
+        menu.addAction("Tidy files inside folders").triggered.connect(self._on_sort_tiers_now)
+        menu.exec(self.btn_activity_more.mapToGlobal(self.btn_activity_more.rect().bottomLeft()))
 
     # ------------------------------------------------------------------
     # Tab 2: Custom Rules & Quick File Tester
@@ -2419,7 +2466,7 @@ class MainWindow(QMainWindow):
         container = QWidget()
         container.setObjectName("PreferencesRoot")
         root_h = QHBoxLayout(container)
-        root_h.setContentsMargins(2, 6, 2, 6)
+        root_h.setContentsMargins(12, 12, 12, 12)
         root_h.setSpacing(14)
 
         # ------------------------------------------------------------------
@@ -3835,6 +3882,8 @@ class MainWindow(QMainWindow):
                 )
             )
         entries.sort(key=lambda e: e[0], reverse=True)
+        for when, ch in entries:
+            ch.when = when
         if hasattr(self, "recent_changes"):
             self.recent_changes.set_changes([c for _t, c in entries[:30]])
         self._show_newest_change(entries[0][1] if entries else None)
@@ -5141,6 +5190,8 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event) -> None:  # noqa: ANN001
         super().resizeEvent(event)
         self._fit_to_window()
+        if hasattr(self, "banner") and self.banner.isVisible():
+            self.banner.place()
         if hasattr(self, "_confetti") and self._confetti.isVisible():
             self._confetti.setGeometry(self.rect())
         if hasattr(self, "_sorty_stage") and self._sorty_stage.isVisible():

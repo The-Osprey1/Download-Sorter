@@ -31,6 +31,7 @@ class RecentChange:
     op_id: str = ""
     undoable: int = 0  # moves Undo can still put back
     spread: str = ""  # where the files went, like "4 to Documents, 3 to Images"
+    when: float = 0.0  # seconds since 1970, when it happened (0 = not known)
 
     @property
     def undo_label(self) -> str:
@@ -128,4 +129,33 @@ def headline(change: RecentChange) -> str:
     return change.title if change.subtitle == "Folder moved" else f"{change.title}: {change.subtitle.lower()}"
 
 
-__all__ = ["RecentChange", "RestoreRow", "describe_batch", "headline"]
+def day_label(when: float, now: float | None = None) -> str:
+    """'Today', 'Yesterday', 'Monday' within a week, else 'Nov 30' (or 'Nov 30, 2025')."""
+    import datetime as _dt
+
+    if not when:
+        return "Earlier"
+    day = _dt.datetime.fromtimestamp(when).date()
+    today = _dt.datetime.fromtimestamp(now if now is not None else _dt.datetime.now().timestamp()).date()
+    gap = (today - day).days
+    if gap <= 0:
+        return "Today"
+    if gap == 1:
+        return "Yesterday"
+    if gap < 7:
+        return day.strftime("%A")
+    label = f"{day.strftime('%b')} {day.day}"
+    return label if day.year == today.year else f"{label}, {day.year}"
+
+
+def time_label(when: float) -> str:
+    """'3:42 PM'."""
+    import datetime as _dt
+
+    if not when:
+        return ""
+    t = _dt.datetime.fromtimestamp(when)
+    return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
+
+
+__all__ = ["RecentChange", "RestoreRow", "day_label", "describe_batch", "headline", "time_label"]

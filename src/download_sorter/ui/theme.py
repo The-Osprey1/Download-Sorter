@@ -46,6 +46,11 @@ QLabel#AppTitle {
     font-weight: 600;
     color: #F5F5F7;
 }
+QLabel#PageTitle {
+    font-size: 22px;
+    font-weight: 700;
+    color: #F5F5F7;
+}
 QLabel#CardTitle {
     font-size: 14px;
     font-weight: 600;
