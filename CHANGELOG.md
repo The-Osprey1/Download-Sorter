@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-beta.7] - 2026-12-02
+
 ### Changed
 - **The Folders sidebar is a mirror of Downloads (`ui/folders/folders_tab.py`).** It now shows every real folder and subfolder in Downloads (up to 5 levels), not only the folders the app sorts into. A folder the app doesn't sort into shows in grey with its file count and "not set up"; its page offers **Add to my folders** (lists it as it is, nothing moves) or **Move its files** into one of your folders, picking the folder with the same name when there is one (a stray `3D Models\STEP` suggests `3D Models\CAD\STEP`). Moves keep names and inner folders, never replace a file, and have Undo. Hidden folders such as `.staging` stay out.
 - **The sidebar follows changes made in File Explorer.** Every few seconds while the Folders screen is showing, it checks whether folders were added, renamed or removed in Downloads, and rescans when they were.
