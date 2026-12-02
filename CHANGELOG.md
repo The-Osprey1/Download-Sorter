@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Undo now sticks while Auto-Sort is on.** The file went back to Downloads, and Auto-Sort moved it away again within a second. A file you undo now stays where Undo put it, also after a restart or an edit, until you press Tidy. A new download with the same name is sorted as usual.
+
 ## [4.0.0-rc.2] - 2026-12-02
 
 The second release candidate. It fixes glitches found while testing rc.1 on a laptop. Like rc.1, it is a test release that no one is offered automatically.

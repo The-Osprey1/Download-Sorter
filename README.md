@@ -150,6 +150,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 ## Undo, updates, uninstalling and help
 
 - **Undo:** click **Undo** on Home or on a ribbon, or right-click the tray icon (near the clock) and choose **Undo Last Batch**. One file: the **Undo** button on its row.
+  - The file stays where Undo put it. Auto-Sort leaves it alone until you press **Tidy**.
   - If a newer file has taken the original name, the file being put back is saved beside it as `name (Restored).ext`.
   - A file that is open in another program is skipped and reported; close it and undo again.
 - **Pause:** the Auto-Sort button on Home, or **Pause / Resume** on the tray icon.
