@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Type folders stopped working after an edit.** Setups saved by 3.x could lose folders like Images › PNG or Documents › Text the first time anything changed on the Folders screen, so new files landed loose in the main folder. They now stay, and a setup that already lost them gets back the ones that are really in Downloads. No files are moved.
+- **Newer file types went to Other on existing setups.** Types the app learned since 3.0 (calendar files, MATLAB, camera raw photos and others) now go to the main folders you already have. No new folders are made.
+- **"Start when I sign in to Windows" could start an old copy.** The switch showed On even when Windows started another copy of the app. The installed app now points that entry at itself when it opens.
+
 ## [4.0.0-rc.2] - 2026-12-02
 
 The second release candidate. It fixes glitches found while testing rc.1 on a laptop. Like rc.1, it is a test release that no one is offered automatically.

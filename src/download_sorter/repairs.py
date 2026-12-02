@@ -10,6 +10,10 @@ use a folder of their own for G-code (say ``Code\\G-Code``), the built-in places
 for it (``3D Models`` and ``3D Models\\G-Code``) must stop listing it, or the app
 keeps offering ``3D Models`` for those files.
 
+A third repair adds file types the built-in list gained after the setup was saved
+(``.ics``, ``.m``, camera raw photos). They go to a main folder the setup already
+has, so no new folder is ever made.
+
 Each repair runs once: its mark is saved in ``Config.repairs_done``. New setups
 start with every mark, so they never run a repair.
 """
@@ -30,8 +34,11 @@ from download_sorter.architecture import (
 from download_sorter.config import (
     DEFAULT_CATEGORY_MAP,
     DEFAULT_TYPE_SUBFOLDERS,
+    REPAIR_LOST_SUBFOLDERS,
+    REPAIR_NEW_TYPES,
     REPAIR_OWN_TYPE_FOLDERS,
     REPAIR_TYPE_SUBFOLDERS,
+    TYPES_ADDED_SINCE_V3,
     Config,
 )
 
@@ -48,7 +55,15 @@ class RestoredFolder:
 
 
 def needs_type_subfolder_repair(cfg: Config) -> bool:
-    return REPAIR_TYPE_SUBFOLDERS not in cfg.repairs_done
+    return REPAIR_TYPE_SUBFOLDERS not in cfg.repairs_done or REPAIR_LOST_SUBFOLDERS not in cfg.repairs_done
+
+
+def needs_new_types_repair(cfg: Config) -> bool:
+    return REPAIR_NEW_TYPES not in cfg.repairs_done
+
+
+def needs_any_repair(cfg: Config) -> bool:
+    return needs_type_subfolder_repair(cfg) or needs_own_type_folder_repair(cfg) or needs_new_types_repair(cfg)
 
 
 def needs_own_type_folder_repair(cfg: Config) -> bool:
@@ -126,38 +141,52 @@ def use_own_type_folders(cfg: Config, can_drop: Callable[[str], bool] | None = N
     return fixed, moved
 
 
-def restore_type_subfolders(cfg: Config) -> tuple[Config, list[RestoredFolder]]:
+def restore_type_subfolders(
+    cfg: Config,
+    on_disk: Callable[[str], bool] | None = None,
+) -> tuple[Config, list[RestoredFolder]]:
     """Put back type subfolders an older beta dropped. Returns the new settings and what came back.
 
     A subfolder comes back only when its type still goes to the same main folder
     it used to belong to (so ``.png`` files still go to ``Images``) and nothing
-    else sends that type somewhere more specific. The mark is always added, so
+    else sends that type somewhere more specific. The marks are always added, so
     this runs once.
+
+    On a setup where the first version of this repair already ran, only folders that
+    are really in Downloads come back (``on_disk(path)``).
     """
     out = copy.deepcopy(cfg)
-    if REPAIR_TYPE_SUBFOLDERS not in out.repairs_done:
-        out.repairs_done.append(REPAIR_TYPE_SUBFOLDERS)
+    first_time = REPAIR_TYPE_SUBFOLDERS not in cfg.repairs_done
+    for mark in (REPAIR_TYPE_SUBFOLDERS, REPAIR_LOST_SUBFOLDERS):
+        if mark not in out.repairs_done:
+            out.repairs_done.append(mark)
     saved_tree = isinstance(cfg.architecture, dict) and cfg.architecture.get("nodes")
-    if not saved_tree or not cfg.use_type_subfolders:
+    if not needs_type_subfolder_repair(cfg) or not saved_tree or not cfg.use_type_subfolders:
         return out, []
     arch = architecture_from_config(cfg)
     tops = {n.name.lower(): n for n in arch.nodes_in_tier(1)}
     groups: dict[tuple[str, str], list[str]] = {}
-    for ext, sub in DEFAULT_TYPE_SUBFOLDERS.items():
-        if ext in cfg.type_subfolders:
-            continue
-        default_top = DEFAULT_CATEGORY_MAP.get(ext, "").split("\\")[0].strip()
+    for ext, default_sub in DEFAULT_TYPE_SUBFOLDERS.items():
         now = cfg.category_map.get(ext, "")
-        if not default_top or now.lower() != default_top.lower():
-            continue  # the type was moved to another folder on purpose
-        parent = tops.get(default_top.lower())
+        # A subfolder still in the settings but missing from the saved tree works today,
+        # yet the next edit on the Folders screen would drop it. Keep it where it is.
+        sub = cfg.type_subfolders.get(ext, "")
+        if not sub:
+            sub = default_sub
+            default_top = DEFAULT_CATEGORY_MAP.get(ext, "").split("\\")[0].strip()
+            if not default_top or now.lower() != default_top.lower():
+                continue  # the type was moved to another folder on purpose
+        parent = tops.get(now.lower())
         if parent is None or parent.keywords or parent.domains or ext not in parent.extensions:
             continue
         # A folder that already takes this type (a rule-made one, say) wins, and so
         # does a folder of the person's own with that name anywhere else.
-        if any(n.id != parent.id and ext in n.extensions for n in arch.nodes):
+        # A folder that sorts by name (School) only lists types to narrow its words.
+        if any(n.id != parent.id and ext in n.extensions and not (n.keywords or n.domains) for n in arch.nodes):
             continue
         if any(_plain(n.name) == _plain(sub) and n.parent_id != parent.id for n in arch.nodes):
+            continue
+        if not first_time and not (on_disk is not None and on_disk(f"{parent.name}\\{sub}")):
             continue
         groups.setdefault((parent.name, sub), []).append(ext)
     restored: list[RestoredFolder] = []
@@ -187,8 +216,54 @@ def restore_type_subfolders(cfg: Config) -> tuple[Config, list[RestoredFolder]]:
     return fixed, restored
 
 
+def add_new_types(cfg: Config) -> tuple[Config, list[str]]:
+    """Give types the built-in list gained later a home in this setup. Runs once.
+
+    A type is added only when nothing takes it yet and its usual main folder is in
+    this setup. It joins a type subfolder that is already there (``.heif`` joins
+    ``Images\\HEIC``), otherwise the main folder itself.
+    """
+    out = copy.deepcopy(cfg)
+    if REPAIR_NEW_TYPES not in out.repairs_done:
+        out.repairs_done.append(REPAIR_NEW_TYPES)
+    if not needs_new_types_repair(cfg):
+        return out, []
+    missing = [e for e in TYPES_ADDED_SINCE_V3 if e not in cfg.category_map]
+    added: list[str] = []
+    if not (isinstance(cfg.architecture, dict) and cfg.architecture.get("nodes")):
+        tops = {d.lower(): d for d in cfg.category_map.values()}
+        for ext in missing:
+            top = tops.get(DEFAULT_CATEGORY_MAP.get(ext, "").lower())
+            if top:
+                out.category_map[ext] = top
+                added.append(ext)
+        return out, added
+    arch = architecture_from_config(cfg)
+    by_name = {n.name.lower(): n for n in arch.nodes_in_tier(1) if n.enabled}
+    for ext in missing:
+        parent = by_name.get(DEFAULT_CATEGORY_MAP.get(ext, "").lower())
+        if parent is None or not parent.extensions or parent.keywords or parent.domains:
+            continue
+        if any(ext in n.extensions and not (n.keywords or n.domains) for n in arch.nodes):
+            continue
+        parent.extensions.append(ext)
+        sub = _plain(DEFAULT_TYPE_SUBFOLDERS.get(ext, ""))
+        child = next((c for c in arch.children_of(parent.id) if sub and _plain(c.name) == sub), None)
+        if child is not None and child.enabled and child.extensions and not (child.keywords or child.domains):
+            child.extensions.append(ext)
+        added.append(ext)
+    if not added:
+        return out, []
+    fixed = apply_architecture_to_config(arch, out)
+    fixed.repairs_done = list(out.repairs_done)
+    return fixed, added
+
+
 __all__ = [
     "RestoredFolder",
+    "add_new_types",
+    "needs_any_repair",
+    "needs_new_types_repair",
     "needs_own_type_folder_repair",
     "needs_type_subfolder_repair",
     "prefer_own_type_folders",
