@@ -132,3 +132,108 @@ def service_instance(app_paths: AppPaths):
         svc.stop(timeout=1.0)
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _isolate_slicer_settings(monkeypatch: pytest.MonkeyPatch):
+    """Never read or write the real Bambu Studio / OrcaSlicer settings from a test."""
+    from download_sorter import slicer_sync
+
+    slicer_sync.reset()
+    monkeypatch.setattr(slicer_sync, "_config_root", lambda: None)
+    monkeypatch.setattr(slicer_sync, "_running_process_names", lambda: set())
+    yield
+    slicer_sync.reset()
+
+
+_TEST_REGISTRY_ROOT = r"Software\DownloadSorterTests"
+
+
+def _redirect_registry_keys() -> tuple[str, ...]:
+    """Point every registry key the app writes at a throwaway test branch, for the whole run.
+
+    A test once registered the Chrome host against its temp folder, which left the installed
+    app's extension talking to a folder that no longer existed. The write came from a Qt timer
+    that fired after the test had ended, so a per-test patch can't catch it: the keys are
+    swapped here, once, and never put back while tests run. Returns the real keys.
+    """
+    from download_sorter import chrome_bridge, windows_integration
+
+    real = (
+        *chrome_bridge._REGISTRY_HOST_KEYS,
+        windows_integration.RUN_KEY,
+        windows_integration.SORT_MENU_KEY,
+        windows_integration.UNDO_MENU_KEY,
+    )
+    root = _TEST_REGISTRY_ROOT
+    chrome_bridge._REGISTRY_HOST_KEYS = tuple(
+        rf"{root}\{browser}\{chrome_bridge.NATIVE_HOST_NAME}" for browser in ("Chrome", "Edge", "Brave")
+    )
+    windows_integration.RUN_KEY = rf"{root}\Run"
+    windows_integration.SORT_MENU_KEY = rf"{root}\Directory\shell\DownloadSorter"
+    windows_integration.UNDO_MENU_KEY = rf"{root}\Directory\Background\shell\DownloadSorterUndo"
+    return real
+
+
+_REAL_REGISTRY_KEYS = _redirect_registry_keys()
+
+
+def _block_opening_other_programs() -> None:
+    """Tests must never open Chrome, Explorer or any other program on the PC running them.
+
+    The Chrome setup dialog starts on a timer and opened a real Chrome window during test
+    runs. Swapped once for the whole run, like the registry keys above; tests that check
+    what would be opened patch these themselves.
+    """
+    from PySide6.QtGui import QDesktopServices
+
+    from download_sorter import chrome_setup
+
+    chrome_setup._launch = lambda args: True
+    if hasattr(os, "startfile"):
+        os.startfile = lambda *a, **k: None  # type: ignore[attr-defined]
+    QDesktopServices.openUrl = staticmethod(lambda *a, **k: True)  # type: ignore[method-assign]
+
+
+_block_opening_other_programs()
+
+
+def _registry_snapshot(keys: tuple[str, ...]) -> dict[str, list[tuple[str, object]]] | None:
+    try:
+        import winreg
+    except ImportError:
+        return None
+    snap: dict[str, list[tuple[str, object]]] = {}
+    for sub_key in keys:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub_key, 0, winreg.KEY_READ) as key:
+                values = []
+                idx = 0
+                while True:
+                    try:
+                        name, value, _kind = winreg.EnumValue(key, idx)
+                    except OSError:
+                        break
+                    values.append((name, value))
+                    idx += 1
+                snap[sub_key] = sorted(values, key=lambda v: v[0])
+        except OSError:
+            snap[sub_key] = []
+    return snap
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _real_registry_is_untouched():
+    """Fail the run if any real Download Sorter registry key changed while tests ran."""
+    before = _registry_snapshot(_REAL_REGISTRY_KEYS)
+    yield
+    try:
+        import winreg
+
+        from download_sorter import windows_integration
+
+        windows_integration._delete_tree(winreg, _TEST_REGISTRY_ROOT)
+    except ImportError:
+        pass
+    after = _registry_snapshot(_REAL_REGISTRY_KEYS)
+    assert after == before, "A test changed the real Download Sorter registry keys"

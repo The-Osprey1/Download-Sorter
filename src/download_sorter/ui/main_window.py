@@ -58,9 +58,9 @@ from download_sorter.about import __version__
 from download_sorter.chrome_bridge import (
     EXTENSION_ID as CHROME_EXTENSION_ID,
     find_extension_dir,
-    install_chrome_native_host,
     is_chrome_host_registered,
 )
+from download_sorter.chrome_setup import is_extension_connected
 from download_sorter.config import (
     STARTER_PACK_LABELS,
     Config,
@@ -72,21 +72,17 @@ from download_sorter.config import (
     stored_watch_folder,
 )
 from download_sorter.learning import (
-    clear_learned_routes,
     dismiss_suggestion,
-    get_ai_model_summary,
     get_rule_suggestions,
 )
 from download_sorter.paths import AppPaths
 from download_sorter.quick_switcher import normalize_hotkey, parse_hotkey
-from download_sorter.router import candidate_from_path, evaluate
 from download_sorter.service import SorterService
 from download_sorter import update_check, updater
 from download_sorter.ui.accessibility import name_controls_for_screen_readers
-from download_sorter.ui.architecture_canvas import ArchitectureTab
-from download_sorter.ui.flow import SortingFlowTab
 from download_sorter.ui.folders import FoldersTab
 from download_sorter.ui.text_scale import scaled_px
+from download_sorter.ui.chrome_setup_dialog import ChromeSetupDialog
 from download_sorter.ui.chrome_walkthrough import ChromeExtensionWalkthroughDialog
 from download_sorter.ui.motion import (
     AnimatedBanner,
@@ -137,12 +133,12 @@ class UpgradeCarryOverDialog(QDialog):
 
         sub = QLabel(
             "Bring over your custom keyword rules, extension overrides, subfolder names, "
-            "MakerWorld / G-Code / Haas CNC destinations, hold timer, and Folder Architecture.",
+            "MakerWorld / G-Code / Haas CNC destinations, hold timer, and your folders.",
             self,
         )
         sub.setVisible(False)
         self.setToolTip(
-            "Bring over custom rules, extension overrides, folder destinations, and Folder Architecture from a v2.8 config or exported v3 setup."
+            "Bring over rules, extension overrides, folder destinations and folders from a v2.8 config or an exported setup."
         )
 
         src_row = QHBoxLayout()
@@ -206,7 +202,7 @@ class UpgradeCarryOverDialog(QDialog):
             make_vector_icon("folder", "#F5F5F7", 14),
         )
         self.btn_export.setObjectName("GhostButton")
-        self.btn_export.setToolTip("Export your current rules, settings, and Folder Architecture to a portable JSON file")
+        self.btn_export.setToolTip("Save your rules, settings and folders to a file you can import later")
         self.btn_export.clicked.connect(self._on_export_inline)
         btn_row.addWidget(self.btn_export)
         btn_row.addStretch(1)
@@ -262,8 +258,8 @@ class UpgradeCarryOverDialog(QDialog):
                 f"{summary['categories_imported']} extension rule(s) · "
                 f"{summary['subfolders_imported']} type subfolder(s)\n"
                 f"Protected .3MF Hold: {hold_txt} · Watch folder: {display_watch_folder(str(summary['watch_folder']))}\n"
-                f"Resulting Folder Architecture: {summary['tier_count']} tier(s), "
-                f"{summary['arch_nodes']} folder node(s)."
+                f"Folders now: {summary['arch_nodes']}, "
+                f"up to {summary['tier_count']} level(s) deep."
             )
             self.btn_apply.setEnabled(True)
         except Exception as exc:
@@ -273,7 +269,7 @@ class UpgradeCarryOverDialog(QDialog):
     def _on_export_inline(self) -> None:
         out_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export Complete Setup & Folder Architecture",
+            "Export your setup",
             str(Path.home() / "DownloadSorter-Setup-Backup.json"),
             "JSON Files (*.json)",
         )
@@ -284,7 +280,7 @@ class UpgradeCarryOverDialog(QDialog):
             QMessageBox.information(
                 self,
                 "Setup Exported",
-                f"Saved your rules, preferences, and Folder Architecture to:\n{out_path}",
+                f"Saved your rules, settings and folders to:\n{out_path}",
             )
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
@@ -326,7 +322,7 @@ class RuleEditorDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         from download_sorter.ui.emblems import TokenChipBar
-        from download_sorter.ui.flow.spine_panel import (
+        from download_sorter.rule_text import (
             NEW_FOLDER_SENTINEL,
             QUICK_FILE_TYPE_CHIPS,
             describe_rule_plain_english,
@@ -351,9 +347,12 @@ class RuleEditorDialog(QDialog):
         self.setMinimumWidth(520)
         self._base_id = rule.id if rule else ""
 
-        if folder_choices is None and parent is not None and hasattr(parent, "flow_tab"):
+        if folder_choices is None and parent is not None and hasattr(parent, "service"):
             try:
-                folder_choices = parent.flow_tab._all_folder_choices(parent.service.config)
+                from download_sorter import folder_designer as fd
+
+                arch = fd.working_architecture(parent.service.config)
+                folder_choices = sorted((fd.path_of(arch, n) for n in arch.nodes), key=str.lower)
             except Exception:
                 folder_choices = None
         if not folder_choices:
@@ -373,7 +372,7 @@ class RuleEditorDialog(QDialog):
         lbl_name_tag.setStyleSheet("color: #AEAEB2; font-size: 12px; font-weight: 600;")
         self.edit_name = QLineEdit(rule.name if rule else "")
         self.edit_name.setPlaceholderText("e.g. Stripe Invoices (optional — auto-named from cues)")
-        self.edit_name.setToolTip("Rule title shown in Sorting Flow (auto-generated if left blank)")
+        self.edit_name.setToolTip("Rule name shown on the Folders screen (filled in for you if left blank)")
         self.chk_enabled = QCheckBox("Active")
         self.chk_enabled.setChecked(rule.enabled if rule else True)
         self.chk_enabled.setToolTip("Turn this sorting rule on or off")
@@ -726,12 +725,12 @@ class RuleEditorDialog(QDialog):
 
     def _open_new_folder_from_dialog(self) -> None:
         win = self.parentWidget()
-        while win is not None and not hasattr(win, "open_guided_folder_dialog"):
+        while win is not None and not hasattr(win, "create_folder"):
             win = win.parentWidget()
         if win is None:
             return
         parent_hint = self._last_valid_dest.split("\\")[0] if self._last_valid_dest else ""
-        created = win.open_guided_folder_dialog(default_parent_path=parent_hint, parent_widget=self)
+        created = win.create_folder(parent_hint, parent_widget=self)
         if created:
             self._suppress_sync = True
             try:
@@ -880,7 +879,7 @@ class DetoxDialog(QDialog):
         from download_sorter.ui.emblems import DetoxEmblemWidget
 
         self.service = service
-        self.setWindowTitle("Downloads Detox — Age-Based Housekeeping")
+        self.setWindowTitle("Old files in Downloads")
         self.setMinimumSize(620, 440)
 
         root = QVBoxLayout(self)
@@ -912,7 +911,7 @@ class DetoxDialog(QDialog):
         self.btn_prune.setToolTip("Remove empty subfolders discovered inside Downloads")
         self.btn_prune.clicked.connect(self._on_prune_folders)
         btn_close = QPushButton("Close")
-        btn_close.setToolTip("Close the Downloads Detox dialog")
+        btn_close.setToolTip("Close this window")
         btn_close.clicked.connect(self.accept)
         btn_row.addWidget(self.btn_recycle)
         btn_row.addWidget(self.btn_prune)
@@ -1776,229 +1775,6 @@ def _draft_rule_from_suggestion(sugg: dict[str, Any]) -> Rule:
     )
 
 
-def _confirm_clear_ai_memory(parent: QWidget, data_dir: Path, *, confirm: bool = True) -> bool:
-    """Confirm and clear locally learned AI route patterns and rule suggestions."""
-    if confirm:
-        ans = QMessageBox.question(
-            parent,
-            "Reset Experimental AI Memory",
-            "Clear all locally learned routing patterns and rule suggestions? Your Custom Rules and files stay untouched.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
-            return False
-    clear_learned_routes(data_dir)
-    return True
-
-
-class ExperimentalAIInsightsDialog(QDialog):
-    """Inspect local Naive Bayes & TF-IDF predictions and learned rule suggestions."""
-
-    def __init__(
-        self,
-        service: SorterService,
-        *,
-        on_create_rule: Callable[[dict[str, Any]], bool] | None = None,
-        on_reset_memory: Callable[[], None] | None = None,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.service = service
-        self._on_create_rule = on_create_rule
-        self._on_reset_memory = on_reset_memory
-
-        self.setObjectName("ExperimentalAIInsightsDialog")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setWindowTitle("Experimental AI Insights (100% Offline)")
-        self.setMinimumSize(700, 480)
-        self.resize(760, 520)
-        self.setStyleSheet(
-            STYLESHEET
-            + "\nQDialog#ExperimentalAIInsightsDialog { background-color: #111113; color: #F5F5F7; }"
-        )
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
-        root.setSpacing(12)
-
-        hdr = QHBoxLayout()
-        hdr.setSpacing(10)
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        lbl_title = QLabel("Experimental AI Insights")
-        lbl_title.setObjectName("CardTitle")
-        lbl_sub = QLabel(
-            "Local statistical learning (smoothed Naive Bayes & TF-IDF) trained only on your sorting history. Zero cloud calls."
-        )
-        lbl_sub.setObjectName("MutedText")
-        lbl_sub.setWordWrap(True)
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(lbl_sub)
-        hdr.addLayout(title_col, 1)
-
-        self.lbl_model_pill = _make_badge("0 moves · 0 folders", "primary")
-        hdr.addWidget(self.lbl_model_pill)
-        root.addLayout(hdr)
-
-        lbl_pred_hdr = QLabel("Live Predictions for Top-Level Downloads")
-        lbl_pred_hdr.setStyleSheet("color: #AEAEB2; font-size: 11.5px; font-weight: 600;")
-        root.addWidget(lbl_pred_hdr)
-
-        self.tbl_predictions = QTableWidget(0, 4)
-        self.tbl_predictions.setHorizontalHeaderLabels(
-            ["File", "Predicted Folder", "Confidence", "Why"]
-        )
-        _style_table(self.tbl_predictions)
-        phdr = self.tbl_predictions.horizontalHeader()
-        phdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        phdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        phdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        phdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.tbl_predictions.setColumnWidth(2, scaled_px(92))
-        self.tbl_predictions.setMinimumHeight(160)
-        root.addWidget(self.tbl_predictions, 1)
-
-        lbl_sugg_hdr = QLabel("Learned Rule Suggestions")
-        lbl_sugg_hdr.setStyleSheet("color: #AEAEB2; font-size: 11.5px; font-weight: 600;")
-        root.addWidget(lbl_sugg_hdr)
-
-        self.list_suggestions = QListWidget()
-        self.list_suggestions.setMaximumHeight(130)
-        self.list_suggestions.currentItemChanged.connect(lambda *_: self._sync_buttons())
-        root.addWidget(self.list_suggestions)
-
-        footer = QHBoxLayout()
-        footer.setSpacing(8)
-        self.btn_reset_ai = InteractiveRibbonBtn(
-            "Reset AI Memory",
-            make_vector_icon("refresh", "#F5F5F7", 14),
-        )
-        self.btn_reset_ai.setObjectName("GhostButton")
-        self.btn_reset_ai.setToolTip("Clear learned filename tokens and manual routing tallies")
-        self.btn_reset_ai.clicked.connect(lambda: self.reset_memory(confirm=True))
-        footer.addWidget(self.btn_reset_ai)
-
-        self.btn_make_rule = InteractiveRibbonBtn(
-            "Make Rule from Selected",
-            make_vector_icon("plus", "#FFFFFF", 14),
-        )
-        self.btn_make_rule.setObjectName("PrimaryButton")
-        self.btn_make_rule.setToolTip("Create a deterministic Custom Rule from the highlighted suggestion")
-        self.btn_make_rule.clicked.connect(self._on_make_rule_clicked)
-        footer.addWidget(self.btn_make_rule)
-
-        footer.addStretch(1)
-        btn_close = QPushButton("Close")
-        btn_close.clicked.connect(self.accept)
-        footer.addWidget(btn_close)
-        root.addLayout(footer)
-
-        self.reload()
-
-    def reload(self) -> None:
-        learner = self.service.get_route_learner()
-        summary = get_ai_model_summary(self.service.db, self.service.paths.data_dir, learner=learner)
-        self.lbl_model_pill.setText(
-            f"{summary['sample_count']} moves · {summary['folder_count']} folders · {summary['vocab_size']} words"
-        )
-
-        cfg = self.service.config
-        min_conf = max(0.50, min(0.95, float(cfg.ai_min_confidence) / 100.0))
-
-        watch_dir = self.service.watch_root
-        files: list[Path] = []
-        if watch_dir.is_dir():
-            files = [
-                p
-                for p in sorted(watch_dir.iterdir(), key=lambda x: x.name.lower())
-                if p.is_file() and not p.name.startswith(".")
-            ][:25]
-
-        self.tbl_predictions.setRowCount(len(files))
-        for idx, fp in enumerate(files):
-            cand = candidate_from_path(fp, lazy_zone=True)
-            dec = evaluate(cand, cfg)
-            pred = learner.predict_folder(
-                fp.name,
-                source_url=cand.ensure_source_url(),
-                ext=fp.suffix,
-                min_confidence=min_conf,
-            )
-            self.tbl_predictions.setItem(idx, 0, QTableWidgetItem(fp.name))
-            if pred is not None:
-                dest_txt = pred.destination.replace("\\", "/")
-                conf_txt = f"{int(round(pred.confidence * 100))}%"
-                why_txt = ", ".join(pred.top_reasons) or "Learned move history"
-                col = QColor("#64D2FF")
-            elif dec.match_type != "fallback":
-                dest_txt = f"(Deterministic: {dec.matched_rule or dec.match_type})"
-                conf_txt = "—"
-                why_txt = dec.reason
-                col = QColor("#8E8E93")
-            else:
-                dest_txt = "Need more samples"
-                conf_txt = "—"
-                why_txt = "Move or sort a few similar files to teach this pattern"
-                col = QColor("#636366")
-            dest_item = QTableWidgetItem(dest_txt)
-            dest_item.setForeground(col)
-            conf_item = QTableWidgetItem(conf_txt)
-            conf_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.tbl_predictions.setItem(idx, 1, dest_item)
-            self.tbl_predictions.setItem(idx, 2, conf_item)
-            self.tbl_predictions.setItem(idx, 3, QTableWidgetItem(why_txt))
-
-        self.list_suggestions.clear()
-        suggestions = get_rule_suggestions(cfg, self.service.paths.data_dir)
-        if suggestions:
-            for sugg in suggestions:
-                item = QListWidgetItem(f"{sugg['summary']}  →  {sugg['destination']}")
-                item.setData(Qt.ItemDataRole.UserRole, sugg)
-                self.list_suggestions.addItem(item)
-            self.list_suggestions.setCurrentRow(0)
-        else:
-            empty = QListWidgetItem(
-                "No pending suggestions yet — manual moves or Chrome re-routes will surface new patterns here."
-            )
-            empty.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.list_suggestions.addItem(empty)
-        self._sync_buttons()
-
-    def _sync_buttons(self) -> None:
-        cur = self.list_suggestions.currentItem()
-        has_sugg = cur is not None and isinstance(cur.data(Qt.ItemDataRole.UserRole), dict)
-        self.btn_make_rule.setEnabled(has_sugg)
-
-    def _on_make_rule_clicked(self) -> None:
-        cur = self.list_suggestions.currentItem()
-        if cur is None:
-            return
-        sugg = cur.data(Qt.ItemDataRole.UserRole)
-        if not isinstance(sugg, dict):
-            return
-        created = False
-        if self._on_create_rule is not None:
-            created = bool(self._on_create_rule(sugg))
-        else:
-            dlg = RuleEditorDialog(_draft_rule_from_suggestion(sugg), parent=self)
-            if dlg.exec() == QDialog.DialogCode.Accepted:
-                cfg = copy.deepcopy(self.service.config)
-                cfg.rules.append(dlg.build_rule())
-                self.service.update_config(cfg)
-                created = True
-        if created:
-            self.reload()
-
-    def reset_memory(self, *, confirm: bool = True) -> bool:
-        if not _confirm_clear_ai_memory(self, self.service.paths.data_dir, confirm=confirm):
-            return False
-        if self._on_reset_memory is not None:
-            self._on_reset_memory()
-        self.reload()
-        return True
-
-
 class MainWindow(QMainWindow):
     """Unified, Apple-clean Download Sorter control window."""
 
@@ -2049,8 +1825,7 @@ class MainWindow(QMainWindow):
 
         self._tab_icon_names = ["folder", "home", "settings"]
         self.tabs = QTabWidget()
-        # The one-screen Folders designer is the main view. The older Sorting Flow
-        # view is kept, hidden, for the actions and dialogs that still use it.
+        # The one-screen Folders designer is the main view.
         self.folders_tab = FoldersTab(self.service, self, run_service_action=self._run_service_action)
         self.folders_tab.config_committed.connect(self._on_flow_config_committed)
         self.folders_tab.action_requested.connect(self._on_flow_action)
@@ -2058,22 +1833,9 @@ class MainWindow(QMainWindow):
         self.folders_tab.disk_change_requested.connect(self._run_folder_disk_change)
         self.folders_tab.notice.connect(self._on_folders_notice)
         self.folders_tab.tidy_requested.connect(self._on_sort_now)
+        self.folders_tab.tidy_plan_requested.connect(self._on_tidy_plan)
+        self.folders_tab.refile_requested.connect(self._on_refile)
         self._folder_disk_batches: list[str] = []
-
-        self.flow_tab = SortingFlowTab(self.service, self)
-        self.flow_tab.hide()
-        self.flow_tab.config_committed.connect(self._on_flow_config_committed)
-        self.flow_tab.action_requested.connect(self._on_flow_action)
-        self.flow_tab.teach_move_requested.connect(self._on_flow_teach_move)
-
-        self.arch_tab = ArchitectureTab(self.service, self)
-        self.arch_tab.hide()
-        self.arch_tab.architecture_applied.connect(self._on_architecture_applied)
-        self.arch_tab.undo_requested.connect(self.refresh_all)
-        self.arch_tab.carry_over_requested.connect(self.open_carry_over_dialog)
-        self.arch_tab.action_started.connect(self._on_arch_action_started)
-        self.arch_tab.action_progress.connect(self._on_arch_action_progress)
-        self.arch_tab.action_finished.connect(self._on_arch_action_finished)
 
         self._home_tab = self._build_home_tab()
         self._rules_tab = self._build_rules_tab()
@@ -2219,7 +1981,7 @@ class MainWindow(QMainWindow):
         row.addWidget(self.btn_walkthrough)
 
         self.btn_sort_now = InteractiveRibbonBtn(
-            "Clean Up Now",
+            "Tidy",
             make_vector_icon("bolt", "#FFFFFF", 14),
         )
         self.btn_sort_now.setObjectName("PrimaryButton")
@@ -2312,7 +2074,7 @@ class MainWindow(QMainWindow):
         cards_row.addWidget(
             self._build_step_card(
                 "2. Your Rules Always Win",
-                "Add custom rules by filename or website in Sorting Flow. Matching files follow your rules before default sorting runs.",
+                "Teach a folder by filename or website on the Folders screen. Your folders win over sorting by type.",
             ),
             1,
         )
@@ -2362,7 +2124,7 @@ class MainWindow(QMainWindow):
         self.btn_sort_tiers.clicked.connect(self._on_sort_tiers_now)
 
         self.btn_detox = CollapsibleRibbonBtn(
-            "Detox",
+            "Old Files",
             make_vector_icon("trash", "#8E8E93", 14),
         )
         self.btn_detox.setToolTip("Review old installers (>30 days) and empty folders inside Downloads")
@@ -2419,7 +2181,7 @@ class MainWindow(QMainWindow):
 
         # Card B: Recent Activity
         self.lbl_activity_empty = QLabel(
-            "No files moved yet — click 'Clean Up Now' above or drop a file in Downloads."
+            "No files moved yet. Click Tidy above, or save a file to Downloads."
         )
         self.lbl_activity_empty.setObjectName("MutedText")
         act_right = QWidget()
@@ -2435,8 +2197,8 @@ class MainWindow(QMainWindow):
         )
 
         self.tbl_activity = QTableWidget(0, 5)
-        self.tbl_activity.setHorizontalHeaderLabels(["When", "File", "Moved Into Folder", "Why It Moved", "Undo"])
-        self.tbl_activity.setToolTip("Double-click any move to trace why it sorted in Sorting Flow")
+        self.tbl_activity.setHorizontalHeaderLabels(["When", "File", "Moved Into Folder", "Why It Moved", "Fix"])
+        self.tbl_activity.setToolTip("Double-click a move to see why it went there")
         self.tbl_activity.doubleClicked.connect(self._on_activity_trace_row)
         _style_table(self.tbl_activity)
         header = self.tbl_activity.horizontalHeader()
@@ -2483,7 +2245,7 @@ class MainWindow(QMainWindow):
         packs_row.addWidget(btn_import)
 
         rules_card, rules_layout = _make_surface_card(
-            "Custom Rules",
+            "Rules",
             "Checked top-to-bottom — first match wins. Standard file types sort automatically.",
             right_widget=packs_wrap,
         )
@@ -2526,6 +2288,7 @@ class MainWindow(QMainWindow):
         # Learned suggestion: shown when the same kind of file has been moved into the
         # same folder by hand a few times (see learning.py). Hidden when there is none.
         self._current_suggestion: dict[str, Any] | None = None
+        self._rule_suggestions: list[dict[str, Any]] = []
         self.frm_rule_suggestion = QFrame()
         self.frm_rule_suggestion.setObjectName("RuleSuggestion")
         self.frm_rule_suggestion.setStyleSheet(
@@ -2630,9 +2393,10 @@ class MainWindow(QMainWindow):
         )
         sb_layout.addWidget(lbl_nav)
 
-        self._prefs_nav_keys = ("general", "sorting", "notifications", "advanced")
+        self._prefs_nav_keys = ("general", "rules", "sorting", "notifications", "advanced")
         nav_items = [
             ("general", "General", "folder"),
+            ("rules", "Rules && Projects", "bolt"),
             ("sorting", "Sorting && Holds", "layers"),
             ("notifications", "Alerts && Browser", "bolt"),
             ("advanced", "Advanced", "settings"),
@@ -2703,7 +2467,7 @@ class MainWindow(QMainWindow):
         self.chk_auto_align_existing = MacToggle()
         card_watch.add_row(
             SettingRow(
-                "Keep Existing Loose Files Aligned",
+                "Tidy Existing Files When Folders Change",
                 "Automatically organize existing loose files in Downloads whenever your rules change.",
                 controls=self.chk_auto_align_existing,
             )
@@ -2811,26 +2575,17 @@ class MainWindow(QMainWindow):
         lay_gen.addStretch(1)
 
         # ==================================================================
-        # Page 2: Sorting & Holds (Opt-in Holds/Grouping, Archives, On-Device AI)
+        # Page 2: Sorting & Holds (Opt-in Holds/Grouping, Archives)
         # ==================================================================
         page_sorting, lay_sort = _make_scroll_page(
             "Sorting & Holds",
-            "Optional file holds, multi-file grouping, ZIP extraction, and on-device smart sorting.",
+            "Optional file holds and ZIP files.",
         )
 
         card_holds = SettingCard(
-            "Holds & Grouping (Optional)",
-            "Off by default. Turn these on only if you want to delay or bundle downloads before sorting.",
+            "Holds (Optional)",
+            "Off by default. Turn this on only if you want to keep new 3D print files in place for a while.",
         )
-        self.chk_project_grouping = MacToggle()
-        card_holds.add_row(
-            SettingRow(
-                "Group multi-file downloads",
-                "Show project-burst grouping in Sorting Flow so related downloads can bundle into one folder.",
-                controls=self.chk_project_grouping,
-            )
-        )
-
         self.chk_hold_3mf = MacToggle()
         card_holds.add_row(
             SettingRow(
@@ -2879,65 +2634,18 @@ class MainWindow(QMainWindow):
                 compact=True,
             )
         )
-        card_archives.add_row(zip_sub, with_divider=False)
-        lay_sort.addWidget(card_archives)
-
-        self.lbl_ai_badge = _make_badge("ON-DEVICE", "primary")
-        card_ai = SettingCard(
-            "Smart Sorting (On-Device)",
-            "Learns from your own sorting history to suggest folders for unclear filenames. Nothing leaves your PC.",
-            header_right_widget=self.lbl_ai_badge,
-        )
-        self.chk_ai_smart_hints = MacToggle()
-        self.chk_ai_smart_hints.toggled.connect(lambda _c: self._sync_ai_badge_preview())
-        card_ai.add_row(
+        card_archives.add_row(zip_sub)
+        self.chk_zip_peek = MacToggle()
+        card_archives.add_row(
             SettingRow(
-                "Smart Folder Hints",
-                "Show suggested folders for ambiguous filenames in previews and Sorting Flow.",
-                controls=self.chk_ai_smart_hints,
-            )
-        )
-        self.chk_ai_auto_route = MacToggle()
-        self.chk_ai_auto_route.toggled.connect(lambda _c: self._sync_ai_badge_preview())
-        card_ai.add_row(
-            SettingRow(
-                "Auto-Sort Unmatched Files",
-                "Automatically file unrecognized items when on-device confidence meets your threshold.",
-                controls=self.chk_ai_auto_route,
-            )
-        )
-        self.spin_ai_confidence = QSpinBox()
-        self.spin_ai_confidence.setRange(50, 95)
-        self.spin_ai_confidence.setSingleStep(5)
-        self.spin_ai_confidence.setSuffix("%")
-        self.spin_ai_confidence.setFixedWidth(84)
-        self.chk_ai_scan_keywords = MacToggle()
-        self.chk_ai_scan_keywords.setToolTip("Use local keyword scoring when scanning existing folders")
-        card_ai.add_row(
-            SettingRow(
-                "Confidence Threshold && Smart Scan",
-                "Minimum certainty (%) required before auto-routing, plus folder keyword scanning.",
-                controls=[self.spin_ai_confidence, self.chk_ai_scan_keywords],
-                compact=True,
-            )
-        )
-        self.btn_ai_insights = InteractiveRibbonBtn("Insights...", make_vector_icon("bolt", "#64D2FF", 14))
-        self.btn_ai_insights.setToolTip("Inspect local offline folder predictions, learned words, and rule suggestions")
-        self.btn_ai_insights.clicked.connect(self.open_ai_insights_dialog)
-        self.btn_ai_reset = InteractiveRibbonBtn("Reset Learned Data", make_vector_icon("refresh", "#F5F5F7", 14))
-        self.btn_ai_reset.setObjectName("GhostButton")
-        self.btn_ai_reset.setToolTip("Clear locally learned patterns without changing your rules or files")
-        self.btn_ai_reset.clicked.connect(lambda: self._on_reset_ai_clicked(confirm=True))
-        card_ai.add_row(
-            SettingRow(
-                "Local Model & Insights",
-                "Review learned sorting patterns or reset local learning.",
-                controls=[self.btn_ai_insights, self.btn_ai_reset],
-                compact=True,
+                "Sort .zip files by what is inside",
+                "A .zip full of STL files goes with your 3D models instead of Archives. The .zip is only looked into, never unpacked.",
+                controls=self.chk_zip_peek,
             ),
             with_divider=False,
         )
-        lay_sort.addWidget(card_ai)
+        lay_sort.addWidget(card_archives)
+
         lay_sort.addStretch(1)
 
         # ==================================================================
@@ -3017,9 +2725,9 @@ class MainWindow(QMainWindow):
         card_hud.add_row(qs_sub, with_divider=False)
         lay_notif.addWidget(card_hud)
 
-        self.lbl_chrome_status = _make_badge("READY TO SETUP", "neutral")
+        self.lbl_chrome_status = _make_badge("NOT ADDED YET", "neutral")
         card_chrome = SettingCard(
-            "Browser Source Detection",
+            "Chrome Extension",
             "Lets Chrome save straight into sorted folders so your download bubble stays draggable.",
             header_right_widget=self.lbl_chrome_status,
         )
@@ -3029,25 +2737,28 @@ class MainWindow(QMainWindow):
         chrome_col.setSpacing(8)
         chrome_row = QHBoxLayout()
         chrome_row.setSpacing(6)
-        self.btn_install_chrome_host = InteractiveRibbonBtn("Connect Browser", make_vector_icon("bolt", "#FFFFFF", 13))
-        self.btn_install_chrome_host.clicked.connect(self._on_install_chrome_host)
+        self.btn_add_to_chrome = InteractiveRibbonBtn("Add to Chrome", make_vector_icon("bolt", "#FFFFFF", 13))
+        self.btn_add_to_chrome.setObjectName("PrimaryButton")
+        self.btn_add_to_chrome.setToolTip(
+            "Connects the app, opens Chrome's Extensions page and the extension folder, all in one click"
+        )
+        self.btn_add_to_chrome.clicked.connect(self.open_chrome_setup)
         self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension Folder", make_vector_icon("folder", "#F5F5F7", 13))
         self.btn_open_chrome_ext.setObjectName("GhostButton")
         self.btn_open_chrome_ext.clicked.connect(self._on_open_chrome_extension)
-        self.btn_copy_chrome_path = InteractiveRibbonBtn("Copy Path", make_vector_icon("copy", "#F5F5F7", 13))
-        self.btn_copy_chrome_path.setObjectName("GhostButton")
-        self.btn_copy_chrome_path.clicked.connect(self._on_copy_chrome_extension_path)
-        self.btn_chrome_guide = InteractiveRibbonBtn("Setup Guide", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide = InteractiveRibbonBtn("Picture Guide", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide.setToolTip("Step-by-step pictures of adding the extension by hand")
         self.btn_chrome_guide.clicked.connect(self.open_chrome_walkthrough)
-        chrome_row.addWidget(self.btn_install_chrome_host)
+        chrome_row.addWidget(self.btn_add_to_chrome)
         chrome_row.addWidget(self.btn_open_chrome_ext)
-        chrome_row.addWidget(self.btn_copy_chrome_path)
         chrome_row.addWidget(self.btn_chrome_guide)
         chrome_row.addStretch(1)
         chrome_col.addLayout(chrome_row)
 
         self.lbl_chrome_hint = QLabel(
-            f'<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Follow the step-by-step picture guide →</b></a>  '
+            '<span style="color: #AEAEB2;">One click gets everything ready and opens Chrome. '
+            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
+            f'<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Show me with pictures →</b></a>  '
             f'<span style="color: #636366;">(Extension ID: {CHROME_EXTENSION_ID})</span>'
         )
         self.lbl_chrome_hint.setObjectName("MutedText")
@@ -3070,15 +2781,6 @@ class MainWindow(QMainWindow):
             "Tools, Updates & Backup",
             "Optional power tools and configuration portability.",
         )
-        self.chk_show_advanced = MacToggle()
-        card_adv.add_row(
-            SettingRow(
-                "Show Advanced Tools",
-                "Show 'Tidy Files Inside Folders' and extra canvas utilities for custom multi-tier layouts.",
-                controls=self.chk_show_advanced,
-            )
-        )
-
         self.chk_check_updates = MacToggle()
         self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
         self.btn_check_updates = InteractiveRibbonBtn("Check Now", make_vector_icon("refresh", "#F5F5F7", 13))
@@ -3107,7 +2809,23 @@ class MainWindow(QMainWindow):
         lay_adv.addWidget(card_adv)
         lay_adv.addStretch(1)
 
-        for pg in (page_general, page_sorting, page_notif, page_adv):
+        page_rules, lay_rules = _make_scroll_page(
+            "Rules & Projects",
+            "Projects are checked first, then your rules, then the built-in sorting by file type.",
+        )
+        from download_sorter.ui.rules_page import RulesPage
+
+        self.rules_page = RulesPage(
+            lambda: self.service.config,
+            lambda cfg, msg: self.folders_tab.commit(cfg, msg),
+            folders=lambda: self.folders_tab.move_targets(),
+            loose_names=lambda: [c.filename for c in getattr(self.folders_tab, "_loose", [])],
+            open_editor=lambda rid: self._on_flow_action("open_full_rule_editor", rid),
+        )
+        lay_rules.addWidget(self.rules_page)
+        lay_rules.addStretch(1)
+
+        for pg in (page_general, page_rules, page_sorting, page_notif, page_adv):
             self._prefs_stack.addWidget(pg)
 
         for idx, (key, label, icon_name) in enumerate(nav_items):
@@ -3141,16 +2859,12 @@ class MainWindow(QMainWindow):
             self.chk_auto_align_existing,
             self.chk_sort_subfolders,
             self.chk_type_subfolders,
-            self.chk_project_grouping,
+            self.chk_zip_peek,
             self.chk_hold_3mf,
             self.chk_auto_unzip_all,
             self.chk_zip_keep_original,
-            self.chk_ai_smart_hints,
-            self.chk_ai_auto_route,
-            self.chk_ai_scan_keywords,
             self.chk_notifications,
             self.chk_quick_switcher,
-            self.chk_show_advanced,
             self.chk_startup,
             self.chk_context_menu,
             self.chk_check_updates,
@@ -3175,10 +2889,6 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Refresh & Actions
     # ------------------------------------------------------------------
-    def _apply_advanced_tools_visibility(self, show: bool) -> None:
-        """Keep Tidy Files Inside Folders aligned with the advanced tools toggle."""
-        self.btn_sort_tiers.setVisible(show)
-
     def _on_tab_changed(self, index: int) -> None:
         for i, icon_name in enumerate(self._tab_icon_names):
             col = "#F5F5F7" if i == index else "#8E8E93"
@@ -3277,8 +2987,6 @@ class MainWindow(QMainWindow):
         self._refresh_rules()
         self._refresh_settings_fields()
         self._update_live_tester()
-        if hasattr(self, "arch_tab"):
-            self.arch_tab.sync_from_service()
 
         if then is not None:
             self._refresh_callbacks.append(then)
@@ -3370,10 +3078,6 @@ class MainWindow(QMainWindow):
 
         self._run_simulation(snap["simulation"], hold_days=int(snap["hold_days"]))
         self._refresh_activity(snap["activity"], watch_dir=snap["watch_dir"])
-        if hasattr(self, "flow_tab"):
-            self.flow_tab.set_watch_label(Path(str(snap["watch_dir"])).name or "Downloads")
-            self.flow_tab._trigger_disk_scan()
-            self.flow_tab.refresh()
         if hasattr(self, "folders_tab"):
             self.folders_tab.refresh()
             self.folders_tab.scan_disk()
@@ -3520,21 +3224,6 @@ class MainWindow(QMainWindow):
         self.header_mascot.set_working(False)
         self.header_mascot.set_pose("sleeping" if self.service.paused else ("safe" if self._held_count > 0 else "smart"))
 
-    def _on_arch_action_started(self, title: str) -> None:
-        self.header_mascot.set_working(True, mode="scanning")
-        self.progress_hud.start(title, detail="Preparing...", total=0)
-        self.lbl_footer.setText(title)
-
-    def _on_arch_action_progress(self, done: int, total: int, label: str) -> None:
-        if total > 0:
-            self.header_mascot.set_working(True, mode="working")
-            self._sorty_tosses_file(label)
-        self.progress_hud.update_progress(done, total, label)
-
-    def _on_arch_action_finished(self, summary: str, kind: str) -> None:
-        self._restore_mascot_resting()
-        self.progress_hud.finish(summary, kind="warning" if kind == "warning" else "success")
-
     def _run_service_action(
         self,
         work: Callable[..., Any],
@@ -3615,13 +3304,29 @@ class MainWindow(QMainWindow):
             self.tbl_activity.setItem(r_idx, 2, QTableWidgetItem(dest_rel.replace("\\", " › ")))
             self.tbl_activity.setItem(r_idx, 3, QTableWidgetItem(str(rec["reason"]).replace("\\", " › ")))
 
+            cell = QWidget()
+            cell_row = QHBoxLayout(cell)
+            cell_row.setContentsMargins(2, 0, 2, 0)
+            cell_row.setSpacing(4)
+            moved_to = Path(str(rec["dest_path"]))
+            from_rel = str(Path(dest_rel).parent).replace("/", "\\")
+            from_rel = "" if from_rel == "." else from_rel
+            btn_move = QPushButton("Move to…")
+            btn_move.setToolTip(f"Put {rec['filename']} in another folder")
+            btn_move.clicked.connect(
+                lambda _=False, p=moved_to, f=from_rel, b=btn_move: self._activity_move_menu(p, f, b)
+            )
             btn = QPushButton("Undo")
             btn.setToolTip("Restore this file back to Downloads")
             move_id = int(rec["id"])
             btn.clicked.connect(lambda _=False, mid=move_id: self._on_undo_single(mid))
-            self.tbl_activity.setCellWidget(r_idx, 4, btn)
+            cell_row.addWidget(btn_move)
+            cell_row.addWidget(btn)
+            self.tbl_activity.setCellWidget(r_idx, 4, cell)
 
     def _refresh_rules(self) -> None:
+        if hasattr(self, "rules_page"):
+            self.rules_page.refresh()
         rules = self.service.config.rules
         self.tbl_rules.setRowCount(len(rules))
         for idx, rule in enumerate(rules):
@@ -3650,6 +3355,7 @@ class MainWindow(QMainWindow):
         except Exception:
             logging.debug("Could not read learned rule suggestions", exc_info=True)
             suggestions = []
+        self._rule_suggestions = list(suggestions)
         self._current_suggestion = suggestions[0] if suggestions else None
         if self._current_suggestion is not None:
             more = len(suggestions) - 1
@@ -3658,10 +3364,8 @@ class MainWindow(QMainWindow):
                 text += f"  ({more} more suggestion{'s' if more != 1 else ''})"
             self.lbl_rule_suggestion.setText(text)
             self.btn_rule_suggestion_compact.setToolTip(text)
-        if hasattr(self, "flow_tab"):
-            self.flow_tab.set_suggestion(self._current_suggestion)
         if hasattr(self, "folders_tab"):
-            self.folders_tab.set_suggestion(self._current_suggestion)
+            self.folders_tab.set_suggestions(self._rule_suggestions)
         self._place_rule_suggestion()
 
     def _place_rule_suggestion(self) -> None:
@@ -3713,7 +3417,15 @@ class MainWindow(QMainWindow):
         self._accept_rule_suggestion_dict(sugg)
 
     def _dismiss_rule_suggestion(self) -> None:
-        sugg = self._current_suggestion
+        self._dismiss_rule_suggestion_dict(self._current_suggestion)
+
+    def _suggestion_by_key(self, key: str) -> dict[str, Any] | None:
+        """The learned suggestion with ``key``, or the top one when no key is given."""
+        if not key:
+            return self._current_suggestion
+        return next((s for s in self._rule_suggestions if str(s.get("key")) == key), None)
+
+    def _dismiss_rule_suggestion_dict(self, sugg: dict[str, Any] | None) -> None:
         if sugg is None:
             return
         try:
@@ -3737,8 +3449,6 @@ class MainWindow(QMainWindow):
         self.chk_type_subfolders.setChecked(cfg.use_type_subfolders)
         self.chk_notifications.setChecked(cfg.notifications_enabled)
         self.chk_check_updates.setChecked(cfg.check_for_updates)
-        self.chk_show_advanced.setChecked(cfg.show_advanced_tools)
-        self._apply_advanced_tools_visibility(cfg.show_advanced_tools)
         self.spin_ribbon_timeout.setValue(max(1.0, min(30.0, float(cfg.ribbon_timeout_seconds))))
         self.spin_ribbon_timeout.setEnabled(cfg.notifications_enabled)
         self.chk_quick_switcher.setChecked(cfg.quick_switcher_enabled)
@@ -3748,7 +3458,7 @@ class MainWindow(QMainWindow):
         self.spin_qs_timeout.setEnabled(cfg.quick_switcher_enabled)
         self.spin_qs_3d_hours.setEnabled(cfg.quick_switcher_enabled)
         self.edit_qs_hotkey.setEnabled(cfg.quick_switcher_enabled)
-        self.chk_project_grouping.setChecked(bool(cfg.project_grouping_enabled))
+        self.chk_zip_peek.setChecked(bool(cfg.zip_peek_enabled))
         self.chk_hold_3mf.setChecked(cfg.hold_3mf_enabled)
         self.spin_hold_days.setValue(max(1, int(cfg.hold_3mf_days)))
         self.spin_hold_days.setEnabled(cfg.hold_3mf_enabled)
@@ -3757,76 +3467,65 @@ class MainWindow(QMainWindow):
         self.chk_zip_keep_original.setEnabled(bool(cfg.auto_unzip_all))
         self.chk_startup.setChecked(is_startup_enabled())
         self.chk_context_menu.setChecked(is_context_menu_enabled())
-        self.chk_ai_smart_hints.setChecked(bool(cfg.ai_smart_hints_enabled))
-        self.chk_ai_auto_route.setChecked(bool(cfg.ai_auto_route_fallback))
-        self.spin_ai_confidence.setValue(max(50, min(95, int(cfg.ai_min_confidence))))
-        self.chk_ai_scan_keywords.setChecked(bool(cfg.ai_smart_scan_keywords))
-        self._sync_ai_badge_preview()
         self._refresh_chrome_status()
-
-    def _sync_ai_badge_preview(self) -> None:
-        if not hasattr(self, "lbl_ai_badge"):
-            return
-        hints_on = self.chk_ai_smart_hints.isChecked()
-        auto_on = self.chk_ai_auto_route.isChecked()
-        self.spin_ai_confidence.setEnabled(hints_on or auto_on)
-        if auto_on:
-            self.lbl_ai_badge.setText("AUTO-ROUTE ON")
-            self.lbl_ai_badge.setProperty("variant", "success")
-        elif hints_on:
-            self.lbl_ai_badge.setText("EXPERIMENTAL · ON")
-            self.lbl_ai_badge.setProperty("variant", "primary")
-        else:
-            self.lbl_ai_badge.setText("OFF")
-            self.lbl_ai_badge.setProperty("variant", "neutral")
-        _refresh_style(self.lbl_ai_badge)
-
-    def open_ai_insights_dialog(self) -> ExperimentalAIInsightsDialog:
-        """Open the local Experimental AI Insights dialog."""
-        dlg = ExperimentalAIInsightsDialog(
-            self.service,
-            on_create_rule=self._accept_rule_suggestion_dict,
-            on_reset_memory=self._after_ai_memory_reset,
-            parent=self,
-        )
-        dlg.exec()
-        return dlg
-
-    def _after_ai_memory_reset(self) -> None:
-        self._refresh_rule_suggestion()
-        self._update_live_tester()
-        self._start_snapshot()
-
-    def _on_reset_ai_clicked(self, *, confirm: bool = True) -> bool:
-        if not _confirm_clear_ai_memory(self, self.service.paths.data_dir, confirm=confirm):
-            return False
-        self._after_ai_memory_reset()
-        msg = "Cleared local Experimental AI memory."
-        self.banner.show_message(msg, kind="info")
-        self.lbl_footer.setText(msg)
-        return True
 
     def _refresh_chrome_status(self) -> None:
         if not hasattr(self, "lbl_chrome_status"):
             return
-        registered = is_chrome_host_registered(self.service.paths.data_dir)
-        ext_dir = find_extension_dir()
-        if registered:
-            self.lbl_chrome_status.setText("HOST REGISTERED")
-            self.lbl_chrome_status.setProperty("variant", "success")
-            self.btn_install_chrome_host.setText("Repair Host")
-        else:
-            self.lbl_chrome_status.setText("HOST NOT SET")
-            self.lbl_chrome_status.setProperty("variant", "warning")
-            self.btn_install_chrome_host.setText("Install Chrome Host")
-        _refresh_style(self.lbl_chrome_status)
-        self.btn_open_chrome_ext.setEnabled(ext_dir is not None)
-        self.btn_copy_chrome_path.setEnabled(ext_dir is not None)
+        self.btn_open_chrome_ext.setEnabled(find_extension_dir() is not None)
+        data_dir = self.service.paths.data_dir
 
-    def _on_install_chrome_host(self) -> None:
-        info = install_chrome_native_host(self.service.paths.data_dir)
+        def _check() -> tuple[bool, bool]:
+            return is_chrome_host_registered(data_dir), is_extension_connected(data_dir)
+
+        run_async(_check, self._apply_chrome_status, lambda _msg: None, parent=self)
+
+    def _apply_chrome_status(self, status: tuple[bool, bool]) -> None:
+        if not hasattr(self, "lbl_chrome_status") or not shiboken6.isValid(self.lbl_chrome_status):
+            return
+        host_ok, ext_ok = status
+        if host_ok and ext_ok:
+            self.lbl_chrome_status.setText("CONNECTED")
+            self.lbl_chrome_status.setProperty("variant", "success")
+            self.btn_add_to_chrome.setText("Set Up Again")
+        elif ext_ok:
+            self.lbl_chrome_status.setText("NEEDS REPAIR")
+            self.lbl_chrome_status.setProperty("variant", "warning")
+            self.btn_add_to_chrome.setText("Repair Chrome")
+        else:
+            self.lbl_chrome_status.setText("NOT ADDED YET")
+            self.lbl_chrome_status.setProperty("variant", "neutral")
+            self.btn_add_to_chrome.setText("Add to Chrome")
+        _refresh_style(self.lbl_chrome_status)
+
+    def open_chrome_setup(self) -> None:
+        """One click: connect the app, open Chrome's Extensions page and the folder to drop in."""
+        if not hasattr(self, "_chrome_setup_dialog_open"):
+            self._chrome_setup_dialog_open = False
+        if self._chrome_setup_dialog_open:
+            return
+        self._chrome_setup_dialog_open = True
+        try:
+            dlg = ChromeSetupDialog(
+                self.service.paths.data_dir,
+                on_connected=self._on_chrome_connected,
+                parent=self,
+            )
+            dlg.exec()
+        finally:
+            self._chrome_setup_dialog_open = False
+            self._refresh_chrome_status()
+
+    def open_chrome_setup_when_ready(self, attempts: int = 40) -> None:
+        """Open "Add to Chrome" once no other window (like the first-run picker) is in the way."""
+        if QApplication.activeModalWidget() is not None and attempts > 0:
+            QTimer.singleShot(750, lambda: self.open_chrome_setup_when_ready(attempts - 1))
+            return
+        self.open_chrome_setup()
+
+    def _on_chrome_connected(self) -> None:
         self._refresh_chrome_status()
-        msg = f"Chrome Native Messaging host registered ({Path(info['host_target']).name})."
+        msg = "Chrome is connected. New downloads now save straight into your folders."
         self.banner.show_message(msg, kind="success")
         self.lbl_footer.setText(msg)
 
@@ -3837,18 +3536,6 @@ class MainWindow(QMainWindow):
             return
         if sys.platform == "win32" and hasattr(os, "startfile"):
             os.startfile(str(ext_dir))
-
-    def _on_copy_chrome_extension_path(self) -> None:
-        ext_dir = find_extension_dir()
-        if ext_dir is None:
-            QMessageBox.warning(self, "Chrome Extension", "Could not find the chrome_extension folder.")
-            return
-        cb = QApplication.clipboard()
-        if cb is not None:
-            cb.setText(str(ext_dir))
-        msg = f"Copied extension path to clipboard: {ext_dir}"
-        self.banner.show_message("Copied Chrome extension folder path — paste it in 'Load unpacked'.", kind="info")
-        self.lbl_footer.setText(msg)
 
     def open_chrome_walkthrough(self) -> None:
         """Open the interactive 4-step picture guide for loading the Chrome extension."""
@@ -3987,6 +3674,16 @@ class MainWindow(QMainWindow):
             finish_text="Sorting Complete",
         )
 
+    def _on_tidy_plan(self, plan: dict[str, str]) -> None:
+        """Move exactly what the person checked in the Tidy review."""
+        self._run_service_action(
+            lambda report: self.service.tidy_planned(dict(plan), on_progress=report),
+            lambda res: self.refresh_all(then=lambda: self._after_sort_now(res)),
+            busy_text="Tidying Downloads...",
+            pass_progress=True,
+            finish_text="Tidy Complete",
+        )
+
     def _after_sort_now(self, res: dict[str, Any]) -> None:
         moved_n = len(res["moved"])
         if moved_n:
@@ -4022,9 +3719,9 @@ class MainWindow(QMainWindow):
         self._run_service_action(
             lambda report: self.service.sort_managed_tiers_now(on_progress=report),
             lambda res: self.refresh_all(then=lambda: self._after_sort_tiers_now(res)),
-            busy_text="Sorting lower tiers...",
+            busy_text="Tidying files inside folders…",
             pass_progress=True,
-            finish_text="Lower Tiers Organized",
+            finish_text="Files Inside Folders Tidied",
         )
 
     def _after_sort_tiers_now(self, res: dict[str, Any]) -> None:
@@ -4036,13 +3733,13 @@ class MainWindow(QMainWindow):
                 list(range(min(moved_n, self.tbl_activity.rowCount()))),
                 "#30D158",
             )
-            msg = f"Sorted lower tiers: moved {moved_n} file(s) into their target folders."
+            msg = f"Tidied files inside folders: moved {moved_n} file(s) to where they belong."
             self.progress_hud.finish(msg, kind="success")
             self.banner.show_message(msg, kind="success", action_text="Undo", action=self._on_undo_last)
             self.lbl_footer.setText(msg)
         else:
-            msg = "Lower tiers are already organized — nothing needed moving."
-            self.progress_hud.finish("Lower tiers are already organized", kind="success")
+            msg = "Files inside folders are already tidy. Nothing needed moving."
+            self.progress_hud.finish("Files inside folders are already tidy", kind="success")
             self.banner.show_message(msg, kind="info")
             self.lbl_footer.setText(msg)
 
@@ -4096,8 +3793,6 @@ class MainWindow(QMainWindow):
             return self.service.undo_architecture_or_last_batch(on_progress=report)
 
         def _done(res: dict[str, Any]) -> None:
-            if hasattr(self, "arch_tab"):
-                self.arch_tab._dirty = False
             self.refresh_all(then=lambda: self._after_undo_last(res))
 
         self._run_service_action(
@@ -4115,7 +3810,7 @@ class MainWindow(QMainWindow):
         if restored or cfg_restored:
             flash_rows(self.tbl_sim, list(range(min(5, self.tbl_sim.rowCount()))), "#0A84FF")
             if cfg_restored and not restored:
-                msg = "Undid last Folder Architecture change and restored your previous rules."
+                msg = "Undid the last folder change and restored your previous rules."
             elif cfg_restored:
                 msg = f"Undid architecture change and restored {restored} shifted file(s)."
             else:
@@ -4256,33 +3951,6 @@ class MainWindow(QMainWindow):
         finally:
             self._in_easter_egg = False
 
-    def _on_architecture_applied(self, summary_msg: str) -> None:
-        self.refresh_all(then=lambda: self._after_architecture_applied(summary_msg))
-
-    def _after_architecture_applied(self, summary_msg: str) -> None:
-        if (
-            "Nothing to undo" in summary_msg
-            or summary_msg.startswith("Auto-created")
-            or summary_msg.startswith("Scanned ")
-            or summary_msg.startswith("Loaded ")
-            or summary_msg.startswith("Restored ")
-            or (summary_msg.startswith("Removed ") and "moved " not in summary_msg)
-        ):
-            self.banner.show_message(summary_msg, kind="info")
-        elif summary_msg.startswith("Undid"):
-            flash_rows(self.tbl_sim, list(range(min(5, self.tbl_sim.rowCount()))), "#0A84FF")
-            self.banner.show_message(summary_msg, kind="info")
-        else:
-            self.header_mascot.celebrate()
-            flash_rows(self.tbl_sim, list(range(min(5, self.tbl_sim.rowCount()))), "#30D158")
-            self.banner.show_message(
-                summary_msg,
-                kind="success",
-                action_text="Undo",
-                action=self._on_undo_last,
-            )
-        self.lbl_footer.setText(summary_msg)
-
     def open_carry_over_dialog(self) -> None:
         dlg = UpgradeCarryOverDialog(self.service, self)
         if dlg.exec() != QDialog.DialogCode.Accepted or dlg.carried_config is None:
@@ -4312,9 +3980,6 @@ class MainWindow(QMainWindow):
             self.lbl_footer.setText(msg)
 
         def _done(res: dict[str, Any]) -> None:
-            if hasattr(self, "arch_tab"):
-                self.arch_tab._dirty = False
-                self.arch_tab.sync_from_service(force=True)
             self.refresh_all(then=lambda: _announce(res))
 
         self._run_service_action(
@@ -4328,7 +3993,7 @@ class MainWindow(QMainWindow):
     def _export_current_setup(self) -> None:
         out_path, _ = QFileDialog.getSaveFileName(
             self,
-            "Export Complete Setup & Folder Architecture",
+            "Export your setup",
             str(Path.home() / "DownloadSorter-Setup-Backup.json"),
             "JSON Files (*.json)",
         )
@@ -4336,7 +4001,7 @@ class MainWindow(QMainWindow):
             return
         try:
             export_setup_file(self.service.config, Path(out_path))
-            msg = f"Exported complete setup & Folder Architecture to {Path(out_path).name}."
+            msg = f"Exported your setup to {Path(out_path).name}."
             self.banner.show_message(msg, kind="success")
             self.lbl_footer.setText(msg)
         except Exception as exc:
@@ -4399,7 +4064,6 @@ class MainWindow(QMainWindow):
         cfg.use_type_subfolders = self.chk_type_subfolders.isChecked()
         cfg.notifications_enabled = self.chk_notifications.isChecked()
         cfg.check_for_updates = self.chk_check_updates.isChecked()
-        cfg.show_advanced_tools = self.chk_show_advanced.isChecked()
         cfg.ribbon_timeout_seconds = float(self.spin_ribbon_timeout.value())
         self._preview_toast_mgr.default_duration_ms = int(cfg.ribbon_timeout_seconds * 1000)
         cfg.quick_switcher_enabled = self.chk_quick_switcher.isChecked()
@@ -4415,15 +4079,11 @@ class MainWindow(QMainWindow):
         else:
             cfg.quick_switcher_hotkey = normalize_hotkey(typed_hotkey, "Ctrl+G")
         self.edit_qs_hotkey.setText(cfg.quick_switcher_hotkey)
-        cfg.project_grouping_enabled = self.chk_project_grouping.isChecked()
+        cfg.zip_peek_enabled = self.chk_zip_peek.isChecked()
         cfg.hold_3mf_enabled = self.chk_hold_3mf.isChecked()
         cfg.hold_3mf_days = int(self.spin_hold_days.value())
         cfg.auto_unzip_all = self.chk_auto_unzip_all.isChecked()
         cfg.zip_keep_original = self.chk_zip_keep_original.isChecked()
-        cfg.ai_smart_hints_enabled = self.chk_ai_smart_hints.isChecked()
-        cfg.ai_auto_route_fallback = self.chk_ai_auto_route.isChecked()
-        cfg.ai_min_confidence = int(self.spin_ai_confidence.value())
-        cfg.ai_smart_scan_keywords = self.chk_ai_scan_keywords.isChecked()
         self._commit_config(cfg)
         if cfg.auto_align_existing and not cfg.paused and not os.environ.get("PYTEST_CURRENT_TEST"):
             QTimer.singleShot(150, self._on_sort_now)
@@ -4669,23 +4329,17 @@ class MainWindow(QMainWindow):
         self.complete_walkthrough()
 
     def open_first_run_setup(self) -> bool:
-        """First launch: go straight into the guided Folder Setup Studio instead of a slideshow.
+        """First launch: open the Folders screen and offer the folders already in Downloads.
 
-        Finishing, skipping or closing all count as the first run being seen, because
-        automatic sorting waits for ``tutorial_completed``. Returns True when a setup was applied.
+        Opening the app counts as the first run being seen, because automatic sorting
+        waits for ``tutorial_completed``. Always returns True.
         """
-        applied = False
-        try:
-            applied = bool(self.open_folder_setup_studio(initial_mode="auto"))
-        finally:
-            self.complete_walkthrough()
-        if not applied and hasattr(self, "banner"):
-            self.banner.show_message(
-                "No changes made. Set up your folders anytime with Folder Setup in Sorting Flow, "
-                "or reopen the Guide from the toolbar.",
-                kind="info",
-            )
-        return applied
+        self.complete_walkthrough()
+        self.tabs.setCurrentWidget(self.folders_tab)
+        self.folders_tab.use_existing_folders(
+            when_none="New downloads are sorted by type. Add your own folders here, or open the Guide."
+        )
+        return True
 
     def _maybe_show_first_run_walkthrough(self) -> None:
         if self._first_run_prompted or os.environ.get("PYTEST_CURRENT_TEST"):
@@ -4705,6 +4359,52 @@ class MainWindow(QMainWindow):
             and not os.environ.get("PYTEST_CURRENT_TEST")
         ):
             QTimer.singleShot(250, self._maybe_show_first_run_walkthrough)
+        self.schedule_startup_repairs()
+
+    def schedule_startup_repairs(self, delay_ms: int = 1200) -> None:
+        """Run the one-time repairs once, shortly after start (also when started in the tray)."""
+        if not getattr(self, "_repairs_started", False) and not os.environ.get("PYTEST_CURRENT_TEST"):
+            self._repairs_started = True
+            QTimer.singleShot(delay_ms, self.run_startup_repairs)
+
+    def run_startup_repairs(self) -> None:
+        """Run one-time repairs (missing type subfolders, own type folders) and say what changed."""
+        from download_sorter import repairs
+
+        cfg = self.service.config
+        if not (repairs.needs_type_subfolder_repair(cfg) or repairs.needs_own_type_folder_repair(cfg)):
+            return
+
+        def _done(res: dict[str, Any]) -> None:
+            restored = list(res.get("restored") or [])
+            own_types = list(res.get("own_types") or [])
+            if not restored and not own_types:
+                return
+            self.refresh_all()
+            if hasattr(self, "folders_tab"):
+                QTimer.singleShot(0, self.folders_tab.refresh)
+                QTimer.singleShot(0, self.folders_tab.scan_disk)
+            if not restored:
+                shown = " ".join(own_types[:4])
+                self._on_folders_notice(f"{shown} files now go only to your own folder for them", None)
+                return
+            names = ", ".join(r.replace("\\", " › ") for r in restored[:3])
+            more = f" and {len(restored) - 3} more" if len(restored) > 3 else ""
+            n = int(res.get("moved_count", 0) or 0)
+            text = f"Put back type folders an earlier version dropped ({names}{more})"
+            if n:
+                self._folder_disk_batches = [str(res["batch_id"])]
+                text += f" and moved {n} loose file{'s' if n != 1 else ''} into them"
+                self._on_folders_notice(text, self._undo_folder_disk_change)
+            else:
+                self._on_folders_notice(text, None)
+
+        self._run_service_action(
+            lambda: self.service.run_startup_repairs(),
+            _done,
+            busy_text="Checking your folders…",
+            finish_text="Folders checked",
+        )
 
     # Narrow window: below the first width the header drops its status badge and
     # Undo / Open Folder / Guide show only their icons; below the second, Auto-Sort
@@ -4820,7 +4520,6 @@ class MainWindow(QMainWindow):
         moves = self.service.db.list_active_moves(limit=150)
         if 0 <= row < len(moves):
             rec = moves[row]
-            self.flow_tab.trace_from_activity(str(rec["filename"]), str(rec.get("source_url") or ""))
             self.folders_tab.trace_from_activity(str(rec["filename"]), str(rec.get("source_url") or ""))
             self.tabs.setCurrentWidget(self.folders_tab)
 
@@ -4835,11 +4534,9 @@ class MainWindow(QMainWindow):
             if p.is_file():
                 from download_sorter.router import read_zone_url
 
-                self.flow_tab.tester_bar.set_test_file(p.name, read_zone_url(p), path=p)
                 self.folders_tab.trace_from_activity(p.name, read_zone_url(p))
                 self.tabs.setCurrentWidget(self.folders_tab)
                 return
-        self.flow_tab.trace_from_activity(item.text(), "")
         self.folders_tab.trace_from_activity(item.text(), "")
         self.tabs.setCurrentWidget(self.folders_tab)
 
@@ -4851,25 +4548,99 @@ class MainWindow(QMainWindow):
     def _on_flow_teach_move(self, src_path: Path, dest_relpath: str) -> None:
         if not src_path.is_file():
             return
-        from download_sorter.fs_ops import move_file_safely
+        self._on_refile([src_path], dest_relpath, "", ask=False)
 
-        watch_root = self.service.watch_root
-        dest_dir = watch_root / dest_relpath.replace("/", "\\").strip("\\")
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            move_file_safely(
-                src_path,
-                dest_dir / src_path.name,
-                db=self.service.db,
-                watch_root=watch_root,
-                reason=f"Teach by Example -> {dest_relpath}",
-                matched_rule="Teach by Example",
-                match_type="rule",
-            )
-            self.banner.show_message(f"Moved {src_path.name} into {dest_relpath}", "success")
+    def _on_refile(self, paths: list, dest: str, from_dest: str = "", *, ask: bool = True) -> None:
+        """Move files (loose or already sorted) to ``dest`` as one batch with Undo.
+
+        After one file moves, ask whether to remember the fix as a rule.
+        """
+        files = [Path(p) for p in paths if p]
+        if not files or not dest:
+            return
+        leaf = dest.replace("/", "\\").strip("\\").split("\\")[-1]
+        url = ""
+        if len(files) == 1:
+            for rec in self.service.db.list_active_moves(limit=400):
+                if str(rec.get("dest_path")) == str(files[0]):
+                    url = str(rec.get("source_url") or "")
+                    break
+
+        def _done(res: dict[str, Any]) -> None:
+            n = int(res.get("moved_count", 0) or 0)
             self.refresh_all()
-        except Exception as exc:
-            QMessageBox.warning(self, "Move Failed", str(exc))
+            if hasattr(self, "folders_tab"):
+                QTimer.singleShot(0, self.folders_tab.scan_disk)
+            if not n:
+                self.banner.show_message(
+                    "That file could not be moved. It may be open in another app, or already there.", kind="warning"
+                )
+                return
+            self._folder_disk_batches = [str(res["batch_id"])]
+            what = files[0].name if n == 1 and len(files) == 1 else f"{n} files"
+            self._on_folders_notice(f"Moved {what} to {leaf}", self._undo_folder_disk_change)
+            if ask and len(files) == 1 and not os.environ.get("PYTEST_CURRENT_TEST"):
+                QTimer.singleShot(0, lambda: self.ask_to_remember_fix(files[0].name, from_dest, dest, url))
+
+        self._run_service_action(
+            lambda report: self.service.refile(files, dest, on_progress=report),
+            _done,
+            busy_text="Moving…",
+            pass_progress=True,
+            finish_text="Moved",
+        )
+
+    def similar_recent_moves(self, opt: object, dest: str) -> list[Path]:
+        """Recently sorted files the new rule matches that sit somewhere other than ``dest``."""
+        from download_sorter import fixes
+
+        root = self.service.watch_root
+        parts = [x for x in dest.replace("\\", "/").split("/") if x]
+        want = root.joinpath(*parts).resolve() if parts else None
+        out: list[Path] = []
+        seen: set[str] = set()
+        for rec in self.service.db.list_active_moves(limit=400):
+            path = Path(str(rec.get("dest_path") or ""))
+            key = str(path).lower()
+            if key in seen or not path.is_file():
+                continue
+            seen.add(key)
+            try:
+                if want is not None and path.resolve().parent == want:
+                    continue
+            except OSError:
+                continue
+            if fixes.option_matches(opt, path.name, str(rec.get("source_url") or "")):
+                out.append(path)
+        return out
+
+    def ask_to_remember_fix(self, filename: str, from_dest: str, dest: str, source_url: str = "") -> None:
+        from download_sorter.ui.folders.tidy_review import FixAskDialog
+
+        found: dict[str, list[Path]] = {}
+
+        def _similar(opt: object, d: str) -> list[str]:
+            found["paths"] = [p for p in self.similar_recent_moves(opt, d) if p.name != filename]
+            return [p.name for p in found["paths"]]
+
+        dlg = FixAskDialog(
+            filename,
+            from_dest,
+            dest,
+            source_url=source_url,
+            save_rule=self.folders_tab.save_fix_rule,
+            find_similar=_similar,
+            parent=self,
+        )
+        dlg.exec()
+        if dlg.similar_accepted and found.get("paths"):
+            QTimer.singleShot(0, lambda: self._on_refile(found["paths"], dest, ask=False))
+
+    def _activity_move_menu(self, path: Path, from_dest: str, button: QWidget) -> None:
+        from download_sorter.ui.folders.tidy_review import folder_menu
+
+        menu = folder_menu(self, self.folders_tab.move_targets(), from_dest, lambda d: self._on_refile([path], d, from_dest))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _on_folders_notice(self, text: str, undo: object) -> None:
         if callable(undo):
@@ -4898,10 +4669,13 @@ class MainWindow(QMainWindow):
             return
         moves = list(getattr(change, "disk_moves", []) or [])
         removals = list(getattr(change, "disk_removals", []) or [])
-        fill = str(getattr(change, "fill_path", "") or "")
+        fills = list(change.all_fill_paths()) if hasattr(change, "all_fill_paths") else []
+        if not fills and getattr(change, "fill_path", ""):
+            fills = [str(change.fill_path)]
+        fill = fills[0] if fills else ""
         root = self.service.watch_root
         if (
-            not fill
+            not fills
             and not any((root / old).is_dir() for old, _new in moves)
             and not any((root / old).is_dir() for old, _t in removals)
         ):
@@ -4924,9 +4698,9 @@ class MainWindow(QMainWindow):
                 moved += int(res.get("moved_count", 0))
                 if res.get("batch_id"):
                     batches.append(str(res["batch_id"]))
-            if fill:
-                res = svc.fill_folder_on_disk(fill, on_progress=report)
-                filled = int(res.get("moved_count", 0))
+            for one in fills:
+                res = svc.fill_folder_on_disk(one, on_progress=report)
+                filled += int(res.get("moved_count", 0))
                 if res.get("batch_id"):
                     batches.append(str(res["batch_id"]))
             return {"batches": batches, "moved": moved, "filled": filled}
@@ -4942,8 +4716,9 @@ class MainWindow(QMainWindow):
                 self._on_folders_notice(f"“{leaf}” is ready in Downloads", None)
             if filled:
                 leaf = fill.replace("/", "\\").split("\\")[-1]
+                where = f"“{leaf}”" if len(fills) == 1 else f"{len(fills)} folders"
                 self._on_folders_notice(
-                    f"Moved {filled} matching file{'s' if filled != 1 else ''} into “{leaf}”",
+                    f"Moved {filled} matching file{'s' if filled != 1 else ''} into {where}",
                     getattr(self.folders_tab, "last_undo", None),
                 )
 
@@ -4981,20 +4756,12 @@ class MainWindow(QMainWindow):
             self._undo_folder_disk_change()
         elif action == "folders:new_advanced_rule" and arg:
             self._open_new_advanced_rule(arg)
-        elif action == "apply_pack" and arg:
-            self._apply_template(arg)
-        elif action == "smart_order":
-            self._sort_rules_by_specificity()
-        elif action == "carry_over":
-            self.open_carry_over_dialog()
         elif action == "accept_suggestion":
-            self._accept_rule_suggestion()
+            sugg = self._suggestion_by_key(arg)
+            if sugg is not None:
+                self._accept_rule_suggestion_dict(sugg)
         elif action == "dismiss_suggestion":
-            self._dismiss_rule_suggestion()
-        elif action == "ai_insights":
-            self.open_ai_insights_dialog()
-        elif action == "detect_projects":
-            self._open_legacy_arch_dialog("detect_projects")
+            self._dismiss_rule_suggestion_dict(self._suggestion_by_key(arg))
         elif action == "open_full_rule_editor" and arg:
             for idx, r in enumerate(self.service.config.rules):
                 if r.id == arg:
@@ -5004,469 +4771,36 @@ class MainWindow(QMainWindow):
                         cfg.rules[idx] = dlg.build_rule()
                         self._commit_config(cfg)
                     break
-        elif action == "new_folder_for_rule":
-            created = self.open_guided_folder_dialog(default_parent_path=arg)
-            if created:
-                self.flow_tab.apply_new_folder_to_active_rule(created)
-        elif action == "tree_tool:new_folder":
-            parent_hint = ""
-            if self.flow_tab._focused_folder:
-                parent_hint = self.flow_tab._focused_folder.split("\\")[0]
-            self.open_guided_folder_dialog(default_parent_path=parent_hint)
-        elif action == "tree_tool:setup_studio":
-            self.open_folder_setup_studio(initial_mode="auto")
-        elif action == "tree_tool:align_downloads":
-            self._open_align_preview_dialog()
-        elif action == "tree_tool:apply_shift":
-            self._apply_flow_pending_folder_shift()
-        elif action == "flow_notice" and arg:
-            self.banner.show_message(arg, kind="info", timeout_ms=3200)
-            self.lbl_footer.setText(arg)
         elif action == "open_prefs_section":
             self.tabs.setCurrentWidget(self._settings_tab)
             if hasattr(self, "select_preferences_section"):
                 self.select_preferences_section(arg or "sorting")
-        elif action == "tree_tool:scan_folders":
-            self.open_folder_setup_studio(initial_mode="scan")
-        elif action == "tree_tool:sort_lower_tiers":
-            self._on_sort_tiers_now()
-        elif action == "tree_tool:snapshots":
-            self._open_legacy_arch_dialog("snapshots")
-        elif action == "tree_tool:open_canvas":
-            self._open_legacy_arch_dialog("")
-        elif action == "tree_tool:defaults":
-            self.arch_tab.sync_from_service(force=True)
-            self.arch_tab._on_return_to_defaults()
-        elif action == "tree:guided_subfolder":
-            self.open_guided_folder_dialog(default_parent_path=arg)
-        elif action == "tree:edit_folder" and arg:
-            self.open_guided_folder_dialog(folder_path=arg, edit_existing=True)
         elif action == "tree:open_explorer" and arg:
             target = self.service.watch_root / arg.replace("/", "\\").strip("\\")
             if target.exists() and sys.platform == "win32" and hasattr(os, "startfile"):
                 os.startfile(str(target))
-        elif action in ("tree:rename", "tree:merge", "tree:delete") and arg:
-            self._open_legacy_arch_dialog(action, folder_path=arg)
 
-    def _ensure_manual_folders_on_disk(self, rel_paths: list[str]) -> None:
-        """Safely create manual-only directories inside ``service.watch_root`` and refresh disk scan."""
-        from download_sorter.dest import is_under_watch_root, to_relative_dest
+    def create_folder(self, parent_hint: str = "", parent_widget: QWidget | None = None) -> str | None:
+        """Ask for a folder name, add it, and return its path (None when cancelled)."""
+        from download_sorter import folder_designer as fd
+        from download_sorter.ui.folders.folders_tab import NameDialog
 
-        watch_root = self.service.watch_root.resolve()
-        if not watch_root.is_dir():
-            return
-        created_any = False
-        for raw_rel in rel_paths:
-            clean_rel = to_relative_dest(raw_rel, watch_root=watch_root, fallback="")
-            if not clean_rel:
-                continue
-            target_dir = (watch_root / clean_rel).resolve()
-            if target_dir != watch_root and is_under_watch_root(target_dir, watch_root):
-                try:
-                    target_dir.mkdir(parents=True, exist_ok=True)
-                    created_any = True
-                except OSError:
-                    pass
-        if created_any and hasattr(self, "flow_tab"):
-            self.flow_tab._trigger_disk_scan()
-
-    def open_guided_folder_dialog(
-        self,
-        *,
-        default_parent_path: str = "",
-        folder_path: str = "",
-        edit_existing: bool = False,
-        parent_widget: QWidget | None = None,
-    ) -> str | None:
-        """Open GuidedFolderDialog to create or edit a custom folder and optionally align matching loose files."""
-        import uuid
-
-        from download_sorter.architecture import architecture_from_config
-        from download_sorter.ui.flow.folder_builder import GuidedFolderDialog
-
-        base_cfg = copy.deepcopy(self.service.config)
-        arch = architecture_from_config(base_cfg)
-        target_node = None
-        if edit_existing and folder_path:
-            norm_fp = folder_path.replace("/", "\\").strip("\\")
-            for n in arch.nodes:
-                if arch.node_relative_path(n.id).replace("/", "\\").strip("\\").lower() == norm_fp.lower():
-                    target_node = n
-                    break
-            if target_node is None and norm_fp:
-                target_node = arch.ensure_path_chain(norm_fp, is_custom=True)
-
-        dlg = GuidedFolderDialog(
-            arch,
-            config=base_cfg,
-            watch_root=self.service.watch_root,
-            node=target_node,
-            default_parent_path=default_parent_path.replace("/", "\\").strip("\\"),
+        arch = fd.working_architecture(self.service.config)
+        where = parent_hint.split("\\")[-1] if parent_hint else "Downloads"
+        dlg = NameDialog(
+            "New folder",
+            lambda text: fd.check_folder_name(arch, text, parent_hint),
+            hint=f"It goes inside {where}.",
             parent=parent_widget or self,
         )
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return None
+        try:
+            change = fd.add_folder(copy.deepcopy(self.service.config), dlg.value(), parent_hint)
+        except fd.DesignerError as exc:
+            self.banner.show_message(str(exc), kind="warning")
+            return None
+        self._commit_config(change.config)
+        self._run_folder_disk_change(change)
+        return change.selected_path or None
 
-        res_data = dlg.result_data()
-        _new_arch, new_cfg, rel_path = dlg.apply_to_architecture(arch, base_cfg)
-        norm_rel = rel_path.replace("/", "\\").strip("\\")
-        if "\\" in norm_rel and hasattr(self, "flow_tab"):
-            self.flow_tab.tree._expanded_parents.add(norm_rel.split("\\", 1)[0])
-
-        prev_cfg = copy.deepcopy(self.service.config)
-        if bool(res_data.get("align_now")):
-            self._apply_guided_folder_with_align(prev_cfg, new_cfg, norm_rel)
-        else:
-            self.service._config_undo_stack.append((f"folder-{uuid.uuid4().hex[:8]}", prev_cfg))
-            self._commit_config(new_cfg)
-            if bool(res_data.get("manual_only")):
-                self._ensure_manual_folders_on_disk([norm_rel])
-            if hasattr(self, "arch_tab"):
-                self.arch_tab._dirty = False
-                self.arch_tab.sync_from_service(force=True)
-            crumb = norm_rel.replace("\\", " › ")
-            msg = f"Saved folder 'Downloads › {crumb}'."
-            self.banner.show_message(msg, kind="success", action_text="Undo", action=self._on_undo_last)
-            self.lbl_footer.setText(msg)
-        return norm_rel
-
-    def _apply_guided_folder_with_align(self, prev_cfg: Config, new_cfg: Config, norm_rel: str) -> None:
-        """Persist ``new_cfg`` and move matching loose top-level files into ``norm_rel`` with full Undo."""
-        import uuid
-
-        from download_sorter.fs_ops import execute_move
-
-        batch_id = f"folder-align-{uuid.uuid4().hex[:8]}"
-        self.service._config_undo_stack.append((batch_id, prev_cfg))
-        self.service.update_config(new_cfg)
-        watch_root = self.service.watch_root
-        target_low = norm_rel.lower()
-
-        def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
-            moved: list[dict[str, Any]] = []
-            if not watch_root.is_dir():
-                return {"batch_id": "", "moved": moved}
-            ignored_exts = {".crdownload", ".part", ".tmp", ".download", ".opdownload", ".filepart", ".!qb"}
-            top_files = [
-                p
-                for p in sorted(watch_root.iterdir(), key=lambda x: x.name.lower())
-                if p.is_file() and not p.name.startswith(".") and p.suffix.lower() not in ignored_exts
-            ]
-            matching: list[tuple[Path, Any, str]] = []
-            for fp in top_files:
-                cand = candidate_from_path(fp)
-                dec = evaluate(cand, new_cfg)
-                if dec.action != "move" or dec.relative_dest is None:
-                    continue
-                dest_parent = str(dec.relative_dest.parent).replace("/", "\\").strip("\\").lower()
-                if dest_parent == target_low or dest_parent.startswith(target_low + "\\"):
-                    matching.append((fp, dec, cand.source_url))
-
-            total = len(matching)
-            for idx, (fp, dec, src_url) in enumerate(matching, start=1):
-                report(idx - 1, max(1, total), fp.name)
-                try:
-                    rec = execute_move(
-                        fp,
-                        dec,
-                        batch_id=batch_id,
-                        db=self.service.db,
-                        watch_root=watch_root,
-                        settle_seconds=0.0,
-                        source_url=src_url,
-                    )
-                    if rec is not None:
-                        moved.append(rec)
-                except OSError:
-                    continue
-            if total > 0:
-                report(total, total, "Complete")
-            if moved:
-                self.service.db.checkpoint()
-            return {"batch_id": batch_id if moved else "", "moved": moved}
-
-        def _done(res: dict[str, Any]) -> None:
-            if hasattr(self, "arch_tab"):
-                self.arch_tab._dirty = False
-                self.arch_tab.sync_from_service(force=True)
-            moved_n = len(res.get("moved", []))
-            crumb = norm_rel.replace("\\", " › ")
-            if moved_n:
-                self.header_mascot.celebrate()
-                msg = f"Created 'Downloads › {crumb}' and moved {moved_n} matching file(s)."
-            else:
-                msg = f"Saved folder 'Downloads › {crumb}'."
-            self.refresh_all(
-                then=lambda: self.banner.show_message(
-                    msg,
-                    kind="success",
-                    action_text="Undo",
-                    action=self._on_undo_last,
-                )
-            )
-            self.lbl_footer.setText(msg)
-
-        self._run_service_action(
-            _work,
-            _done,
-            busy_text=f"Aligning matching files into {norm_rel.split(chr(92))[-1]}...",
-            pass_progress=True,
-            finish_text="Folder Saved & Aligned",
-        )
-
-    def open_folder_setup_studio(self, *, initial_mode: str = "auto") -> bool:
-        """Open the 3-step Folder Setup Studio and apply target_config() with optional file shift & Undo."""
-        import uuid
-
-        from download_sorter.ui.flow.setup_studio import FolderSetupStudioDialog
-
-        dlg = FolderSetupStudioDialog(self.service, initial_mode=initial_mode, parent=self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return False
-
-        studio_arch = dlg.target_architecture()
-        manual_rels = [
-            p
-            for p in (
-                studio_arch.node_relative_path(n.id).replace("/", "\\").strip("\\")
-                for n in studio_arch.nodes
-                if getattr(n, "premade_key", "") == "__manual__"
-            )
-            if p
-        ]
-        target_cfg = dlg.target_config()
-        shift_now = bool(dlg.should_shift_files())
-        summary = str(dlg.summary_text() or "").strip()
-        if hasattr(self, "flow_tab"):
-            self.flow_tab.discard_pending_folder_shift()
-
-        if shift_now:
-            def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
-                return self.service.apply_architecture_and_shift(
-                    target_cfg,
-                    shift_files=True,
-                    create_empty_folders=False,
-                    batch_prefix="studio",
-                    on_progress=report,
-                )
-
-            def _announce(res: dict[str, Any]) -> None:
-                shifted = int(res.get("shifted_count", 0))
-                base_msg = summary or "Applied custom folder setup"
-                msg = f"{base_msg} · Organized {shifted} file(s)." if shifted else f"{base_msg}."
-                self.header_mascot.celebrate()
-                self.progress_hud.finish("Folder Setup Complete", detail=msg, kind="success")
-                self.banner.show_message(msg, kind="success", action_text="Undo", action=self._on_undo_last)
-                self.lbl_footer.setText(msg)
-
-            def _done(res: dict[str, Any]) -> None:
-                if manual_rels:
-                    self._ensure_manual_folders_on_disk(manual_rels)
-                if hasattr(self, "arch_tab"):
-                    self.arch_tab._dirty = False
-                    self.arch_tab.sync_from_service(force=True)
-                self.refresh_all(then=lambda: _announce(res))
-
-            self._run_service_action(
-                _work,
-                _done,
-                busy_text="Applying folder setup & organizing files...",
-                pass_progress=True,
-                finish_text="Folder Setup Complete",
-            )
-        else:
-            prev_cfg = copy.deepcopy(self.service.config)
-            self.service._config_undo_stack.append((f"studio-{uuid.uuid4().hex[:8]}", prev_cfg))
-            self._commit_config(target_cfg)
-            if manual_rels:
-                self._ensure_manual_folders_on_disk(manual_rels)
-            if hasattr(self, "arch_tab"):
-                self.arch_tab._dirty = False
-                self.arch_tab.sync_from_service(force=True)
-            msg = summary or "Folder setup saved."
-            self.banner.show_message(msg, kind="success", action_text="Undo", action=self._on_undo_last)
-            self.lbl_footer.setText(msg)
-        return True
-
-    def _apply_flow_pending_folder_shift(self) -> None:
-        """Apply pending drag-and-drop folder moves from Sorting Flow with full Undo support."""
-        from download_sorter.fs_ops import move_file_safely
-        import uuid
-
-        target_cfg = self.flow_tab._pending_cfg
-        renames = list(self.flow_tab._pending_folder_renames)
-        if target_cfg is None:
-            self.flow_tab.discard_pending_folder_shift()
-            return
-
-        watch_root = self.service.watch_root
-        batch_id = f"flow-arch-{uuid.uuid4().hex[:8]}"
-
-        def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
-            moved_direct = 0
-            for old_rel, new_rel in renames:
-                src_dir = watch_root / old_rel
-                dst_dir = watch_root / new_rel
-                if not src_dir.is_dir():
-                    continue
-                files = [p for p in src_dir.rglob("*") if p.is_file()]
-                total = max(1, len(files))
-                for idx, fp in enumerate(files, start=1):
-                    report(idx, total, fp.name)
-                    rel_tail = fp.relative_to(src_dir)
-                    dest_file = dst_dir / rel_tail
-                    dest_file.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        res = move_file_safely(
-                            fp,
-                            dest_file,
-                            db=self.service.db,
-                            watch_root=watch_root,
-                            reason=f"Moved folder {old_rel} -> {new_rel}",
-                            matched_rule="Sorting Flow Folder Move",
-                            match_type="architecture",
-                            batch_id=batch_id,
-                        )
-                        if res is not None:
-                            moved_direct += 1
-                    except OSError:
-                        continue
-                # Prune empty leftover directories bottom-up
-                for sub in sorted([d for d in src_dir.rglob("*") if d.is_dir()], key=lambda p: len(p.parts), reverse=True):
-                    try:
-                        sub.rmdir()
-                    except OSError:
-                        pass
-                try:
-                    src_dir.rmdir()
-                except OSError:
-                    pass
-
-            shift_res = self.service.apply_architecture_and_shift(
-                target_cfg,
-                shift_files=True,
-                create_empty_folders=False,
-                on_progress=report,
-            )
-            shift_res["moved_direct"] = moved_direct
-            return shift_res
-
-        def _done(res: dict[str, Any]) -> None:
-            self.flow_tab.discard_pending_folder_shift()
-            total_shifted = int(res.get("shifted_count", 0)) + int(res.get("moved_direct", 0))
-            msg = f"Updated folder structure and moved {total_shifted} file(s)."
-            self.refresh_all(
-                then=lambda: self.banner.show_message(
-                    msg,
-                    kind="success",
-                    action_text="Undo",
-                    action=self._on_undo_last,
-                )
-            )
-            self.lbl_footer.setText(msg)
-
-        self._run_service_action(
-            _work,
-            _done,
-            busy_text="Moving folder & updating Sorting Flow...",
-            pass_progress=True,
-            finish_text="Folder Structure Updated",
-        )
-
-    def _open_align_preview_dialog(self) -> None:
-        """Simulate loose root files off the UI thread, show AlignPreviewDialog, and move checked items."""
-        from download_sorter.fs_ops import move_file_safely
-        from download_sorter.ui.flow.align_dialog import AlignPreviewDialog
-        import uuid
-
-        watch_root = self.service.watch_root
-
-        def _on_sim_ready(plan: list[tuple[Path, Any]]) -> None:
-            movable = [(p, d) for p, d in plan if getattr(d, "action", "") == "move" and d.relative_dest is not None]
-            if not movable:
-                self.banner.show_message("Downloads is already aligned with Sorting Flow.", kind="info")
-                self.flow_tab._trigger_disk_scan()
-                return
-            dlg = AlignPreviewDialog(watch_root, movable, parent=self)
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                return
-            chosen = dlg.selected_items()
-            if not chosen:
-                return
-
-            batch_id = f"align-{uuid.uuid4().hex[:10]}"
-
-            def _do_align(report) -> dict[str, Any]:
-                moved: list[dict[str, Any]] = []
-                total = len(chosen)
-                for idx, (src_path, dec) in enumerate(chosen, start=1):
-                    report(idx, total, src_path.name)
-                    if not src_path.is_file():
-                        continue
-                    dest = watch_root / dec.relative_dest
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        res = move_file_safely(
-                            src_path,
-                            dest,
-                            db=self.service.db,
-                            reason=dec.reason,
-                            matched_rule=dec.matched_rule,
-                            match_type=dec.match_type,
-                            batch_id=batch_id,
-                        )
-                        if res is not None:
-                            moved.append({"src": str(src_path), "dest": str(res)})
-                    except OSError:
-                        continue
-                return {"moved": moved, "held": 0, "left": max(0, total - len(moved))}
-
-            self._run_service_action(
-                _do_align,
-                lambda res: self.refresh_all(then=lambda: self._after_sort_now(res)),
-                busy_text="Aligning Downloads...",
-                pass_progress=True,
-                finish_text="Downloads Aligned",
-            )
-
-        run_async(
-            self.service.simulate_top_level,
-            _on_sim_ready,
-            lambda err: self.banner.show_message(f"Could not preview Downloads: {err}", kind="warning"),
-            parent=self,
-        )
-
-    def _open_legacy_arch_dialog(self, trigger: str = "", *, folder_path: str = "") -> None:
-        self.arch_tab.sync_from_service(force=True)
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Folder Architecture Canvas")
-        dlg.resize(1120, 740)
-        dlg.setStyleSheet(STYLESHEET)
-        dl = QVBoxLayout(dlg)
-        dl.setContentsMargins(12, 12, 12, 12)
-        dl.addWidget(self.arch_tab, 1)
-        self.arch_tab.setVisible(True)
-        matched_node_id = ""
-        if folder_path:
-            norm_fp = folder_path.replace("/", "\\").strip("\\").lower()
-            for node in self.arch_tab._arch.nodes:
-                if self.arch_tab._arch.node_relative_path(node.id).replace("/", "\\").strip("\\").lower() == norm_fp:
-                    matched_node_id = node.id
-                    self.arch_tab.canvas.select_node(node.id)
-                    break
-        if trigger == "detect_projects":
-            QTimer.singleShot(60, self.arch_tab._on_detect_projects_for_selected)
-        elif trigger == "scan_folders":
-            QTimer.singleShot(60, self.arch_tab._on_scan_folders)
-        elif trigger == "snapshots":
-            QTimer.singleShot(60, self.arch_tab._open_snapshots_dialog)
-        elif trigger == "tree:merge":
-            QTimer.singleShot(60, self.arch_tab._on_merge_selected_clicked)
-        elif trigger == "tree:delete" and matched_node_id:
-            QTimer.singleShot(60, lambda nid=matched_node_id: self.arch_tab._delete_node_by_id(nid, confirm=True))
-        elif trigger == "tree:rename" and matched_node_id:
-            QTimer.singleShot(60, lambda nid=matched_node_id: self.arch_tab._edit_node_by_id(nid))
-        dlg.exec()
-        self.arch_tab.setParent(self)
-        self.arch_tab.setVisible(False)
-        self.refresh_all()

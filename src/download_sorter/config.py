@@ -92,6 +92,8 @@ DEFAULT_CATEGORY_MAP: dict[str, str] = {
     ".lac": "CAD",
     ".lbrn": "CAD",
     ".lbrn2": "CAD",
+    ".scad": "CAD",
+    ".fcstd": "CAD",
     # Images
     ".jpg": "Images",
     ".jpeg": "Images",
@@ -101,6 +103,7 @@ DEFAULT_CATEGORY_MAP: dict[str, str] = {
     ".webp": "Images",
     ".avif": "Images",
     ".heic": "Images",
+    ".heif": "Images",
     ".svg": "Images",
     ".bmp": "Images",
     ".tif": "Images",
@@ -109,6 +112,16 @@ DEFAULT_CATEGORY_MAP: dict[str, str] = {
     ".ai": "Images",
     ".eps": "Images",
     ".cdr": "Images",
+    ".psd": "Images",
+    # Camera raw photos
+    ".dng": "Images",
+    ".cr2": "Images",
+    ".cr3": "Images",
+    ".nef": "Images",
+    ".arw": "Images",
+    ".raf": "Images",
+    ".orf": "Images",
+    ".rw2": "Images",
     # Videos
     ".mp4": "Videos",
     ".mov": "Videos",
@@ -119,11 +132,15 @@ DEFAULT_CATEGORY_MAP: dict[str, str] = {
     ".wmv": "Videos",
     ".m4v": "Videos",
     ".3gp": "Videos",
+    ".mpg": "Videos",
+    ".mpeg": "Videos",
     # Audio
     ".mp3": "Audio",
     ".wav": "Audio",
     ".flac": "Audio",
     ".m4a": "Audio",
+    ".m4b": "Audio",
+    ".opus": "Audio",
     ".m4r": "Audio",
     ".aac": "Audio",
     ".ogg": "Audio",
@@ -236,6 +253,8 @@ DEFAULT_TYPE_SUBFOLDERS: dict[str, str] = {
     ".lac": "2D Drawings",
     ".lbrn": "2D Drawings",
     ".lbrn2": "2D Drawings",
+    ".scad": "OpenSCAD",
+    ".fcstd": "FreeCAD",
     ".jpg": "JPG",
     ".jpeg": "JPG",
     ".jfif": "JPG",
@@ -244,6 +263,16 @@ DEFAULT_TYPE_SUBFOLDERS: dict[str, str] = {
     ".webp": "WEBP",
     ".avif": "WEBP",
     ".heic": "HEIC",
+    ".heif": "HEIC",
+    ".psd": "PSD",
+    ".dng": "RAW",
+    ".cr2": "RAW",
+    ".cr3": "RAW",
+    ".nef": "RAW",
+    ".arw": "RAW",
+    ".raf": "RAW",
+    ".orf": "RAW",
+    ".rw2": "RAW",
     ".svg": "SVG",
     ".bmp": "BMP",
     ".tif": "TIFF",
@@ -333,6 +362,47 @@ class Rule:
             min_age_days=int(data.get("min_age_days", 0) or 0),
             rename_template=str(data.get("rename_template", "")),
             auto_unzip=bool(data.get("auto_unzip", False)),
+            enabled=bool(data.get("enabled", True)),
+        )
+
+
+PROJECTS_FOLDER = "Projects"
+# Marks for one-time repairs that already ran on this setup (see repairs.py).
+REPAIR_TYPE_SUBFOLDERS = "type-subfolders-1"
+# A type the person has their own folder for (like Code\\G-Code) stops being listed
+# under the built-in folder (3D Models) too.
+REPAIR_OWN_TYPE_FOLDERS = "own-type-folders-1"
+KNOWN_REPAIRS: tuple[str, ...] = (REPAIR_TYPE_SUBFOLDERS, REPAIR_OWN_TYPE_FOLDERS)
+
+
+@dataclass
+class Project:
+    """A named project: files whose names hold one of its words go to its folder, whatever their type.
+
+    Projects are checked before every rule and before the file-type folders.
+    """
+
+    name: str
+    keywords: list[str] = field(default_factory=list)
+    folder: str = ""
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        self.name = str(self.name or "").strip()
+        self.keywords = _normalize_str_list(self.keywords)
+        raw = str(self.folder or "").strip() or f"{PROJECTS_FOLDER}\\{self.name}"
+        self.folder = to_relative_dest(raw, fallback=f"{PROJECTS_FOLDER}\\{self.name or 'Project'}")
+        self.enabled = bool(self.enabled)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Project:
+        return cls(
+            name=str(data.get("name", "")),
+            keywords=list(data.get("keywords") or []),
+            folder=str(data.get("folder", "")),
             enabled=bool(data.get("enabled", True)),
         )
 
@@ -548,12 +618,11 @@ class Config:
     check_for_updates: bool = True
     # Folder Architecture and Sort Lower Tiers. Setups saved before this existed keep them.
     show_advanced_tools: bool = True
-    # Experimental 100% offline statistical AI features (Naive Bayes & TF-IDF).
-    ai_smart_hints_enabled: bool = True
-    ai_auto_route_fallback: bool = False
-    ai_min_confidence: int = 65
-    ai_smart_scan_keywords: bool = True
     rules: list[Rule] = field(default_factory=list)
+    # Projects come first: a file whose name holds a project word goes to that project.
+    projects: list[Project] = field(default_factory=list)
+    # One-time repairs that already ran (or were never needed) for this setup.
+    repairs_done: list[str] = field(default_factory=list)
     category_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_CATEGORY_MAP))
     type_subfolders: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_TYPE_SUBFOLDERS))
     ignore_extensions: list[str] = field(default_factory=lambda: list(DEFAULT_IGNORE_EXTENSIONS))
@@ -585,11 +654,10 @@ class Config:
         self.tutorial_completed = bool(self.tutorial_completed)
         self.check_for_updates = bool(self.check_for_updates)
         self.show_advanced_tools = bool(self.show_advanced_tools)
-        self.ai_smart_hints_enabled = bool(self.ai_smart_hints_enabled)
-        self.ai_auto_route_fallback = bool(self.ai_auto_route_fallback)
-        self.ai_min_confidence = max(50, min(95, int(self.ai_min_confidence or 65)))
-        self.ai_smart_scan_keywords = bool(self.ai_smart_scan_keywords)
         self.rules = [r if isinstance(r, Rule) else Rule.from_dict(r) for r in self.rules]
+        projects = [p if isinstance(p, Project) else Project.from_dict(p) for p in (self.projects or [])]
+        self.projects = [p for p in projects if p.name and p.keywords]
+        self.repairs_done = _normalize_str_list(self.repairs_done)
         self.category_map = {
             (k if k.startswith(".") else "." + k).lower(): str(v).strip().replace("/", "\\").strip("\\")
             for k, v in (self.category_map or DEFAULT_CATEGORY_MAP).items()
@@ -645,6 +713,8 @@ class Config:
         cfg.show_advanced_tools = NEW_INSTALL_SHOW_ADVANCED
         cfg.hold_3mf_enabled = NEW_INSTALL_HOLD_3MF
         cfg.project_grouping_enabled = False
+        # A new setup has nothing to repair.
+        cfg.repairs_done = list(KNOWN_REPAIRS)
         return cfg
 
     def resolved_watch_folder(self, paths: AppPaths | None = None) -> Path:
@@ -709,11 +779,9 @@ class Config:
             "tutorial_completed": self.tutorial_completed,
             "check_for_updates": self.check_for_updates,
             "show_advanced_tools": self.show_advanced_tools,
-            "ai_smart_hints_enabled": self.ai_smart_hints_enabled,
-            "ai_auto_route_fallback": self.ai_auto_route_fallback,
-            "ai_min_confidence": self.ai_min_confidence,
-            "ai_smart_scan_keywords": self.ai_smart_scan_keywords,
             "rules": [r.to_dict() for r in self.rules],
+            "projects": [p.to_dict() for p in self.projects],
+            "repairs_done": list(self.repairs_done),
             "category_map": dict(self.category_map),
             "type_subfolders": dict(self.type_subfolders),
             "ignore_extensions": list(self.ignore_extensions),
@@ -752,11 +820,9 @@ class Config:
             tutorial_completed=data.get("tutorial_completed", False),
             check_for_updates=data.get("check_for_updates", True),
             show_advanced_tools=bool(data.get("show_advanced_tools", True)),
-            ai_smart_hints_enabled=bool(data.get("ai_smart_hints_enabled", True)),
-            ai_auto_route_fallback=bool(data.get("ai_auto_route_fallback", False)),
-            ai_min_confidence=int(data.get("ai_min_confidence", 65) or 65),
-            ai_smart_scan_keywords=bool(data.get("ai_smart_scan_keywords", True)),
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],
+            projects=[Project.from_dict(item) for item in data.get("projects") or [] if isinstance(item, dict)],
+            repairs_done=list(data.get("repairs_done") or []),
             category_map=data.get("category_map") or dict(DEFAULT_CATEGORY_MAP),
             type_subfolders=(
                 dict(DEFAULT_TYPE_SUBFOLDERS)

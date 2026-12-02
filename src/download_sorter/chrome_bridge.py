@@ -114,8 +114,11 @@ def resolve_native_host_target(data_dir: Path) -> Path:
         f'"{python_exe}" -m download_sorter --native-host %*\r\n'
     )
     try:
-        if not shim_path.exists() or shim_path.read_text(encoding="utf-8") != shim_body:
-            shim_path.write_text(shim_body, encoding="utf-8")
+        # Bytes, not text: text mode on Windows would turn each \r\n into \r\r\n,
+        # so the file never matched and was rewritten on every install.
+        data = shim_body.encode("utf-8")
+        if not shim_path.exists() or shim_path.read_bytes() != data:
+            shim_path.write_bytes(data)
     except OSError:
         pass
     return shim_path
@@ -146,7 +149,7 @@ def install_chrome_native_host(
 
     manifest_payload = {
         "name": NATIVE_HOST_NAME,
-        "description": "Download Sorter Native Messaging Host for direct Chrome download routing",
+        "description": "Lets the Download Sorter Chrome extension save downloads straight into your folders",
         "path": str(host_exe),
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{eid}/" for eid in ext_ids],
@@ -787,28 +790,6 @@ def test_chrome_tab(req: dict[str, Any], paths: AppPaths | None = None) -> dict[
     if decision.relative_dest is not None:
         rel_posix = _to_chrome_relative(decision.relative_dest)
         folder = rel_posix.rsplit("/", 1)[0] if "/" in rel_posix else "Downloads"
-    smart_hint = ""
-    if decision.match_type != "rule" and (cfg.ai_smart_hints_enabled or cfg.ai_auto_route_fallback):
-        try:
-            from download_sorter.learning import TokenRouteLearner
-
-            db = StateDB(app_paths.db_file)
-            try:
-                learner = TokenRouteLearner()
-                learner.train_from_db_and_store(db, app_paths.data_dir)
-            finally:
-                db.close()
-            min_conf = max(0.50, min(0.95, float(cfg.ai_min_confidence) / 100.0))
-            pred = learner.predict_folder(
-                sample_name,
-                source_url=tab_url,
-                ext=Path(sample_name).suffix,
-                min_confidence=min_conf,
-            )
-            if pred is not None:
-                smart_hint = pred.destination.replace("\\", "/")
-        except Exception:
-            pass
     return {
         "ok": True,
         "host": host,
@@ -818,7 +799,7 @@ def test_chrome_tab(req: dict[str, Any], paths: AppPaths | None = None) -> dict[
         "match_type": decision.match_type,
         "reason": decision.reason,
         "has_domain_rule": decision.match_type == "rule",
-        "smart_hint": smart_hint,
+        "smart_hint": "",  # folder guessing was removed; older extensions still read this key
     }
 
 
@@ -918,6 +899,7 @@ def run_native_host(
     in_stream = stdin if stdin is not None else sys.stdin.buffer
     out_stream = stdout if stdout is not None else sys.stdout.buffer
 
+    seen_recorded = False
     while True:
         try:
             req = read_native_message(in_stream)
@@ -932,4 +914,13 @@ def run_native_host(
             logging.exception("Chrome native host request error")
             resp = {"ok": False, "error": str(exc)}
         write_native_message(out_stream, resp)
+        if not seen_recorded:
+            # Lets "Add to Chrome" in the app tell that the extension is really connected.
+            seen_recorded = True
+            try:
+                from download_sorter.chrome_setup import record_extension_seen
+
+                record_extension_seen(app_paths.data_dir)
+            except Exception:
+                logging.debug("Could not record Chrome extension contact", exc_info=True)
     return 0

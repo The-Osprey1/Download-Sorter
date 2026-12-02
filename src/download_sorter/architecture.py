@@ -1885,14 +1885,8 @@ class FolderArchitecture:
         return arch
 
 
-_CORE_DEFAULT_TIER2_NAMES: frozenset[str] = frozenset(
-    {"PDF", "Word", "Spreadsheets", "Presentations", "3MF", "STL", "G-Code", "STEP"}
-)
-
-
 def architecture_from_config(cfg: Config) -> FolderArchitecture:
     """Build or restore a ``FolderArchitecture`` accurately representing ``cfg``."""
-    from download_sorter.config import DEFAULT_TYPE_SUBFOLDERS
 
     if isinstance(cfg.architecture, dict) and cfg.architecture.get("nodes"):
         arch = FolderArchitecture.from_dict(cfg.architecture)
@@ -1922,13 +1916,12 @@ def architecture_from_config(cfg: Config) -> FolderArchitecture:
         arch.nodes.append(node)
         t1_by_name[cat_name.lower()] = node
 
-    # 2. Populate clean Tier 2 starter subfolders + any user-customized type_subfolders
+    # 2. Every type subfolder files are really sent to (Images\PNG, 3D Models\CNC...).
+    # Leaving one out hid it on the Folders screen, and the first folder edit then
+    # dropped it, so those files started landing loose in the main folder instead.
     if cfg.use_type_subfolders:
         sub_groups: dict[tuple[str, str], list[str]] = {}
         for ext, sub in cfg.type_subfolders.items():
-            is_custom_sub = sub != DEFAULT_TYPE_SUBFOLDERS.get(ext)
-            if sub not in _CORE_DEFAULT_TIER2_NAMES and not is_custom_sub:
-                continue
             parent_cat = cfg.category_map.get(ext, "")
             top = parent_cat.split("\\")[0].strip() if parent_cat else ""
             if top and sub:
@@ -2172,7 +2165,6 @@ def scan_folder_architecture(
     *,
     max_depth: int = 2,
     max_files_per_dir: int = 300,
-    use_tfidf: bool = True,
     on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Scan ``watch_root`` on disk and build an interactive ``FolderArchitecture`` root map."""
@@ -2327,12 +2319,9 @@ def scan_folder_architecture(
         scored_kws: list[tuple[float, int, str]] = []
         for tok, cnt in rec["token_counts"].items():
             if cnt >= 2 and (cnt / max(1, global_token_counts[tok])) >= 0.5:
-                if use_tfidf:
-                    tf = cnt / fc
-                    idf = math.log((1.0 + non_empty_dirs) / (1.0 + doc_freq[tok])) + 1.0
-                    score = tf * idf
-                else:
-                    score = float(cnt)
+                tf = cnt / fc
+                idf = math.log((1.0 + non_empty_dirs) / (1.0 + doc_freq[tok])) + 1.0
+                score = tf * idf
                 scored_kws.append((score, cnt, tok))
         scored_kws.sort(key=lambda item: (-item[0], -item[1], item[2]))
         inferred_kws = [tok for _score, _cnt, tok in scored_kws[:5]]
@@ -2424,6 +2413,93 @@ def scan_folder_architecture(
         "folder_count": len(nodes),
         "file_count": total_files,
         "max_tier": max_tier_seen,
+    }
+
+
+# Folders already in Downloads that are never offered as sorting folders.
+_PROTECTED_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        "_duplicates",
+        "duplicates",
+        "_extracted",
+        "extracted",
+        "_archive",
+        "games",
+        "portable apps",
+        "__pycache__",
+        "__macosx",
+        "node_modules",
+        ".git",
+        ".venv",
+    }
+)
+
+
+def scan_existing_folders(watch_root: Path) -> dict[str, Any]:
+    """Scan existing Downloads folders safely while separating protected untouched bundles."""
+    import os
+
+    from download_sorter.service import SorterService
+
+    protected: list[str] = []
+    has_user_subdirs = False
+
+    if watch_root.is_dir():
+        try:
+            with os.scandir(watch_root) as it:
+                entries = sorted(list(it), key=lambda e: e.name.lower())
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                nm = entry.name
+                low = nm.lower()
+                if nm.startswith("."):
+                    continue
+                ep = Path(entry.path)
+                if low in _PROTECTED_DIR_NAMES or nm.startswith("_") or SorterService._is_project_or_bundle_dir(ep):
+                    if nm not in protected:
+                        protected.append(nm)
+                    continue
+                has_user_subdirs = True
+                # Check depth-1 children for protected bundles too (e.g. Extracted or git repos)
+                try:
+                    with os.scandir(ep) as sub_it:
+                        for sub in sorted(list(sub_it), key=lambda e: e.name.lower()):
+                            if not sub.is_dir(follow_symlinks=False) or sub.name.startswith("."):
+                                continue
+                            slow = sub.name.lower()
+                            sp = Path(sub.path)
+                            if (
+                                slow in _PROTECTED_DIR_NAMES
+                                or sub.name.startswith("_")
+                                or SorterService._is_project_or_bundle_dir(sp)
+                            ):
+                                rel_prot = f"{nm}\\{sub.name}"
+                                if rel_prot not in protected:
+                                    protected.append(rel_prot)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    try:
+        raw_scan = scan_folder_architecture(watch_root)
+    except OSError:
+        raw_scan = {"architecture": FolderArchitecture(tier_count=2, nodes=[]), "folder_count": 0, "file_count": 0}
+
+    arch: FolderArchitecture = raw_scan["architecture"]
+    protected_top_lower = {p.split("\\")[0].lower() for p in protected}
+    if protected_top_lower:
+        for node in list(arch.nodes_in_tier(1)):
+            if node.name.lower() in protected_top_lower:
+                arch.remove_node(node.id)
+
+    return {
+        "architecture": arch,
+        "folder_count": len(arch.nodes),
+        "file_count": int(raw_scan.get("file_count", 0)),
+        "protected_folders": protected,
+        "has_user_subdirs": has_user_subdirs and len(arch.nodes) > 0,
     }
 
 

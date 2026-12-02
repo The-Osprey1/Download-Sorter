@@ -142,6 +142,10 @@ def build_ipc_handler(
         if cmd == "show_window":
             on_show_window()
             return {"ok": True}
+        if cmd == "setup_chrome":
+            on_show_window()
+            QTimer.singleShot(400, window.open_chrome_setup_when_ready)
+            return {"ok": True}
         if cmd == "sort_now":
             return _in_background(service.scan_top_level_now, lambda res: {"moved": len(res["moved"])})
         if cmd == "file_held":
@@ -245,6 +249,7 @@ def run_app(
     *,
     show_window: bool = True,
     ipc_name: str = DEFAULT_IPC_NAME,
+    setup_chrome: bool = False,
 ) -> int:
     """Start the single-process Download Sorter v3 tray + window + watcher."""
     app_paths = paths or AppPaths.default()
@@ -252,7 +257,7 @@ def run_app(
     configure_file_logging(app_paths.log_file)
     install_crash_logging()
 
-    hello = "show_window" if show_window else "ping"
+    hello = "setup_chrome" if setup_chrome else ("show_window" if show_window else "ping")
     if send_ipc_command(hello, server_name=ipc_name) is not None:
         return 0
 
@@ -276,6 +281,8 @@ def run_app(
 
     service = SorterService(app_paths)
     window = MainWindow(service)
+    # One-time repairs also run when the app starts hidden in the tray.
+    window.schedule_startup_repairs(3000)
     if not service.config.tutorial_completed:
         # First run: nothing is sorted until the welcome steps have been seen, so
         # show them even when started in the background (--tray, start with Windows).
@@ -385,12 +392,19 @@ def run_app(
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         try:
             from download_sorter.chrome_bridge import install_chrome_native_host
+            from download_sorter.chrome_setup import installed_extension_dir, sync_extension_folder
 
             install_chrome_native_host(app_paths.data_dir)
+            # Once the extension was added from the data folder, keep that copy up to
+            # date so Chrome picks up a newer extension after the app is updated.
+            if (installed_extension_dir(app_paths.data_dir) / "manifest.json").is_file():
+                sync_extension_folder(app_paths.data_dir)
         except Exception as exc:
             logging.debug("Could not sync Chrome Native Messaging host on startup: %s", exc)
     if show_window:
         _present_window(window)
+    if setup_chrome:
+        QTimer.singleShot(1500, window.open_chrome_setup_when_ready)
 
     # Look for a newer version shortly after start, then a few times a day for a
     # copy that stays open for weeks. GitHub is asked at most once in 24 hours.

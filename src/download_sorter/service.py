@@ -48,9 +48,9 @@ from download_sorter.fs_ops import (
     undo_batch,
     undo_move,
 )
-from download_sorter.learning import TokenRouteLearner
+from download_sorter import slicer_sync
 from download_sorter.paths import AppPaths
-from download_sorter.router import FileCandidate, RouteDecision, RouteStep, candidate_from_path, evaluate
+from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate
 
 
 class _TopLevelEventHandler(FileSystemEventHandler):
@@ -154,32 +154,6 @@ class SorterService:
         self._observer: Observer | None = None
         self._worker_thread: threading.Thread | None = None
         self._config_undo_stack: list[tuple[str, Config]] = []
-        self._cached_learner: TokenRouteLearner | None = None
-        self._cached_learner_key: tuple[tuple[int, int], tuple[int, int], tuple[int, int]] | None = None
-
-    def get_route_learner(self) -> TokenRouteLearner:
-        """Return a cached ``TokenRouteLearner`` invalidated when learned_routes or state.db changes."""
-        def _sig(p: Path) -> tuple[int, int]:
-            try:
-                st = p.stat()
-                return (int(st.st_mtime_ns), int(st.st_size))
-            except OSError:
-                return (0, 0)
-
-        key = (
-            _sig(self.paths.data_dir / "learned_routes.json"),
-            _sig(self.paths.db_file),
-            _sig(Path(f"{self.paths.db_file}-wal")),
-        )
-        with self._lock:
-            if self._cached_learner is not None and self._cached_learner_key == key:
-                return self._cached_learner
-        learner = TokenRouteLearner()
-        learner.train_from_db_and_store(self.db, self.paths.data_dir)
-        with self._lock:
-            self._cached_learner = learner
-            self._cached_learner_key = key
-        return learner
 
     @property
     def watch_root(self) -> Path:
@@ -241,71 +215,11 @@ class SorterService:
         self.update_config(loaded)
         return loaded
 
-    def _append_ml_hint(
-        self,
-        cand: FileCandidate,
-        decision: RouteDecision,
-        *,
-        learner: TokenRouteLearner | None = None,
-        cfg: Config | None = None,
-    ) -> RouteDecision:
-        if decision.match_type != "fallback":
-            return decision
-        active_cfg = cfg or self.config
-        if not active_cfg.ai_smart_hints_enabled and not active_cfg.ai_auto_route_fallback:
-            return decision
-        try:
-            model = learner or self.get_route_learner()
-            min_conf = max(0.50, min(0.95, float(active_cfg.ai_min_confidence) / 100.0))
-            pred = model.predict_folder(
-                cand.filename,
-                source_url=cand.source_url,
-                ext=cand.extension,
-                min_confidence=min_conf,
-            )
-        except Exception:
-            logging.debug("Smart hint evaluation skipped", exc_info=True)
-            return decision
-        if pred is None:
-            return decision
-        pct = int(round(pred.confidence * 100))
-        dest_display = pred.destination.replace(chr(92), "/")
-        reasons = ", ".join(pred.top_reasons)
-        if active_cfg.ai_auto_route_fallback:
-            detail = f"Auto-routing to '{dest_display}' ({pct}% match · {reasons})"
-            return RouteDecision(
-                action="move",
-                relative_dest=Path(pred.destination) / cand.filename,
-                reason=f"AI Smart Route ({pct}% match · {reasons})",
-                matched_rule="AI Smart Route",
-                match_type="ai_smart_route",
-                trace=list(decision.trace)
-                + [
-                    RouteStep(
-                        stage="Experimental AI",
-                        label="Auto-Route",
-                        matched=True,
-                        detail=detail,
-                    )
-                ],
-            )
-        detail = f"Likely '{dest_display}' ({pct}% match · {reasons})"
-        new_trace = list(decision.trace) + [
-            RouteStep(
-                stage="Smart Hint",
-                label="Learned pattern",
-                matched=False,
-                detail=detail,
-            )
-        ]
-        return dataclasses.replace(decision, trace=new_trace)
-
     def explain(self, filename: str, source_url: str = "") -> RouteDecision:
         cand = FileCandidate(filename=filename, source_url=source_url)
         with self._lock:
             cfg = self.config
-            decision = evaluate(cand, cfg)
-        return self._append_ml_hint(cand, decision, cfg=cfg)
+            return evaluate(cand, cfg)
 
     @staticmethod
     def _is_3mf_held(path: Path, cfg: Config, now: float | None = None) -> bool:
@@ -353,7 +267,6 @@ class SorterService:
         if not target.is_dir():
             return []
         results: list[tuple[Path, RouteDecision]] = []
-        learner: TokenRouteLearner | None = None
         for entry in sorted(target.iterdir(), key=lambda p: p.name.lower()):
             if entry.is_file():
                 cand = candidate_from_path(entry)
@@ -368,10 +281,6 @@ class SorterService:
                         match_type="hold",
                         trace=decision.trace,
                     )
-                elif decision.match_type == "fallback" and (cfg.ai_smart_hints_enabled or cfg.ai_auto_route_fallback):
-                    if learner is None:
-                        learner = self.get_route_learner()
-                    decision = self._append_ml_hint(cand, decision, learner=learner, cfg=cfg)
                 results.append((entry, decision))
         return results
 
@@ -413,6 +322,172 @@ class SorterService:
             bypass_3mf_hold=bypass_3mf_hold,
             on_progress=on_progress,
         )
+
+    def tidy_planned(
+        self,
+        plan: dict[str, str],
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        """Move exactly the files the person checked in the Tidy review, each to its picked folder.
+
+        ``plan`` maps a loose file's path to a folder inside Downloads. Files that are
+        gone, held for a slicer, or still being written are left where they are.
+        """
+        if on_progress is not None:
+            on_progress(0, 0, "Tidying Downloads...")
+        with self._lock:
+            cfg = self.config
+            self._busy_backoff.clear()
+        if cfg.paused or not plan:
+            return {"batch_id": "", "moved": [], "ignored": 0, "left": 0, "held": 0, "skipped_busy": 0}
+        paths = sorted((Path(p) for p in plan), key=lambda p: p.name.lower())
+        return self._process_paths(
+            paths,
+            settle_seconds=cfg.settle_seconds,
+            on_progress=on_progress,
+            overrides=plan,
+        )
+
+    def refile(
+        self,
+        paths: list[Path],
+        dest_folder: str,
+        *,
+        reason: str = "",
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        """Move already-sorted (or loose) files into ``dest_folder`` as one undoable batch.
+
+        Used by Move to… in Activity and on the Folders screen. Files outside the
+        watched folder are never touched.
+        """
+        watch_dir = self.watch_root.resolve()
+        clean = to_relative_dest(dest_folder, fallback="")
+        out: dict[str, Any] = {"batch_id": "", "moved": [], "moved_count": 0, "skipped": 0}
+        if not clean or not watch_dir.is_dir():
+            return out
+        batch_id = f"fix-{uuid.uuid4().hex[:8]}"
+        moved: list[dict[str, Any]] = []
+        total = len(paths)
+        why = reason or f"You moved it to {str(clean).replace(chr(92), ' › ')}"
+        for idx, src in enumerate(paths, start=1):
+            if on_progress is not None:
+                on_progress(idx - 1, total, src.name)
+            try:
+                inside = is_under_watch_root(src.resolve(), watch_dir)
+            except OSError:
+                inside = False
+            if not inside or not src.is_file():
+                out["skipped"] += 1
+                continue
+            target_dir = watch_dir.joinpath(*[p for p in str(clean).replace("\\", "/").split("/") if p])
+            if src.resolve().parent == target_dir.resolve():
+                continue
+            decision = RouteDecision(
+                action="move",
+                relative_dest=Path(clean) / src.name,
+                reason=why,
+                matched_rule="Your fix",
+                match_type="rule",
+            )
+            try:
+                rec = execute_move(src, decision, batch_id=batch_id, db=self.db, watch_root=watch_dir, settle_seconds=0.0)
+            except OSError as exc:
+                logging.warning("Could not move %s: %s", src, exc)
+                out["skipped"] += 1
+                continue
+            if rec is None:
+                out["skipped"] += 1
+            else:
+                moved.append(rec)
+        if on_progress is not None and total:
+            on_progress(total, total, "Complete")
+        if moved:
+            self.db.checkpoint()
+            if self.on_moves_completed is not None:
+                try:
+                    self.on_moves_completed(batch_id, moved)
+                except Exception:
+                    logging.exception("Error in on_moves_completed callback")
+        out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
+        return out
+
+    def run_startup_repairs(self) -> dict[str, Any]:
+        """Run the one-time repairs this setup still needs (see ``repairs.py``).
+
+        Returns what came back and the batch of files that moved, so the window can
+        say so and offer Undo. Safe to call every start: a done repair is skipped.
+        """
+        from download_sorter import repairs
+
+        with self._lock:
+            cfg = self.config
+        out: dict[str, Any] = {"restored": [], "batch_id": "", "moved_count": 0, "own_types": []}
+        if repairs.needs_own_type_folder_repair(cfg):
+            root = self.watch_root
+
+            def _not_on_disk(rel: str) -> bool:
+                parts = [p for p in rel.split("\\") if p]
+                return bool(parts) and not root.joinpath(*parts).exists()
+
+            # Settings only: files already sorted stay where they are.
+            fixed_own, own_types = repairs.use_own_type_folders(cfg, can_drop=_not_on_disk)
+            self.update_config(fixed_own)
+            out["own_types"] = own_types
+            cfg = fixed_own
+        if not repairs.needs_type_subfolder_repair(cfg):
+            return out
+        fixed, restored = repairs.restore_type_subfolders(cfg)
+        self.update_config(fixed)
+        out["restored"] = [r.path for r in restored]
+        if not restored or cfg.paused:
+            return out
+        watch_dir = self.watch_root.resolve()
+        batch_id = f"repair-{uuid.uuid4().hex[:8]}"
+        moved: list[dict[str, Any]] = []
+        now = time.time()
+        for folder in restored:
+            parent_dir = watch_dir / folder.parent
+            if not parent_dir.is_dir():
+                continue
+            exts = {e.lower() for e in folder.extensions}
+            try:
+                entries = sorted((e for e in parent_dir.iterdir() if e.is_file()), key=lambda e: e.name.lower())
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.suffix.lower() not in exts:
+                    continue
+                try:
+                    if now - entry.stat().st_mtime < 5.0:
+                        continue
+                except OSError:
+                    continue
+                decision = RouteDecision(
+                    action="move",
+                    relative_dest=Path(folder.parent) / folder.name / entry.name,
+                    reason=f"Put back in {folder.parent} › {folder.name}",
+                    matched_rule="Folder repair",
+                    match_type="extension",
+                )
+                try:
+                    rec = execute_move(entry, decision, batch_id=batch_id, db=self.db, watch_root=watch_dir)
+                except OSError as exc:
+                    logging.warning("Repair skipped %s: %s", entry, exc)
+                    continue
+                if rec is not None:
+                    moved.append(rec)
+        logging.info("Restored %d type subfolders and moved %d loose files into them", len(restored), len(moved))
+        if moved:
+            self.db.checkpoint()
+            if self.on_moves_completed is not None:
+                try:
+                    self.on_moves_completed(batch_id, moved)
+                except Exception:
+                    logging.exception("Error in on_moves_completed callback")
+        out.update({"batch_id": batch_id if moved else "", "moved_count": len(moved)})
+        return out
 
     def file_held_3mf_now(self, *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
         """Immediately sort all top-level ``.3mf`` files currently inside the grace hold."""
@@ -1175,6 +1250,13 @@ class SorterService:
         parent_dir = folder_dir.parent
         if parent_dir != watch_dir and is_under_watch_root(parent_dir, watch_dir):
             look_in.append(parent_dir)
+        # Files waiting in Other because no folder took their type yet: once this
+        # folder takes that type, they move here too.
+        default_rel = to_relative_dest(cfg.default_folder, fallback="")
+        if default_rel:
+            other_dir = watch_dir.joinpath(*[p for p in str(default_rel).replace("\\", "/").split("/") if p])
+            if other_dir.is_dir() and other_dir.resolve() not in (folder_dir, *look_in):
+                look_in.append(other_dir.resolve())
         now = time.time()
         plan: list[tuple[Path, RouteDecision, str]] = []
         for base in look_in:
@@ -1429,6 +1511,8 @@ class SorterService:
             except Exception:
                 logging.exception("Could not clean up orphaned staging directories in %s", root)
             migrate_duplicates_folder(root, self.db)
+        slicer_sync.configure(self.paths.data_dir)
+        slicer_sync.flush()
         try:
             self.db.prune_missing_hashes()
         except Exception:
@@ -1663,6 +1747,9 @@ class SorterService:
             self._wake_event.clear()
             if self._stop_event.is_set():
                 break
+            if slicer_sync.has_pending():
+                # Paths moved while a slicer was open are written once it closes.
+                slicer_sync.flush()
             if self.paused or self._first_run_pending():
                 continue
             queued = self._take_due_paths()
@@ -1679,10 +1766,12 @@ class SorterService:
         requeue_unsettled: bool = False,
         bypass_3mf_hold: bool = False,
         on_progress: ProgressCallback | None = None,
+        overrides: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             cfg = self.config
         roots = self.watch_roots()
+        chosen = {str(Path(k)).lower(): v for k, v in (overrides or {}).items()}
         primary = roots[0]
         # In an extra folder (a Desktop, say) only files a rule or file type matches move:
         # shortcuts and other unknown files stay instead of going to "Other".
@@ -1693,7 +1782,6 @@ class SorterService:
         left = 0
         held = 0
         skipped_busy = 0
-        ai_learner: TokenRouteLearner | None = None
 
         total = len(paths_list)
         for index, path in enumerate(paths_list, start=1):
@@ -1722,15 +1810,22 @@ class SorterService:
                 root = base
 
             cand = candidate_from_path(path)
-            decision = (
-                nested_decision
-                if nested
-                else evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
-            )
-            if decision.match_type == "fallback" and root == primary and cfg.ai_auto_route_fallback:
-                if ai_learner is None:
-                    ai_learner = self.get_route_learner()
-                decision = self._append_ml_hint(cand, decision, learner=ai_learner, cfg=cfg)
+            picked = chosen.get(str(path).lower())
+            if picked is not None and not nested:
+                # The person checked this file in the Tidy review: it goes exactly there.
+                decision = RouteDecision(
+                    action="move",
+                    relative_dest=Path(to_relative_dest(picked)) / path.name,
+                    reason=f"You picked {picked.replace(chr(92), ' › ')} in the Tidy review",
+                    matched_rule="Tidy review",
+                    match_type="rule",
+                )
+            else:
+                decision = (
+                    nested_decision
+                    if nested
+                    else evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
+                )
             if decision.action == "ignore":
                 ignored += 1
                 continue
@@ -1740,6 +1835,15 @@ class SorterService:
             if not bypass_3mf_hold and self._is_3mf_held(path, cfg):
                 held += 1
                 continue
+            if not bypass_3mf_hold:
+                slicer = slicer_sync.open_in_running_slicer(path)
+                if slicer:
+                    # The open slicer lists this file as a recent project and would say
+                    # it is missing. It moves once the slicer is closed.
+                    held += 1
+                    if requeue_unsettled:
+                        self._note_busy(path, settle_seconds, f"listed as recent in {slicer}")
+                    continue
 
             try:
                 rec = execute_move(

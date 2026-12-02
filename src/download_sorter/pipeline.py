@@ -1,7 +1,7 @@
 """Unified Sorting Flow trace & Teach-by-Example inference engine.
 
-Wraps :func:`download_sorter.router.evaluate`, :class:`download_sorter.service.SorterService`
-hold rules, and :mod:`download_sorter.learning` AI hints so the Sorting Flow UI, CLI
+Wraps :func:`download_sorter.router.evaluate` and :class:`download_sorter.service.SorterService`
+hold rules so the Sorting Flow UI, CLI
 ``--explain``, Detox batch cleanup, and live watcher always share one source of truth.
 """
 
@@ -95,14 +95,13 @@ class PipelineTrace:
     filename: str
     source_url: str
     winning_step: int  # 0 = idle/empty, 1 = Hold/Ignore, 2 = Priority Rules, 3 = File Types / Fallback
-    outcome: str  # "idle" | "ignore" | "hold" | "move" | "ai" | "leave"
+    outcome: str  # "idle" | "ignore" | "hold" | "move" | "leave"
     decision: RouteDecision
     hold_id: str = ""
     matched_rule_id: str = ""
     shadowed_rule_ids: tuple[str, ...] = ()
     blocked_rules: dict[str, str] = field(default_factory=dict)
     matched_bucket_id: str = ""
-    ai_matched: bool = False
     ai_confidence: float = 0.0
     dest_folder: str = ""
     final_filename: str = ""
@@ -199,8 +198,6 @@ def trace_file(
 
     # Step 1: Ignore Guard or Active .3MF Hold
     decision = evaluate(cand, config, include_trace=True)
-    if service is not None:
-        decision = service._append_ml_hint(cand, decision, cfg=config)
 
     if decision.action == "ignore":
         return PipelineTrace(
@@ -273,21 +270,6 @@ def trace_file(
             dest_folder=dest_folder,
             final_filename=final_name,
             human_reason=f"Moves into {dest_pretty} — {decision.reason}",
-        )
-
-    # Step 3: Offline AI Smart Route
-    if decision.match_type == "ai_smart_route":
-        return PipelineTrace(
-            filename=cand.filename,
-            source_url=cand.source_url,
-            winning_step=3,
-            outcome="ai",
-            decision=decision,
-            blocked_rules=blocked,
-            ai_matched=True,
-            dest_folder=dest_folder,
-            final_filename=final_name,
-            human_reason=f"Classified offline into {dest_pretty} — {decision.reason}",
         )
 
     # Step 3: Built-in File Type Routing or Fallback

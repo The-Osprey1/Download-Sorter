@@ -6,7 +6,6 @@ from collections.abc import Callable, Iterator
 from datetime import datetime
 import functools
 import hashlib
-import json
 import logging
 import os
 from pathlib import Path
@@ -589,41 +588,18 @@ def _move_with_retries(src: Path, dest: Path) -> None:
     raise last_err
 
 
-def sync_slicer_recent_projects(old_path: Path, new_path: Path) -> int:
-    """Update Bambu Studio / OrcaSlicer ``recent_projects`` when a ``.3mf`` is moved."""
-    if sys.platform != "win32":
-        return 0
-    appdata = os.environ.get("APPDATA", "")
-    if not appdata:
-        return 0
-    old_norm = str(old_path.resolve()).lower()
-    new_str = str(new_path.resolve())
-    updated = 0
-    for app_name in ("BambuStudio", "OrcaSlicer"):
-        conf_path = Path(appdata) / app_name / f"{app_name}.conf"
-        if not conf_path.is_file():
-            continue
-        try:
-            data = json.loads(conf_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        recent = data.get("recent_projects")
-        if not isinstance(recent, dict):
-            continue
-        changed = False
-        for key, val in list(recent.items()):
-            if isinstance(val, str) and val.strip() and str(Path(val)).lower() == old_norm:
-                recent[key] = new_str
-                changed = True
-                updated += 1
-        if changed:
-            try:
-                tmp = conf_path.with_suffix(".conf.tmp")
-                tmp.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
-                os.replace(tmp, conf_path)
-            except OSError:
-                pass
-    return updated
+def sync_slicer_recent_projects(old_path: Path, new_path: Path) -> bool:
+    """Tell Bambu Studio / OrcaSlicer that a file in their recent list has moved.
+
+    See ``slicer_sync``: the change is queued and written while the slicer is closed.
+    """
+    try:
+        from download_sorter import slicer_sync
+
+        return slicer_sync.note_move(old_path, new_path)
+    except Exception:  # noqa: BLE001 - must never break a move
+        logging.debug("Slicer recent-projects sync skipped", exc_info=True)
+        return False
 
 
 def execute_move(
@@ -710,8 +686,8 @@ def execute_move(
             )
         except OSError:
             pass
-    if final_dest.suffix.lower() == ".3mf":
-        sync_slicer_recent_projects(src_resolved, final_dest)
+    # Recent lists hold .3mf projects and the .stl/.step/.obj models opened directly.
+    sync_slicer_recent_projects(src_resolved, final_dest)
     return {
         "id": move_id,
         "batch_id": batch_id,
@@ -744,6 +720,7 @@ def _restore_one(record: dict[str, Any]) -> tuple[str, Path | None]:
         return _LOCKED, None
     target = _restored_name(src) if os.path.lexists(src) else src
     _move_with_retries(dest, target)
+    sync_slicer_recent_projects(dest, target)
     return _RESTORED, target
 
 
@@ -1064,6 +1041,7 @@ def resolve_duplicate_replace_old(
 
     existing.parent.mkdir(parents=True, exist_ok=True)
     _move_with_retries(dup, existing)
+    sync_slicer_recent_projects(dup, existing)
     if db is not None:
         db.mark_orphaned_by_dest([str(dup)])
     _invalidate_recent([str(dup)])
@@ -1157,6 +1135,7 @@ def resolve_duplicate_keep_both(
     dest_dir.mkdir(parents=True, exist_ok=True)
     target_dest = _next_available_name(dest_dir / canonical_base)
     _move_with_retries(dup, target_dest)
+    sync_slicer_recent_projects(dup, target_dest)
     if db is not None:
         db.mark_orphaned_by_dest([str(dup)])
     _invalidate_recent([str(dup)])

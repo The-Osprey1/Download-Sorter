@@ -9,6 +9,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **More file types have a folder (`config.py`).** OpenSCAD (`.scad`) and FreeCAD (`.fcstd`) files go to `CAD\OpenSCAD` and `CAD\FreeCAD`; `.heif` photos go to `Images\HEIC`, Photoshop files to `Images\PSD`, and camera raw photos (`.dng`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.raf`, `.orf`, `.rw2`) to `Images\RAW`; `.mpg` and `.mpeg` go to Videos; `.opus` and `.m4b` go to Audio. Before, all of these landed in Other. This applies to new setups and to **Return to Defaults**; a saved setup keeps its own list.
+- **`--explain` reads a real file (`cli.py`).** Give it a path to a file on disk and it uses what that file carries: the website Windows recorded it came from, its size and age, its contents (a `.bin` that is really a PDF) and the words inside a PDF. It also prints **New name** when a rule would rename the file. A bare file name works as before.
+
+### Fixed
+- **Renaming no longer drops the file's extension (`dest.py`).** A rename like `{year}_{stem}` turned `Invoice No.123.pdf` into `2026_Invoice No.123`, with no `.pdf`, because any dot in the new name was taken for an extension; `{stem}` turned `archive.tar.gz` into `archive.tar`. The extension now stays unless the rename writes its own (`{stem}.{ext}`, `{stem}.txt`).
+- **No literal `{acct}` in folder or file names (`router.py`, `dest.py`).** A rule with a pattern that matched by word or website while its pattern found nothing kept the pattern's placeholders, so a file could be renamed `{acct}-statement.pdf` or filed in a folder named `{client}`. Unfilled placeholders are now empty, and the dash or underscore they leave at either end of the name is removed.
+- **iPhone photos and songs without an extension are no longer filed as videos (`router.py`).** HEIC and AVIF photos and M4A songs use the same container as MP4 video, so a `.bin` or extensionless one went to Videos. The container's brand now decides: Images for HEIC and AVIF, Audio for M4A, Videos for MP4, MOV and 3GP.
+- **`--sort-now`, `--file-held` and `--undo` work on the folder you name (`cli.py`).** With the app running, `--sort-now --watch-dir D:\Scans` handed the job to the app, which tidied Downloads instead. With `--watch-dir` or `--data-dir` the command line now does the work itself; `--undo` hands over only when the data folder is the app's own.
+
+## [4.0.0-beta.4] - 2026-11-29
+
+Fixing a wrong sort is now part of Tidy. The review shows where every file goes before anything moves, the files the app is unsure about come first, and every fix can become a rule you can read and change later. Projects group files by a word in their names, and a folder can learn a file type straight from Other.
+
+### Added
+- **Tidy review you can change (`ui/folders/tidy_review.py`, `fixes.py`).** Tidy opens a list of every loose file under the folder it will go to. Nothing moves until you press Tidy. Files the app is unsure about sit at the top under **Check these first**, each with the reason (for example ".nc files can be CNC toolpaths or 3D printer files", or a name that has a word another folder looks for). An unclear type asks once, not once per file. Drag any file onto another folder, or right-click it (or use **Move to…**), to change where it goes. **Looks right** keeps the guess.
+- **Just this file, or always?** After you move a file, the review asks whether to always put files like it there, offering ".nc files", ".nc files from sienci.com" or "files named “statement”". **Always** saves a rule that goes ahead of the built-in sorting, and then offers to move the other files in this tidy that match it.
+- **Move to… in Activity.** Every moved file in Activity has **Move to…** next to Undo. It moves the file (with Undo) and asks the same "Just this file, or always?" question, then offers to move other recent files the new rule matches. The Still in Downloads list uses the same Move to… menu.
+- **Projects (`Config.projects`).** Name a project and give it a word or two, like lamp. Files whose names have one of the words go to `Projects\<name>`, whatever type they are, ahead of every rule. Start one from **Move to… › Add to a new project…** in the Tidy review (it suggests the word most files share and shows which files will go in), or from **Settings › Rules & Projects**. Renaming or removing the project's folder on the Folders screen updates or removes the project.
+- **Settings › Rules & Projects (`ui/rules_page.py`).** Every project and rule as one plain sentence, such as "Put .nc files in CNC", with Change folder (or Change words), Edit… and Delete. Each change shows a message with Undo. Deleting never moves files back.
+- **Teach a folder from Other.** Adding a file type to a folder now also moves the files of that type waiting in Other into it, with Undo. The Everything else page says which type is waiting in Other ("4 .crv files are waiting") and has a button to pick the folder that should get it.
+- **One-time folder repair (`repairs.py`).** Setups edited before the 4.0.0-beta.3 fix lost most type subfolders (Images\PNG, 3D Models\CNC and others), so those files landed loose in the main folder. On the first start of this version the missing subfolders come back and the loose files of those types move into them, with Undo. A type you had moved to another folder on purpose is left alone. It runs once; new installs skip it.
+
+### Changed
+- **Clearer Add to Chrome steps (`ui/chrome_setup_dialog.py`, `ui/chrome_pictures.py`).** The window now shows four numbered steps, one action each, and each names the exact button or switch: go to the Chrome window we opened, click the **Developer mode** switch in the top-right corner, drag the **chrome_extension** folder from File Explorer onto the page, wait for the green check. Next to the steps is a picture of Chrome with that one spot ringed in green. Steps tick themselves off: the first when Chrome opens, Developer mode once Chrome saves it (`chrome_setup.browser_developer_mode_on`), and the last when the extension connects. Buttons on the steps open the Extensions page or the folder again, and **Can't drag it?** shows where Load unpacked is.
+- **A folder page shows what was sorted there lately.** The "Will land here" card made little sense while new downloads are sorted the moment they finish. It now lists the files recently sorted into the folder. When loose files in Downloads would go there, it says "Waiting in Downloads to go here" and lists those instead.
+- **Your own G-Code folder wins over 3D Models.** Using an existing folder that takes a type (for example `Code\G-Code` for .gcode) now takes that type off the built-in place (`3D Models` and `3D Models\G-Code`), so the app stops offering 3D Models for those files. A one-time repair (`repairs.use_own_type_folders`, mark `own-type-folders-1`) fixes setups that already have both, and drops the built-in copy from the list when that folder is not on disk. Files already sorted stay where they are. The type-folder repair also no longer brings back a folder the person already has under another name's parent.
+- **Use my existing folders says what it does.** Its button read "Add folders (16)" though nothing is made or moved. It now reads "Use these 16 folders", and the note says new files will be sorted into the ticked folders and that no folders are made and no files move.
+- **The Picture Guide in Settings uses the same four steps and pictures.** The pictures are now drawn by the app instead of four large screenshots, so they match Chrome's layout and stay sharp at any size.
+
+### Fixed
+- **Running the tests opened real Chrome windows.** The Add to Chrome dialog started on a timer during tests and opened Chrome's Extensions page. Tests now never open Chrome, Explorer or other programs.
+- **The Chrome extension could lose its link to the app after the tests ran on the same PC.** A test registered the Chrome, Edge and Brave host keys against its own temporary folder. The write came from the setup dialog's start-up timer firing after that test ended. Tests now write every registry key (browser hosts, start with Windows, right-click menus) under a throwaway test branch for the whole run, and the run fails if a real key changed.
+- **Put it in, from the Still in Downloads list, failed.** It called a file-move helper that no longer exists. It now uses the same recorded, undoable move as Move to….
+
+- **A rule suggestion shows on the folder it is about.** "You moved 3 files with 'receipt' to Finance\Receipts. Make that automatic?" used to appear on whichever folder page was open. It now shows only on the page of the folder the files went to, and Make it automatic or Not now act on that suggestion.
+
+### Removed
+- **Folder guessing ("Experimental AI").** The app no longer guesses a folder for files that no rule or file type covers. That removes the "Guess from where you moved similar files before" switch on the Everything else page, the Smart Sorting card in Settings (hints, auto-sort, confidence, Smart Scan, Insights and Reset Learned Data), the hint in the Chrome extension, and the filename samples kept for it in `learned_routes.json` (dropped the next time that file is saved). A review found it rarely ran, could be certain from the file type alone (two tax PDFs were enough for it to send every PDF it saw to Taxes), and learned from its own guesses. Unmatched files now always go to Other or stay in Downloads, as you chose. Rule suggestions from files you move by hand, and the keyword picking when scanning your folders, stay. Old settings files that still carry the switches load without them.
+
+## [4.0.0-beta.3] - 2026-11-28
+
+Phase 1 of the v4.0 launch plan: no click lands in an old v3 screen any more, and each feature has one plain name. This beta also adds one-click Add to Chrome and fixes Bambu Studio and OrcaSlicer recent lists after a move.
+
+### Added
+- **Find projects inside (`ui/folders/folders_tab.py`).** A folder's ⋯ menu and its page look for groups of files that belong together (for example several `WolfBracket_*.stl` files) and offer a folder for each. The ticked projects get their own folder and their files move in, as one Undo.
+- **Use my existing folders, on the Folders screen.** Lists the folders already in Downloads (project and bundle folders, and names starting with `_` or `.`, are left out), and adds the ticked ones. Nothing moves.
+- **Sort .zip files by what is inside** is now a switch in Settings › Sorting (it was a hidden setting).
+- A test fails the build if an old feature name comes back in text people see (`tests_v3/test_plain_words.py`).
+- **Add to Chrome, in one click (`chrome_setup.py`, `ui/chrome_setup_dialog.py`).** Settings › Chrome Extension has an **Add to Chrome** button, and the installer has a "Add the Download Sorter extension to Google Chrome" box. One click connects the app to Chrome, Edge and Brave, copies the extension to a fixed folder that never moves when the app is updated (`%LOCALAPPDATA%\download-sorter\chrome_extension`), opens Chrome on its Extensions page and opens File Explorer with the folder selected. Chrome only lets the person add an extension that is not in the Chrome Web Store, so the window then shows the two steps left (turn on Developer mode, drag the folder in) and turns green by itself once the extension connects. `DownloadSorter.exe --setup-chrome` does the same from the command line.
+- The extension now leaves a small "seen" note when it talks to the app, so Settings can say **Connected** instead of only "host registered".
+
+### Changed
+- **First run opens the Folders screen** and offers the folders already in Downloads, instead of the Folder Setup dialog.
+- **One name per feature.** "Clean Up Now" is now **Tidy**, "Detox" is **Old Files**, "Custom Rules" is **Rules**, and the words Sorting Flow, Folder Architecture, Tier, Align and Shift Files are gone from the app. Jargon such as "Naive Bayes & TF-IDF" and "Native Messaging Host" is replaced with plain words.
+- **Tidy Files Inside Folders is always in Settings.** The "Show Advanced Tools" switch only hid that one button, so it is gone.
+- A folder change can now create and fill several folders in one step (`folder_designer.Change.fill_paths`).
+
+### Removed
+- The hidden Sorting Flow screen (`ui/flow/`), the Folder Architecture canvas (`ui/architecture_canvas.py`) and the dialogs only they used: Guided Folder, Folder Setup Studio and Align Preview. About 16,000 lines of app code. Downloads is now scanned once per refresh instead of three times.
+- The "Group multi-file downloads" switch, which changed nothing outside the hidden screen. Use **Find projects inside** instead.
+- Shared helpers moved out of the removed screens into `rule_text.py` (token cleanup and plain-English rule text) and `architecture.scan_existing_folders`.
+
+### Fixed
+- **Bambu Studio and OrcaSlicer keep finding moved files.** The recent-projects update never worked: the slicers end their settings file with an MD5 checksum line, so the file never read as JSON and was skipped. It now reads and writes that format, with a correct checksum, and checks the new file before it replaces the old one. It covers Bambu Studio, Bambu Studio Beta and OrcaSlicer, and every file type in their recent lists (.3mf, .stl, .step and others), not only .3mf. Undo and duplicate handling update the lists too.
+- **No edits while a slicer is open.** A running slicer would overwrite the change when it saves its settings, so updates wait in a queue (kept across restarts) and are written once the slicer closes.
+- **Editing a folder no longer moves other kinds of file somewhere new (`architecture.py`).** The Folders screen showed only 8 of the type subfolders files are sorted into. The first folder edit (adding, renaming or moving any folder) saved the tree without the others, so pictures, CNC files, OBJ meshes, Fusion 360, SolidWorks and 2D drawing files began landing loose in Images, 3D Models and CAD instead of `Images\PNG`, `3D Models\CNC` and the rest. Every type subfolder now shows on the Folders screen and stays put. Found by a new end-to-end test that sorts a wide mix of fake downloads in a throwaway folder (`tests_v3/test_sandbox_sorting_matrix.py`).
+- **Files open in a slicer wait.** While Bambu Studio or OrcaSlicer is open, a new file it lists as a recent project stays in Downloads and moves after the slicer closes.
+
 ## [4.0.0-beta.2] - 2026-11-27
 
 A simpler, single-screen way to design your folders, built from feedback that 4.0.0-beta.1 had too many overlapping panels and too much jargon.

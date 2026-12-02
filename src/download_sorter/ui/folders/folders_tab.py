@@ -21,7 +21,7 @@ from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPalette, QPen
+from PySide6.QtGui import QAction, QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -55,12 +55,14 @@ from PySide6.QtWidgets import (
     QWidgetItem,
 )
 
+from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter.config import Config
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate
 from download_sorter.ui.motion import crossfade_stacked_widget, fade_in, make_vector_icon
 from download_sorter.ui.settings_widgets import MacToggle
 from download_sorter.ui.workers import run_async
+from download_sorter.ui.folders.tidy_review import TidyReviewDialog, folder_menu
 
 ROLE_PATH = Qt.ItemDataRole.UserRole + 1
 
@@ -267,7 +269,7 @@ _TYPE_GLYPH = {
 
 
 class _Tile(QFrame):
-    """A small file card used in "Will land here"."""
+    """A small file card used in "Recently sorted here"."""
 
     def __init__(self, name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -599,53 +601,73 @@ class NameDialog(QDialog):
         return self._check(self.field.text())[0]
 
 
-class TidyReviewDialog(QDialog):
-    """Show where every loose file will go before anything moves."""
+class PickListDialog(QDialog):
+    """A short list of suggestions to tick, with one button that adds the ticked ones."""
 
-    def __init__(self, plan: list[tuple[str, str]], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        title: str,
+        subtitle: str,
+        items: list[tuple[str, str]],
+        verb: str,
+        parent: QWidget | None = None,
+        *,
+        tip: str = "Add the ticked folders",
+        count_text: Callable[[int], str] | None = None,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Tidy Downloads")
+        self.setWindowTitle(title)
         self.resize(520, 460)
         self.setStyleSheet(_STYLE)
+        self._verb = verb
+        self._count_text = count_text
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 16)
         lay.setSpacing(10)
-        n = len(plan)
-        head = QLabel(f"Tidy {n} file{'s' if n != 1 else ''}?", self)
+        head = QLabel(title, self)
         head.setStyleSheet("font-size: 18px; font-weight: 700;")
         lay.addWidget(head)
-        sub = QLabel("Here is where each one goes. You can undo this afterwards.", self)
+        sub = QLabel(subtitle, self)
         sub.setObjectName("Muted")
+        sub.setWordWrap(True)
         lay.addWidget(sub)
-        groups: dict[str, list[str]] = {}
-        for name, dest in plan:
-            groups.setdefault(dest, []).append(name)
         self.list = QListWidget(self)
         self.list.setObjectName("PageList")
-        for dest in sorted(groups, key=str.lower):
-            names = groups[dest]
-            head_item = QListWidgetItem(f"{_crumb(dest)}   ({len(names)})")
-            f = QFont()
-            f.setBold(True)
-            head_item.setFont(f)
-            head_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            self.list.addItem(head_item)
-            for nm in sorted(names, key=str.lower):
-                it = QListWidgetItem(f"     {nm}")
-                it.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                self.list.addItem(it)
+        for label, key in items:
+            it = QListWidgetItem(label)
+            it.setData(Qt.ItemDataRole.UserRole, key)
+            it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked)
+            self.list.addItem(it)
+        self.list.itemChanged.connect(lambda _it: self._sync())
         lay.addWidget(self.list, 1)
         row = QHBoxLayout()
         row.addStretch(1)
-        cancel = _quiet_button("Not now", "Close without moving anything", self)
+        cancel = _quiet_button("Not now", "Close without changing anything", self)
         cancel.clicked.connect(self.reject)
-        go = _quiet_button(f"Tidy {n} file{'s' if n != 1 else ''}", "Move these files now", self, "Primary")
-        go.setEnabled(n > 0)
-        go.setDefault(True)
-        go.clicked.connect(self.accept)
+        self.go = _quiet_button(verb, tip, self, "Primary")
+        self.go.setDefault(True)
+        self.go.clicked.connect(self.accept)
         row.addWidget(cancel)
-        row.addWidget(go)
+        row.addWidget(self.go)
         lay.addLayout(row)
+        self._sync()
+
+    def _sync(self) -> None:
+        n = len(self.chosen())
+        self.go.setEnabled(n > 0)
+        if self._count_text is not None:
+            self.go.setText(self._count_text(n) if n else self._verb)
+        else:
+            self.go.setText(f"{self._verb} ({n})" if n else self._verb)
+
+    def chosen(self) -> list[str]:
+        out: list[str] = []
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.checkState() == Qt.CheckState.Checked:
+                out.append(str(it.data(Qt.ItemDataRole.UserRole)))
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -698,7 +720,8 @@ class _FolderPage(QWidget):
         head.addLayout(title_col, 1)
         lay.addLayout(head)
 
-        # Smart hint
+        # "You moved N files here. Make that automatic?" for this folder only
+        self._hint_key = ""
         self.hint, hint_lay = _card(body, "HintNote")
         self.hint_text = QLabel("", self.hint)
         self.hint_text.setWordWrap(True)
@@ -706,9 +729,9 @@ class _FolderPage(QWidget):
         hint_row = QHBoxLayout()
         hint_row.addStretch(1)
         self.hint_no = _quiet_button("Not now", "Hide this suggestion", self.hint)
-        self.hint_no.clicked.connect(lambda: self.tab.action_requested.emit("dismiss_suggestion", ""))
+        self.hint_no.clicked.connect(lambda: self.tab.action_requested.emit("dismiss_suggestion", self._hint_key))
         self.hint_yes = _quiet_button("Make it automatic", "Add this as a rule", self.hint, "Primary")
-        self.hint_yes.clicked.connect(lambda: self.tab.action_requested.emit("accept_suggestion", ""))
+        self.hint_yes.clicked.connect(lambda: self.tab.action_requested.emit("accept_suggestion", self._hint_key))
         hint_row.addWidget(self.hint_no)
         hint_row.addWidget(self.hint_yes)
         hint_lay.addLayout(hint_row)
@@ -758,7 +781,7 @@ class _FolderPage(QWidget):
         # Will land here
         self.land_card, land_lay = _card(body)
         land_head = QHBoxLayout()
-        self.land_title = QLabel("Will land here", self.land_card)
+        self.land_title = QLabel("Recently sorted here", self.land_card)
         self.land_title.setObjectName("CardTitle")
         land_head.addWidget(self.land_title)
         land_head.addStretch(1)
@@ -769,7 +792,8 @@ class _FolderPage(QWidget):
         self.tiles_host = QWidget(self.land_card)
         self.tiles = FlowLayout(self.tiles_host, spacing=8)
         land_lay.addWidget(self.tiles_host)
-        self.land_empty = QLabel("Nothing in Downloads matches yet.", self.land_card)
+        self.land_empty = QLabel("Nothing sorted here yet.", self.land_card)
+        self.land_empty.setWordWrap(True)
         self.land_empty.setObjectName("Muted")
         land_lay.addWidget(self.land_empty)
         lay.addWidget(self.land_card)
@@ -812,7 +836,7 @@ class _FolderPage(QWidget):
         btn_show = _quiet_button("Show in File Explorer", "Open this folder", self.more)
         btn_show.clicked.connect(lambda: self.tab.action_requested.emit("tree:open_explorer", self.path))
         btn_proj = _quiet_button("Find projects inside", "Group project files that belong together", self.more)
-        btn_proj.clicked.connect(lambda: self.tab.action_requested.emit("detect_projects", self.path))
+        btn_proj.clicked.connect(lambda: self.tab.find_projects(self.path))
         btn_rm = _quiet_button("Remove folder…", "Remove this folder. Files inside are kept", self.more, "Danger")
         btn_rm.clicked.connect(lambda: self.tab.remove_folder(self.path))
         for b in (btn_skip, btn_adv, btn_show, btn_proj, btn_rm):
@@ -1036,7 +1060,7 @@ class _FolderPage(QWidget):
         raw = self._ask("Add a website", "Files downloaded from this website land here (like irs.gov):")
         if not raw:
             return
-        from download_sorter.ui.flow.folder_builder import normalize_domain_tokens
+        from download_sorter.rule_text import registrable_domain_tokens as normalize_domain_tokens
 
         c = self._cues()
         c.domains = [*c.domains, *[d for d in normalize_domain_tokens(raw.split(",")) if d not in c.domains]]
@@ -1152,19 +1176,31 @@ class _FolderPage(QWidget):
         if not self.path:
             return
         landing, clash = self.tab.preview_for(self.path)
+        # Files waiting in Downloads come first. With nothing waiting, show what was
+        # sorted here lately, since new downloads are moved the moment they arrive.
+        recent = self.tab.recently_sorted(self.path)
+        shown = landing if landing else recent
         _clear_layout(self.tiles)
-        for name in landing[:12]:
+        for name in shown[:12]:
             self.tiles.addWidget(_Tile(name, self.tiles_host))
-        more = len(landing) - 12
+        more = len(shown) - 12
         if more > 0:
             lbl = QLabel(f"+{more} more", self.tiles_host)
             lbl.setObjectName("Muted")
             lbl.setMinimumHeight(74)
             self.tiles.addWidget(lbl)
         n = len(landing)
-        self.land_title.setText(f"Will land here  ·  {n}" if n else "Will land here")
-        self.land_empty.setVisible(n == 0)
-        self.tiles_host.setVisible(n > 0)
+        auto = self.tab.sorts_on_its_own()
+        if n:
+            self.land_title.setText(f"Waiting in Downloads to go here  ·  {n}")
+        else:
+            self.land_title.setText("Recently sorted here")
+        if auto:
+            self.land_empty.setText("Nothing sorted here yet. New downloads that fit go here as soon as they finish.")
+        else:
+            self.land_empty.setText("Nothing sorted here yet. Sorting is paused, so new downloads wait for Tidy.")
+        self.land_empty.setVisible(not shown)
+        self.tiles_host.setVisible(bool(shown))
         inside = self.tab.files_inside(self.path)
         self.inside_label.setText(f"{inside} file{'s' if inside != 1 else ''} already inside" if inside else "")
         if clash:
@@ -1195,9 +1231,16 @@ class _FolderPage(QWidget):
         else:
             self.stray.hide()
 
-    def set_hint(self, suggestion: dict | None) -> None:
-        if suggestion:
-            self.hint_text.setText(f"{suggestion.get('summary', '')}. Make that automatic?")
+    def set_hints(self, suggestions: list[dict]) -> None:
+        """Show the first learned suggestion that moves files into this folder."""
+        here = fd.norm_path(self.path).lower()
+        mine = next(
+            (s for s in suggestions if here and fd.norm_path(str(s.get("destination") or "")).lower() == here),
+            None,
+        )
+        self._hint_key = str(mine.get("key") or "") if mine else ""
+        if mine:
+            self.hint_text.setText(f"{mine.get('summary', '')}. Make that automatic?")
             self.hint.show()
         else:
             self.hint.hide()
@@ -1228,30 +1271,62 @@ class _OtherPage(QWidget):
         cl.addWidget(self.r_leave)
         self.r_other.toggled.connect(lambda on: on and self._set_mode("other"))
         self.r_leave.toggled.connect(lambda on: on and self._set_mode("leave"))
-        guess_row = QHBoxLayout()
-        guess_lbl = QLabel("Guess from where you moved similar files before", card)
-        guess_lbl.setWordWrap(True)
-        guess_row.addWidget(guess_lbl, 1)
-        self.guess = MacToggle("", card)
-        self.guess.setAccessibleName("Guess from where you moved similar files before")
-        self.guess.setToolTip("Uses only what you did on this computer")
-        self.guess.clicked.connect(self._set_guess)
-        guess_row.addWidget(self.guess)
-        cl.addLayout(guess_row)
         lay.addWidget(card)
         self.count = QLabel("", self)
         self.count.setObjectName("Muted")
         lay.addWidget(self.count)
+        # Teach a folder a type straight from Other: the waiting files move with it.
+        self.teach_card, tl = _card(self, "ClashNote")
+        self.teach_text = QLabel("", self.teach_card)
+        self.teach_text.setWordWrap(True)
+        tl.addWidget(self.teach_text)
+        teach_row = QHBoxLayout()
+        self.teach_pick = _quiet_button("Choose a folder…", "Pick the folder that should get these files", self.teach_card)
+        self.teach_pick.clicked.connect(self._pick_teach_folder)
+        teach_row.addWidget(self.teach_pick)
+        teach_row.addStretch(1)
+        tl.addLayout(teach_row)
+        self.teach_card.hide()
+        self._teach_ext = ""
+        lay.addWidget(self.teach_card)
         lay.addStretch(1)
 
+    def _refresh_teach(self) -> None:
+        waiting = self.tab.other_types()
+        ext, n = max(waiting.items(), key=lambda kv: kv[1]) if waiting else ("", 0)
+        self._teach_ext = ext
+        self.teach_card.setVisible(bool(ext) and n >= 1)
+        if ext:
+            self.teach_text.setText(
+                f"{n} {ext} file{'s are' if n != 1 else ' is'} waiting in Other because no folder takes {ext} yet. "
+                f"Which folder should get {ext} files? They move there right away, with Undo."
+            )
+            self.teach_pick.setText(f"Send {ext} files to…")
+
+    def _pick_teach_folder(self) -> None:
+        ext = self._teach_ext
+        if not ext:
+            return
+        other = fd.norm_path(self.tab.config().default_folder).lower()
+        folders = [f for f in self.tab.move_targets() if f.lower() != other]
+
+        def _go(dest: str) -> None:
+            cues = fd.folder_cues(self.tab.config(), dest)
+            if ext in cues.extensions:
+                return
+            cues.extensions = [*cues.extensions, ext]
+            self.tab.apply(lambda cfg: fd.set_cues(cfg, dest, cues))
+
+        folder_menu(self, folders, "", _go).exec(self.teach_pick.mapToGlobal(self.teach_pick.rect().bottomLeft()))
+
     def refresh(self) -> None:
+        self._refresh_teach()
         cfg = self.tab.config()
-        for b in (self.r_other, self.r_leave, self.guess):
+        for b in (self.r_other, self.r_leave):
             b.blockSignals(True)
         self.r_other.setChecked(cfg.fallback_mode == "other")
         self.r_leave.setChecked(cfg.fallback_mode == "leave")
-        self.guess.setChecked(bool(cfg.ai_auto_route_fallback))
-        for b in (self.r_other, self.r_leave, self.guess):
+        for b in (self.r_other, self.r_leave):
             b.blockSignals(False)
         n = self.tab.fallback_count()
         self.count.setText(f"{n} file{'s' if n != 1 else ''} in Downloads would go here right now." if n else "")
@@ -1262,11 +1337,6 @@ class _OtherPage(QWidget):
             return
         cfg.fallback_mode = mode
         self.tab.commit(cfg, "Everything else: " + ("put in “Other”" if mode == "other" else "left in Downloads"))
-
-    def _set_guess(self, on: bool) -> None:
-        cfg = copy.deepcopy(self.tab.config())
-        cfg.ai_auto_route_fallback = bool(on)
-        self.tab.commit(cfg, "Guessing is on" if on else "Guessing is off")
 
 
 class _ListPage(QWidget):
@@ -1380,7 +1450,8 @@ class _WaitingPage(_ListPage):
         self.hold.setChecked(bool(cfg.hold_3mf_enabled))
         self.hold.blockSignals(False)
         self.sub.setText(
-            f"3D print files wait in Downloads for {cfg.hold_3mf_days} days so your slicer can still find them."
+            f"3D print files wait in Downloads for {cfg.hold_3mf_days} days so your slicer can still find them. "
+            "When a file moves, Bambu Studio and OrcaSlicer are told where it went."
         )
         self.paths = list(paths)
         self.list.clear()
@@ -1421,9 +1492,9 @@ class _EmptyPage(QWidget):
         row = QHBoxLayout()
         row.addStretch(1)
         self.b_start = _quiet_button(
-            "Use my existing folders", "Add the folders already in your Downloads to this list", self, "Primary"
+            "Use my existing folders", "Sort into the folders already in your Downloads", self, "Primary"
         )
-        self.b_start.clicked.connect(lambda: tab.action_requested.emit("tree_tool:scan_folders", ""))
+        self.b_start.clicked.connect(lambda: tab.use_existing_folders())
         self.b_new = _quiet_button("New folder", "Make an empty folder", self)
         self.b_new.clicked.connect(lambda: tab.new_folder(""))
         row.addWidget(self.b_new)
@@ -1453,6 +1524,8 @@ class FoldersTab(QWidget):
     disk_change_requested = Signal(object)  # folder_designer.Change
     notice = Signal(str, object)  # (message, undo callable or None)
     tidy_requested = Signal()
+    tidy_plan_requested = Signal(object)  # {file path: folder} checked in the Tidy review
+    refile_requested = Signal(object, str, str)  # ([paths], folder, original folder)
     _scan_ready = Signal(object)
 
     def __init__(
@@ -1467,7 +1540,9 @@ class FoldersTab(QWidget):
         self._run_service_action = run_service_action
         self._loose: list[FileCandidate] = []
         self._inside_counts: dict[str, int] = {}
+        self._recent: dict[str, list[str]] = {}
         self._strays: dict[str, int] = {}
+        self._other_types: dict[str, int] = {}
         self._missing: set[str] = set()
         self._scanned = False
         self._decisions: list[tuple[FileCandidate, RouteDecision]] = []
@@ -1478,7 +1553,7 @@ class FoldersTab(QWidget):
         self._page = PAGE_EMPTY
         self._scan_running = False
         self._scan_again = False
-        self._suggestion: dict | None = None
+        self._suggestions: list[dict] = []
         self.last_undo: Callable[[], None] | None = None
         self.setStyleSheet(_STYLE)
 
@@ -1713,7 +1788,7 @@ class FoldersTab(QWidget):
         """Save ``cfg`` and show ``message`` with Undo."""
         before = copy.deepcopy(self.service.config)
         self.config_committed.emit(cfg)
-        has_disk = bool(change and (change.disk_moves or change.disk_removals or change.fill_path))
+        has_disk = bool(change and (change.disk_moves or change.disk_removals or change.all_fill_paths()))
         if has_disk:
             self.disk_change_requested.emit(change)
 
@@ -1763,6 +1838,18 @@ class FoldersTab(QWidget):
             counts: dict[str, int] = {}
             strays: dict[str, int] = {}
             missing: set[str] = set()
+            other_types: dict[str, int] = {}
+            try:
+                other_parts = [x for x in fd.norm_path(cfg.default_folder).split("\\") if x]
+                other_dir = root.joinpath(*other_parts) if other_parts else None
+                if other_dir is not None and other_dir.is_dir():
+                    for e in os.scandir(other_dir):
+                        if e.is_file() and not e.name.startswith("."):
+                            ext = Path(e.name).suffix.lower()
+                            if ext:
+                                other_types[ext] = other_types.get(ext, 0) + 1
+            except OSError:
+                pass
             try:
                 if root.is_dir():
                     for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
@@ -1803,13 +1890,29 @@ class FoldersTab(QWidget):
                 waiting = svc.list_held_3mf()
             except Exception:  # noqa: BLE001
                 waiting = []
+            recent: dict[str, list[str]] = {}
+            try:
+                root_r = root.resolve()
+                for rec in svc.db.list_active_moves(limit=400):
+                    dest = Path(str(rec.get("dest_path") or ""))
+                    try:
+                        rel = str(dest.parent.resolve().relative_to(root_r)).replace("/", "\\").lower()
+                    except (OSError, ValueError):
+                        continue
+                    names = recent.setdefault(rel, [])
+                    if dest.name not in names and len(names) < 24:
+                        names.append(dest.name)
+            except Exception:  # noqa: BLE001 - history is a nice-to-have here
+                recent = {}
             return {
+                "recent": recent,
                 "loose": loose,
                 "counts": counts,
                 "dupes": dupes,
                 "waiting": waiting,
                 "strays": strays,
                 "missing": missing,
+                "other_types": other_types,
             }
 
         def _err(_msg: str) -> None:
@@ -1821,7 +1924,9 @@ class FoldersTab(QWidget):
         self._scan_running = False
         self._loose = list(state.get("loose", []))
         self._inside_counts = dict(state.get("counts", {}))
+        self._recent = {k: list(v) for k, v in dict(state.get("recent", {})).items()}
         self._strays = dict(state.get("strays", {}))
+        self._other_types = dict(state.get("other_types", {}))
         self._missing = set(state.get("missing", set()))
         self._scanned = True
         self._dupes = list(state.get("dupes", []))
@@ -1897,6 +2002,24 @@ class FoldersTab(QWidget):
             host = (cand.source_url or "").lower()
             return any(k.lower() in name for k in cues.keywords) or any(d in host for d in cues.domains)
         return True
+
+    def other_types(self) -> dict[str, int]:
+        """File types sitting in Other that no folder takes, with how many of each."""
+        cfg = self.config()
+        out: dict[str, int] = {}
+        for ext, n in self._other_types.items():
+            dec = evaluate(FileCandidate(filename=f"x{ext}"), cfg, include_trace=False)
+            if dec.match_type == "fallback":
+                out[ext] = n
+        return out
+
+    def recently_sorted(self, path: str) -> list[str]:
+        """Names of files the app recently moved into ``path`` (newest first)."""
+        return list(self._recent.get(fd.norm_path(path).lower(), []))
+
+    def sorts_on_its_own(self) -> bool:
+        """True when new downloads are sorted as they arrive, so nothing waits for Tidy."""
+        return not self.config().paused
 
     def files_inside(self, path: str) -> int:
         return int(self._inside_counts.get(fd.norm_path(path).lower(), 0))
@@ -1990,7 +2113,7 @@ class FoldersTab(QWidget):
     def _refresh_page(self) -> None:
         if self._page == PAGE_FOLDER and self._selected:
             self.page_folder.show_folder(self._selected)
-            self.page_folder.set_hint(self._suggestion)
+            self.page_folder.set_hints(self._suggestions)
             key = fd.norm_path(self._selected).lower()
             self.page_folder.set_strays(
                 int(self._strays.get(key, 0)), self._scanned and key in self._missing
@@ -2038,10 +2161,10 @@ class FoldersTab(QWidget):
         self._selected = str(current.data(0, ROLE_PATH) or "")
         self.show_page(PAGE_FOLDER)
 
-    def set_suggestion(self, suggestion: dict | None) -> None:
-        self._suggestion = suggestion
+    def set_suggestions(self, suggestions: list[dict]) -> None:
+        self._suggestions = list(suggestions)
         if self._page == PAGE_FOLDER:
-            self.page_folder.set_hint(suggestion)
+            self.page_folder.set_hints(self._suggestions)
 
     def set_watch_label(self, _label: str) -> None:  # kept for parity with the Sorting Flow tab
         self.scan_disk()
@@ -2098,6 +2221,85 @@ class FoldersTab(QWidget):
 
     def move_folder(self, src: str, target: str) -> None:
         self.apply(lambda cfg: fd.move_folder(cfg, src, target))
+
+    def find_projects(self, path: str) -> None:
+        """Look inside a folder for groups of files that belong together and offer a folder for each."""
+        from download_sorter.project_detect import detect_projects_in_folder
+
+        folder = self.service.watch_root.joinpath(*fd.norm_path(path).split("\\"))
+        leaf = fd.norm_path(path).split("\\")[-1]
+        if not folder.is_dir():
+            self.notice.emit(f"“{leaf}” has no files on disk yet.", None)
+            return
+        taken = {n.name.lower() for a in [fd.working_architecture(self.config())] for n in a.nodes}
+
+        def _work() -> list[Any]:
+            found = detect_projects_in_folder(folder, min_files=3, exclude_subdirs=taken)
+            return found or detect_projects_in_folder(folder, min_files=2, exclude_subdirs=taken)
+
+        def _done(found: list[Any]) -> None:
+            found = [p for p in found if p.name.lower() not in taken]
+            if not found:
+                self.notice.emit(f"No groups of related files found in “{leaf}”.", None)
+                return
+            items = []
+            for p in found:
+                sample = ", ".join(p.sample_files[:2])
+                items.append((f"{p.name}   ·   {p.file_count} files   ·   e.g. {sample}", p.name))
+            dlg = PickListDialog(
+                f"Projects in {leaf}",
+                "Each ticked project gets its own folder, and its files move in. You can undo this.",
+                items,
+                "Add folders",
+                parent=self,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            chosen = set(dlg.chosen())
+            picks = [(p.name, list(p.keywords), list(p.extensions)) for p in found if p.name in chosen]
+            if self.apply(lambda cfg: fd.add_project_folders(cfg, path, picks)):
+                self.show_page(PAGE_FOLDER)
+
+        run_async(_work, _done, lambda err: self.notice.emit(f"Could not look inside “{leaf}”: {err}", None), parent=self)
+
+    def use_existing_folders(self, when_none: str = "") -> None:
+        """Offer the folders already in Downloads as sorting folders. Nothing moves.
+
+        ``when_none`` replaces the message shown when there is nothing new to offer.
+        """
+        from download_sorter.architecture import scan_existing_folders
+
+        root = self.service.watch_root
+
+        def _done(res: dict[str, Any]) -> None:
+            scanned = res["architecture"]
+            new = fd.new_folders_in(self.config(), scanned)
+            if not new:
+                self.notice.emit(when_none or "Every folder in your Downloads is already listed here.", None)
+                return
+            dlg = PickListDialog(
+                "Use my existing folders",
+                "These folders are already in your Downloads. New files will be sorted into the ticked ones. "
+                "No folders are made and no files move.",
+                [(_crumb(p), p) for p in new],
+                "Use these folders",
+                parent=self,
+                tip="Sort new files into the ticked folders you already have",
+                count_text=lambda n: "Use this folder" if n == 1 else f"Use these {n} folders",
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            chosen = dlg.chosen()
+            if self.apply(lambda cfg: fd.adopt_existing_folders(cfg, scanned, chosen)):
+                self._selected = chosen[0]
+                self.show_page(PAGE_FOLDER)
+
+        run_async(
+            lambda: scan_existing_folders(root),
+            _done,
+            lambda err: self.notice.emit(f"Could not read your Downloads: {err}", None),
+            parent=self,
+        )
 
     def new_folder(self, parent_path: str = "") -> None:
         arch = fd.working_architecture(self.config())
@@ -2186,7 +2388,7 @@ class FoldersTab(QWidget):
             act.triggered.connect(lambda _=False, t=tgt: self._confirm_merge(path, t))
         merge_menu.setEnabled(bool(merges))
         menu.addSeparator()
-        menu.addAction("Find projects inside").triggered.connect(lambda: self.action_requested.emit("detect_projects", path))
+        menu.addAction("Find projects inside").triggered.connect(lambda: self.find_projects(path))
         menu.addAction("Show in File Explorer").triggered.connect(lambda: self.action_requested.emit("tree:open_explorer", path))
         menu.addSeparator()
         menu.addAction(make_vector_icon("trash", "#FF453A", 14), f"Remove “{_elide(leaf, 24)}”…").triggered.connect(
@@ -2257,13 +2459,52 @@ class FoldersTab(QWidget):
             if d.action == "move" and self._dest_folder(d)
         ]
 
+    def move_targets(self) -> list[str]:
+        """Every folder a file can be moved to, in tree order."""
+        cfg = self.config()
+        arch = fd.working_architecture(cfg)
+        out = {fd.path_of(arch, n).lower(): fd.path_of(arch, n) for n in arch.nodes}
+        other = fd.norm_path(cfg.default_folder)
+        if other and cfg.fallback_mode == "other":
+            out.setdefault(other.lower(), other)
+        return sorted(out.values(), key=str.lower)
+
+    def review_plan(self) -> list[fixes.PlanItem]:
+        return fixes.build_plan(self._route_all(), self.config())
+
+    def save_fix_rule(self, opt: fixes.RuleOption, dest: str) -> str:
+        """Save a rule made from a fix. Returns a problem to show, or ""."""
+        try:
+            cfg, rule = fixes.add_fix_rule(copy.deepcopy(self.config()), opt, dest)
+        except fixes.FixError as exc:
+            return str(exc)
+        self.commit(cfg, f"Rule saved: {fixes.rule_sentence(rule)}")
+        return ""
+
+    def save_project(self, name: str, words: list[str]) -> str:
+        """Make a project. Returns a problem to show, or ""."""
+        try:
+            cfg, project = fixes.add_project(copy.deepcopy(self.config()), name, words)
+        except fixes.FixError as exc:
+            return str(exc)
+        self.commit(cfg, f"Made the {project.name} project")
+        return ""
+
     def review_and_tidy(self) -> None:
-        plan = self.planned_moves()
-        if not plan:
+        items = self.review_plan()
+        if not items:
             return
-        dlg = TidyReviewDialog(plan, self)
+        dlg = TidyReviewDialog(
+            items,
+            self,
+            folders=self.move_targets(),
+            save_rule=self.save_fix_rule,
+            save_project=self.save_project,
+        )
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.tidy_requested.emit()
+            self.tidy_plan_requested.emit(dlg.plan())
+        else:
+            QTimer.singleShot(0, self.refresh)
 
     def _open_tray_menu(self, pos: QPoint) -> None:
         item = self.tray_list.itemAt(pos)
@@ -2273,16 +2514,13 @@ class FoldersTab(QWidget):
     def _open_tray_menu_for(self, item: QListWidgetItem, global_pos: QPoint | None = None) -> None:
         raw = str(item.data(ROLE_PATH) or "")
         path = Path(raw)
-        arch = fd.working_architecture(self.config())
-        folders = sorted((fd.path_of(arch, n) for n in arch.nodes), key=str.lower)
+        folders = self.move_targets()
         if not folders:
             return
-        menu = QMenu(self)
-        once = menu.addMenu("Put it in")
-        teach = menu.addMenu("Always put files like this in")
-        for f in folders:
-            once.addAction(_crumb(f)).triggered.connect(lambda _=False, d=f: self._move_once(path, d))
-            teach.addAction(_crumb(f)).triggered.connect(lambda _=False, d=f: self._teach(path, d))
+        dec = next((d for c, d in self._route_all() if str(c.path) == raw), None)
+        now = self._dest_folder(dec) if dec is not None else ""
+        menu = folder_menu(self, folders, now, lambda d: self.refile_requested.emit([path], d, now))
+        menu.setTitle("Move to")
         menu.exec(global_pos or self.tray_list.mapToGlobal(self.tray_list.visualItemRect(item).bottomLeft()))
 
     def _move_once(self, path: Path, dest: str) -> None:

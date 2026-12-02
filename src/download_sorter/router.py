@@ -68,6 +68,27 @@ _MIME_BY_EXT: dict[str, str] = {
 }
 
 
+_FTYP_BRAND_EXTS: dict[bytes, str] = {
+    b"qt  ": ".mov",
+    b"heic": ".heic",
+    b"heix": ".heic",
+    b"heim": ".heic",
+    b"heis": ".heic",
+    b"hevc": ".heic",
+    b"hevx": ".heic",
+    b"mif1": ".heic",
+    b"msf1": ".heic",
+    b"avif": ".avif",
+    b"avis": ".avif",
+    b"M4A ": ".m4a",
+    b"M4B ": ".m4a",
+    b"3gp4": ".3gp",
+    b"3gp5": ".3gp",
+    b"3gp6": ".3gp",
+    b"3g2a": ".3gp",
+}
+
+
 def sniff_magic_extension(path: Path | None) -> str:
     """Detect common file extensions from magic bytes and ZIP container structure."""
     if path is None:
@@ -98,9 +119,9 @@ def sniff_magic_extension(path: Path | None) -> str:
         if fourcc == b"AVI ":
             return ".avi"
     if len(head) >= 12 and head[4:8] == b"ftyp":
-        if head[8:12] == b"qt  ":
-            return ".mov"
-        return ".mp4"
+        # The brand after "ftyp" says what the container holds: iPhone photos
+        # (HEIC) and AVIF images use the same box as MP4 video, as do M4A songs.
+        return _FTYP_BRAND_EXTS.get(head[8:12], ".mp4")
     if head.startswith(b"ID3") or (
         len(head) >= 4
         and head[0] == 0xFF
@@ -556,6 +577,17 @@ def _keyword_matches(filename: str, keyword: str) -> bool:
     return False
 
 
+def name_has_word(filename: str, word: str) -> bool:
+    """True when ``filename`` holds ``word`` the way a rule's filename words match."""
+    return _keyword_matches(filename, word)
+
+
+def rule_matches_file(rule: Rule, filename: str, source_url: str = "") -> bool:
+    """True when ``rule`` would match a file with this name and source website."""
+    ok, _detail = _evaluate_rule(rule, FileCandidate(filename=filename, source_url=source_url or ""))
+    return ok
+
+
 def rule_specificity_score(rule: Rule) -> int:
     """Score a rule by how specific its conditions are (higher = narrower/more specific)."""
     score = 0
@@ -669,9 +701,17 @@ def _evaluate_rule(
 
     if rule.regex_pattern:
         try:
-            rm = re.search(rule.regex_pattern, candidate.stem, flags=re.IGNORECASE)
+            compiled = re.compile(rule.regex_pattern, flags=re.IGNORECASE)
+            rm = compiled.search(candidate.stem)
         except re.error:
+            compiled = None
             rm = None
+        if captured_groups is not None and compiled is not None:
+            # Every named group starts empty, so a rule that matched by keyword or
+            # website while its pattern did not (or an optional group that took
+            # nothing) never leaves a literal "{acct}" in the folder or file name.
+            for group_name in compiled.groupindex:
+                captured_groups.setdefault(group_name, "")
         if rm:
             if captured_groups is not None:
                 captured_groups.update({k: v for k, v in rm.groupdict().items() if v})
@@ -1074,6 +1114,25 @@ def evaluate(candidate: FileCandidate, config: Config, *, include_trace: bool = 
         if any("{exif_" in t for t in templates) and candidate.path is not None:
             return read_exif_date(candidate.path)
         return None
+
+    # Step 1.5: Projects come first. A file whose name holds a project word goes to
+    # that project, whatever its type.
+    for project in getattr(config, "projects", ()) or ():
+        if not project.enabled:
+            continue
+        word = next((k for k in project.keywords if _keyword_matches(candidate.filename, k)), "")
+        if word:
+            detail = f"Name has “{word}”"
+            if include_trace:
+                trace.append(RouteStep("Projects", project.name, True, detail))
+            return RouteDecision(
+                action="move",
+                relative_dest=Path(to_relative_dest(project.folder)) / candidate.filename,
+                reason=f"Project “{project.name}”: {detail.lower()}",
+                matched_rule=f"Project: {project.name}",
+                match_type="rule",
+                trace=trace,
+            )
 
     # Step 2: Explicit Ordered User Rules (First Match Wins)
     for idx, rule in enumerate(config.rules, start=1):

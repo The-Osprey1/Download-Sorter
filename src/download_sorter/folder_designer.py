@@ -71,6 +71,13 @@ class Change:
     selected_path: str = ""
     # A folder to create on disk and fill with the loose files that now belong in it.
     fill_path: str = ""
+    # More folders to create and fill the same way (for example new project folders).
+    fill_paths: list[str] = field(default_factory=list)
+
+    def all_fill_paths(self) -> list[str]:
+        out = [self.fill_path] if self.fill_path else []
+        out += [p for p in self.fill_paths if p and p not in out]
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -92,8 +99,9 @@ def _under(path: str, prefix: str) -> bool:
 def working_architecture(cfg: Config) -> FolderArchitecture:
     """Return the folder tree for ``cfg``, with a folder for every rule destination."""
     arch = architecture_from_config(cfg)
-    for rule in cfg.rules:
-        dest = norm_path(rule.destination)
+    dests = [rule.destination for rule in cfg.rules] + [p.folder for p in getattr(cfg, "projects", [])]
+    for raw in dests:
+        dest = norm_path(raw)
         if dest and find_node(arch, dest) is None:
             arch.ensure_path_chain(dest, is_custom=True)
     return arch
@@ -538,6 +546,7 @@ def remove_folder(cfg: Config, path: str) -> Change:
     work.rules = [
         r for r in work.rules if str(r.id).startswith(GENERATED_PREFIX) or not _under(r.destination, old_path)
     ]
+    work.projects = [p for p in work.projects if not _under(p.folder, old_path)]
     out = _compile(arch, work)
     out.category_map = {e: d for e, d in out.category_map.items() if not _under(d, old_path)}
     where = parent_path.split("\\")[-1] if parent_path else "Downloads"
@@ -549,10 +558,70 @@ def remove_folder(cfg: Config, path: str) -> Change:
     )
 
 
+def add_project_folders(cfg: Config, parent_path: str, projects: list[tuple[str, list[str], list[str]]]) -> Change:
+    """Add one folder per found project inside ``parent_path`` and fill each with its files.
+
+    ``projects`` holds ``(name, keywords, extensions)``. A name already used is skipped.
+    """
+    added: list[str] = []
+    for name, keywords, extensions in projects:
+        try:
+            step = add_folder(cfg, name, parent_path, FolderCues(extensions=list(extensions), keywords=list(keywords)))
+        except DesignerError:
+            continue
+        cfg = step.config
+        added.append(step.selected_path)
+    if not added:
+        return Change(cfg, "No change")
+    leaf = norm_path(parent_path).split("\\")[-1] or "Downloads"
+    noun = "folder" if len(added) == 1 else "folders"
+    return Change(cfg, f"Added {len(added)} project {noun} in “{leaf}”", selected_path=parent_path, fill_paths=added)
+
+
+def new_folders_in(cfg: Config, scanned: FolderArchitecture) -> list[str]:
+    """Paths in ``scanned`` (folders found on disk) that the settings do not list yet."""
+    have = {path_of(a, n).lower() for a in [working_architecture(cfg)] for n in a.nodes}
+    out: list[str] = []
+    for node in sorted(scanned.nodes, key=lambda n: (n.tier, scanned.node_relative_path(n.id).lower())):
+        path = norm_path(scanned.node_relative_path(node.id))
+        if path and path.lower() not in have:
+            out.append(path)
+    return out
+
+
+def adopt_existing_folders(cfg: Config, scanned: FolderArchitecture, chosen: list[str]) -> Change:
+    """Add the chosen folders found on disk (and the folders above them) to the settings."""
+    from download_sorter.architecture import merge_architectures
+
+    wanted = {norm_path(p).lower() for p in chosen if p}
+    keep: set[str] = set()
+    for node in scanned.nodes:
+        path = norm_path(scanned.node_relative_path(node.id)).lower()
+        if any(path == w or w.startswith(path + "\\") for w in wanted):
+            keep.add(node.id)
+    picked = scanned.clone()
+    picked.nodes = [n for n in picked.nodes if n.id in keep]
+    if not picked.nodes:
+        return Change(cfg, "No change")
+    count = len(new_folders_in(cfg, picked))
+    if not count:
+        return Change(cfg, "No change")
+    merged = merge_architectures(working_architecture(cfg), picked)
+    # A type folder of the person's own (Code\\G-Code) becomes the only home for its
+    # types, so the built-in place (3D Models) stops offering them.
+    from download_sorter.repairs import prefer_own_type_folders
+
+    prefer_own_type_folders(merged)
+    noun = "folder" if count == 1 else "folders"
+    return Change(_compile(merged, cfg), f"Added {count} {noun} from your Downloads")
+
+
 def _retarget(cfg: Config, old_path: str, new_path: str) -> Config:
     out = copy.deepcopy(cfg)
     for rule in out.rules:
         rule.destination = _rewrite(rule.destination, old_path, new_path)
+    for project in out.projects:
+        project.folder = _rewrite(project.folder, old_path, new_path)
     out.category_map = {e: _rewrite(d, old_path, new_path) for e, d in out.category_map.items()}
     return out
 
@@ -569,6 +638,9 @@ __all__ = [
     "MANUAL_KEY",
     "TYPE_CHOICES",
     "add_folder",
+    "add_project_folders",
+    "adopt_existing_folders",
+    "new_folders_in",
     "advanced_rules_for",
     "extra_rules_for",
     "remove_rule",
