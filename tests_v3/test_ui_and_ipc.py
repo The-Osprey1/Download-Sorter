@@ -175,15 +175,20 @@ def test_autosort_toggle_banner_and_animations(
 
     svc = SorterService(app_paths)
     win = MainWindow(svc)
-    assert "Turn Auto-Sort ON" in win.btn_pause.text()
+    assert not win.switch_sorting.isChecked() and win.lbl_sorting.text() == "Sorting paused"
     assert "Turn Auto-Sort ON" in win.btn_home_autosort.text()
     assert not win.chk_auto_sort.isChecked()
 
     win._toggle_pause()
     assert not svc.paused
     assert win.chk_auto_sort.isChecked()
-    assert "ON" in win.btn_pause.text()
-    assert "ON" in win.banner.text()
+    assert win.switch_sorting.isChecked() and win.lbl_sorting.text() == "Sorting on"
+    assert "Sorting is on" in win.banner.text()
+    # The toolbar switch pauses and resumes too.
+    win.switch_sorting.setChecked(False)
+    assert svc.paused
+    win.switch_sorting.setChecked(True)
+    assert not svc.paused
 
     win.chk_auto_sort.setChecked(False)
     win._save_settings_form()

@@ -62,9 +62,8 @@ def test_selecting_a_folder_shows_its_sentence_and_preview(app_paths: AppPaths, 
         page = tab.page_folder
         assert page.path == "Documents"
         assert page.title.text() == "Documents"
-        tokens = [page.sentence.itemAt(i).widget() for i in range(page.sentence.count())]
-        texts = [w.text() for w in tokens if w is not None]
-        assert "Put" in texts and any("Documents" in t for t in texts)
+        sentence = page.sentence_label.text()
+        assert sentence.startswith("Gets documents") and "Change</a>" in sentence
         landing, _clash = tab.preview_for("Documents")
         assert "Lease_2026.pdf" in landing
         assert "photo.png" not in landing
