@@ -125,7 +125,7 @@ Press **+** next to Projects and type one word, like `lamp`. Download Sorter fin
 
 ### Undo, always
 
-Changed your mind? Click the **Undo** button at the top of the window, or **Undo** next to any file on the Activity screen. Files go back exactly where they were. Activity keeps a list of every move.
+Changed your mind? Click the **Undo** button at the top of the window, or **Undo** next to any file on the Activity screen. Files go back exactly where they were. Activity keeps a list of every move. A file you undo stays where Undo put it: Auto-Sort leaves it alone until you press **Tidy**.
 
 If you move a file to a different folder yourself, Download Sorter asks **"Just this file, or always?"**. Pick **Always** and it remembers for next time.
 

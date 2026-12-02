@@ -384,6 +384,11 @@ def _split_word_edges(text: str) -> str:
 
 
 @lru_cache(maxsize=8192)
+def normalize_tokens(text: str) -> str:
+    """The words the matcher sees in ``text`` (lowercase, punctuation dropped)."""
+    return _normalize_tokens(text)
+
+
 def _normalize_tokens(text: str) -> str:
     """Split CamelCase, letter/digit runs and separators into lowercase space-separated tokens.
 
@@ -1076,6 +1081,68 @@ def _has_any_image_metadata_rule(config: Config, ext: str) -> bool:
     return False
 
 
+def _dest_parts(dest: str) -> list[str]:
+    return [p for p in to_relative_dest(dest).replace("/", "\\").split("\\") if p]
+
+
+def project_type_folder(config: Config, ext: str) -> str:
+    """The type folder a file of ``ext`` goes into inside a project, like ``3D Models``.
+
+    It is named after the folder the type goes to everywhere else in Downloads, so a
+    project looks like a small Downloads of its own. Empty for types no folder takes.
+    """
+    ext = str(ext or "").lower()
+    if not ext:
+        return ""
+    # A type folder of your own (an extension-only rule, including the deep ones the
+    # Folders screen compiles, like Code\G-Code) wins, just as it does outside projects.
+    for rule in config.rules:
+        if not rule.enabled or ext not in rule.extensions or not is_type_only_rule(rule):
+            continue
+        if _done_project_for(config, rule.destination) is not None:
+            continue
+        parts = _dest_parts(rule.destination)
+        if parts and "{" not in rule.destination:
+            # Named after its top folder, like the built-in type folders (3D Models).
+            return parts[0]
+    category = config.category_map.get(ext)
+    if not category or "{" in category:
+        return ""
+    parts = _dest_parts(category)
+    return parts[-1] if parts else ""
+
+
+def is_type_only_rule(rule: Rule) -> bool:
+    """True for a rule that sends files by type alone (a type folder)."""
+    return bool(
+        rule.extensions
+        and not (
+            rule.keywords
+            or rule.domains
+            or rule.content_keywords
+            or rule.regex_pattern
+            or rule.min_size_mb
+            or rule.max_size_mb
+            or rule.min_age_days
+            or rule.rename_template
+        )
+    )
+
+
+def _done_project_for(config: Config, dest: str) -> Any:
+    """The finished project whose folder holds ``dest``, if any. Nothing new goes there."""
+    key = "\\".join(_dest_parts(dest)).lower()
+    if not key:
+        return None
+    for project in getattr(config, "projects", ()) or ():
+        if not getattr(project, "done", False):
+            continue
+        pk = "\\".join(_dest_parts(project.folder)).lower()
+        if pk and (key == pk or key.startswith(pk + "\\")):
+            return project
+    return None
+
+
 def evaluate(candidate: FileCandidate, config: Config, *, include_trace: bool = True) -> RouteDecision:
     """Evaluate a file candidate strictly top-to-bottom in 4 predictable steps."""
     trace: list[RouteStep] = []
@@ -1117,17 +1184,21 @@ def evaluate(candidate: FileCandidate, config: Config, *, include_trace: bool = 
 
     # Step 1.5: Projects come first. A file whose name holds a project word goes to
     # that project, whatever its type.
+    # Inside the project, files go into the same type folders as the rest of Downloads.
+    # Finished projects (Done) stop catching new files.
     for project in getattr(config, "projects", ()) or ():
-        if not project.enabled:
+        if not getattr(project, "catches_files", project.enabled):
             continue
         word = next((k for k in project.keywords if _keyword_matches(candidate.filename, k)), "")
         if word:
             detail = f"Name has “{word}”"
             if include_trace:
                 trace.append(RouteStep("Projects", project.name, True, detail))
+            inner = project_type_folder(config, ext) if getattr(project, "by_type", False) else ""
+            folder = Path(to_relative_dest(f"{project.folder}\\{inner}" if inner else project.folder))
             return RouteDecision(
                 action="move",
-                relative_dest=Path(to_relative_dest(project.folder)) / candidate.filename,
+                relative_dest=folder / candidate.filename,
                 reason=f"Project “{project.name}”: {detail.lower()}",
                 matched_rule=f"Project: {project.name}",
                 match_type="rule",
@@ -1136,6 +1207,11 @@ def evaluate(candidate: FileCandidate, config: Config, *, include_trace: bool = 
 
     # Step 2: Explicit Ordered User Rules (First Match Wins)
     for idx, rule in enumerate(config.rules, start=1):
+        if rule.enabled and _done_project_for(config, rule.destination) is not None:
+            # Aimed at a finished project: kept for Bring back, but it catches nothing now.
+            if include_trace:
+                trace.append(RouteStep("User Rules", f"#{idx} {rule.name}", False, "Its folder is in Done"))
+            continue
         captured: dict[str, str] = {}
         ok, detail = _evaluate_rule(rule, candidate, effective_ext=ext, captured_groups=captured)
         if include_trace:

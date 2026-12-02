@@ -1,0 +1,131 @@
+"""Recent changes for the Activity screen, as plain data (no Qt).
+
+Each change is one batch of moves (or one settings edit that moved nothing). It
+says what happened in a sentence and lists, file by file, where Undo puts each
+one back, so the person sees exactly what "Undo these 2 moves" will do.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from download_sorter.db import FOLDER_MOVE_TYPE, NOTE_KEPT_BOTH
+
+
+@dataclass
+class RestoreRow:
+    filename: str
+    restore_to: str  # folder, in words, like "Other" or "Downloads"
+    move_id: int = 0
+
+
+@dataclass
+class RecentChange:
+    key: str  # batch id, or "op:<id>" for a settings edit
+    title: str
+    subtitle: str
+    rows: list[RestoreRow] = field(default_factory=list)
+    batch_id: str = ""
+    op_id: str = ""
+    undoable: int = 0  # moves Undo can still put back
+    spread: str = ""  # where the files went, like "4 to Documents, 3 to Images"
+
+    @property
+    def undo_label(self) -> str:
+        if self.batch_id:
+            n = self.undoable
+            return f"Undo these {n} moves" if n != 1 else "Undo this move"
+        return "Undo this change"
+
+
+def _rel_folder(path: str, root: Path) -> str:
+    try:
+        rel = Path(path).relative_to(root)
+    except ValueError:
+        return Path(path).parent.name or str(Path(path).parent)
+    parts = [p for p in rel.parent.parts if p not in ("", ".")]
+    return " › ".join(parts) if parts else "Downloads"
+
+
+def _rel_dir(path: str, root: Path) -> list[str]:
+    try:
+        return [p for p in Path(path).relative_to(root).parts if p not in ("", ".")]
+    except ValueError:
+        return []
+
+
+def describe_batch(batch_id: str, moves: list[dict[str, Any]], root: Path) -> RecentChange:
+    active = [m for m in moves if m.get("undone_at") is None and str(m.get("status") or "COMPLETED") == "COMPLETED"]
+    shown = active or moves
+    n = len(moves)
+    folders = [m for m in moves if m.get("match_type") == FOLDER_MOVE_TYPE]
+    if folders:
+        f = folders[0]
+        dest = _rel_dir(str(f["dest_path"]), root)
+        title = f"Moved {f['filename']} to {' › '.join(dest[:-1]) or 'Downloads'}"
+        subtitle = "Folder moved"
+        rows = [RestoreRow(str(f["filename"]), " › ".join(_rel_dir(str(f["src_path"]), root)[:-1]) or "Downloads", int(f["id"]))]
+        return RecentChange(batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active))
+    if n == 1 and str(moves[0].get("note") or "") == NOTE_KEPT_BOTH:
+        m = moves[0]
+        title = str(Path(str(m["dest_path"])).name)
+        subtitle = "Kept both versions"
+    else:
+        dests = {"\\".join(_rel_dir(str(m["dest_path"]), root)[:-1]) for m in moves}
+        tops = {d.split("\\")[0] for d in dests if d}
+        # "into Desk Lamp" when everything went into one project or folder.
+        common = ""
+        if len(dests) == 1:
+            common = next(iter(dests)).split("\\")[-1]
+        elif len(tops) == 1:
+            parts_list = [d.split("\\") for d in dests]
+            prefix = []
+            for bits in zip(*parts_list, strict=False):
+                if len(set(b.lower() for b in bits)) == 1:
+                    prefix.append(bits[0])
+                else:
+                    break
+            common = prefix[-1] if prefix else next(iter(tops))
+        noun = f"{n} file{'s' if n != 1 else ''}"
+        if n == 1:
+            title = str(moves[0]["filename"])
+            subtitle = f"Moved into {common or 'Downloads'}"
+        else:
+            title = common or (f"{len(tops)} folders" if len(tops) > 1 else "Downloads")
+            subtitle = f"Moved {noun}"
+        if any(str(m.get("note") or "") == NOTE_KEPT_BOTH for m in moves) and n > 1:
+            subtitle += " · kept both versions of a same-named file"
+    rows = [RestoreRow(str(m["filename"]), _rel_folder(str(m["src_path"]), root), int(m["id"])) for m in shown]
+    return RecentChange(
+        batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active), spread=_spread(moves, root)
+    )
+
+
+def _spread(moves: list[dict[str, Any]], root: Path) -> str:
+    """'4 to Documents, 3 to Images and 2 more folders': where a batch put its files."""
+    counts: dict[str, int] = {}
+    for m in moves:
+        top = (_rel_dir(str(m["dest_path"]), root)[:-1] or ["Downloads"])[0]
+        counts[top] = counts.get(top, 0) + 1
+    if len(counts) < 2:
+        return ""
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    shown = ", ".join(f"{n} to {name}" for name, n in ranked[:3])
+    rest = len(ranked) - 3
+    return shown + (f" and {rest} more folder{'s' if rest != 1 else ''}" if rest > 0 else "")
+
+
+def headline(change: RecentChange) -> str:
+    """The big line above the Undo preview, like "Moved 2 files into Desk Lamp"."""
+    if change.op_id and not change.batch_id:
+        return change.title
+    if change.subtitle.startswith("Moved ") and change.subtitle[6:7].isdigit():
+        return f"{change.subtitle} into {change.title}"
+    if change.subtitle == "Kept both versions":
+        return f"Kept both versions of {change.title}"
+    return change.title if change.subtitle == "Folder moved" else f"{change.title}: {change.subtitle.lower()}"
+
+
+__all__ = ["RecentChange", "RestoreRow", "describe_batch", "headline"]

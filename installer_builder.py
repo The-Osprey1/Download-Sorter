@@ -1,7 +1,8 @@
 """Single-file Windows setup executable builder and icon generator for Download Sorter.
 
 Provides:
-- generate_app_icon: Generates multi-layer Windows .ico via Pillow matching the app's theme.
+- generate_app_icon: Generates the multi-size Windows .ico (the v4 logo) via Pillow.
+- generate_wizard_images: Generates the logo pictures Inno Setup shows.
 - find_csc_compiler: Locates the native Windows C# compiler csc.exe.
 - find_iscc_compiler: Locates Inno Setup ISCC.exe if installed.
 - build_csharp_installer: Compiles a standalone dark-themed WinForms setup executable embedding payload.zip.
@@ -37,36 +38,84 @@ PALETTE_CRITICAL_RGB = (250, 113, 131) # COLORS["critical"] = #FA7183
 ICO_SIZES = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
 
 
-def generate_app_icon(output_path: Path | str | None = None) -> Path:
-    """Generate multi-layer Windows .ico icon matching suite theme mint & slate palette.
+def _draw_logo_image(size: int, *, small: bool = False) -> Image.Image:
+    """Draw the v4 logo (``ui/logo.py``) on a transparent ``size`` x ``size`` square.
 
-    Produces layers: 16x16, 32x32, 48x48, 64x64, 128x128, 256x256.
-    Uses Pillow Image & ImageDraw.
+    The shapes are the ones in the app's opening animation: a mint folder with a
+    dark inside and a mint arrow dropping into it. They are drawn four times larger
+    and scaled down, so the edges stay smooth. ``small`` thickens the folder's rim
+    and the arrow so they still read at 16 and 24 pixels.
+    """
+    ss = 4
+    big = size * ss
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    mint = PALETTE_MINT_RGB + (255,)
+    ink = PALETTE_SLATE_RGB + (255,)
+
+    margin = big * 0.04
+    scale = (big - 2 * margin) / 100.0
+    cx = big / 2.0
+    cy = big / 2.0 - 2.0 * scale
+
+    def box(x: float, y: float, w: float, h: float) -> tuple[float, float, float, float]:
+        return (cx + x * scale, cy + y * scale, cx + (x + w) * scale, cy + (y + h) * scale)
+
+    rim = 9.0 if small else 6.0
+    draw.rounded_rectangle(box(-48, -36, 34, 14), radius=7 * scale, fill=mint)
+    draw.rounded_rectangle(box(-50, -30, 100, 70), radius=14 * scale, fill=mint)
+    draw.rounded_rectangle(box(-50 + rim, -30 + rim, 100 - 2 * rim, 70 - 2 * rim), radius=10 * scale, fill=ink)
+
+    stem = 10.0 if small else 8.0
+    head = 24.0 if small else 22.0
+    draw.rectangle(box(-stem, -20, 2 * stem, 22), fill=mint)
+    draw.polygon(
+        [
+            (cx - head * scale, cy + 0 * scale),
+            (cx + head * scale, cy + 0 * scale),
+            (cx, cy + 24 * scale),
+        ],
+        fill=mint,
+    )
+    return img.resize((size, size), Image.Resampling.LANCZOS)
+
+
+def generate_app_icon(output_path: Path | str | None = None) -> Path:
+    """Write the multi-size Windows .ico used by the installer, the app and its shortcuts.
+
+    Sizes: 16, 24, 32, 48, 64, 128 and 256 pixels, each drawn for its own size.
     """
     out = Path(output_path) if output_path is not None else (REPO_ROOT / "DownloadSorter.ico")
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    base = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(base)
-
-    slate = PALETTE_SLATE_RGB + (255,)
-    mint = PALETTE_MINT_RGB + (255,)
-
-    # Folder tab
-    draw.rounded_rectangle((24, 44, 112, 88), radius=12, fill=mint)
-
-    # Folder body
-    draw.rounded_rectangle((24, 72, 232, 216), radius=24, fill=slate, outline=mint, width=8)
-
-    # Downward-pointing arrow inside folder body
-    # Arrow stem
-    draw.rectangle((112, 96, 144, 144), fill=mint)
-    # Arrow head
-    draw.polygon([(128, 188), (84, 140), (172, 140)], fill=mint)
-
-    # Save multi-layer .ico
-    base.save(out, format="ICO", sizes=ICO_SIZES)
+    sizes = sorted({w for w, _h in ICO_SIZES} | {24})
+    layers = [_draw_logo_image(s, small=s <= 24) for s in sizes]
+    largest = layers[-1]
+    largest.save(out, format="ICO", sizes=[(s, s) for s in sizes], append_images=layers[:-1])
     return out
+
+
+def generate_wizard_images(out_dir: Path | str | None = None) -> tuple[Path, Path]:
+    """Write the two pictures Inno Setup shows: the logo on the left and top right.
+
+    Returns ``(large, small)``. The large one fills the welcome and finish pages;
+    the small one sits in the corner of every other page.
+    """
+    folder = Path(out_dir) if out_dir is not None else (REPO_ROOT / "packaging")
+    folder.mkdir(parents=True, exist_ok=True)
+
+    large = Image.new("RGB", (164, 314), PALETTE_CANVAS_RGB)
+    logo = _draw_logo_image(112)
+    large.paste(logo, ((164 - 112) // 2, 92), logo)
+    large_path = folder / "wizard-large.bmp"
+    large.save(large_path, format="BMP")
+
+    small = Image.new("RGB", (55, 58), (255, 255, 255))
+    logo_small = _draw_logo_image(48)
+    small.paste(logo_small, (4, 5), logo_small)
+    small_path = folder / "wizard-small.bmp"
+    small.save(small_path, format="BMP")
+    return large_path, small_path
 
 
 def find_csc_compiler() -> Path | None:
@@ -984,6 +1033,10 @@ def build_setup_exe(
     ico_path = REPO_ROOT / "DownloadSorter.ico"
     if not ico_path.exists():
         generate_app_icon(ico_path)
+    large_bmp = REPO_ROOT / "packaging" / "wizard-large.bmp"
+    small_bmp = REPO_ROOT / "packaging" / "wizard-small.bmp"
+    if not (large_bmp.exists() and small_bmp.exists()):
+        generate_wizard_images(large_bmp.parent)
 
     # Optional Inno Setup compilation if ISCC is available and installer.iss exists
     iscc = find_iscc_compiler() if use_inno else None

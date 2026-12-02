@@ -24,6 +24,7 @@ from download_sorter.architecture import (
 from download_sorter.config import (
     DEFAULT_CATEGORY_MAP,
     DEFAULT_TYPE_SUBFOLDERS,
+    PROJECTS_FOLDER,
     Config,
     load_config,
     save_config,
@@ -35,8 +36,12 @@ from download_sorter.fs_ops import (
     ProgressCallback,
     cleanup_orphaned_staging,
     delete_files_safely,
+    FOLDER_MOVED,
+    FOLDER_REFUSED,
+    execute_folder_move,
     execute_move,
     extract_zip_safely,
+    is_file_locked,
     is_slicer_running,
     migrate_duplicates_folder,
     prune_empty_folders,
@@ -48,7 +53,7 @@ from download_sorter.fs_ops import (
     undo_batch,
     undo_move,
 )
-from download_sorter import slicer_sync
+from download_sorter import move_plan, slicer_sync
 from download_sorter.paths import AppPaths
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate
 
@@ -289,9 +294,13 @@ class SorterService:
         settle_seconds: float | None = None,
         *,
         bypass_3mf_hold: bool = False,
+        automatic: bool = False,
         on_progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
-        """Sort eligible top-level files in ``watch_root`` cleanly in one batch."""
+        """Sort eligible top-level files in ``watch_root`` cleanly in one batch.
+
+        ``automatic`` is the sweep at startup: it leaves files Undo put back alone.
+        """
         if on_progress is not None:
             on_progress(0, 0, "Scanning Downloads...")
         with self._lock:
@@ -320,6 +329,7 @@ class SorterService:
             candidates,
             settle_seconds=wait,
             bypass_3mf_hold=bypass_3mf_hold,
+            automatic=automatic,
             on_progress=on_progress,
         )
 
@@ -440,54 +450,75 @@ class SorterService:
             return out
         fixed, restored = repairs.restore_type_subfolders(cfg)
         self.update_config(fixed)
+        # Settings only. Loading an older setup never moves files by itself: the
+        # files that now have a type folder again are offered as a separate step
+        # the person previews first (``plan_repair_moves``).
         out["restored"] = [r.path for r in restored]
-        if not restored or cfg.paused:
-            return out
-        watch_dir = self.watch_root.resolve()
-        batch_id = f"repair-{uuid.uuid4().hex[:8]}"
-        moved: list[dict[str, Any]] = []
+        return out
+
+    def plan_repair_moves(self, restored: list[str], *, root: Path | None = None) -> move_plan.MovePlan:
+        """Loose files that belong in type folders the repair put back, as a plan to preview."""
+        with self._lock:
+            cfg = self.config
+        watch_dir = (root or self.watch_root).resolve()
+        plan = move_plan.MovePlan(root=str(watch_dir), folders=[])
         now = time.time()
-        for folder in restored:
-            parent_dir = watch_dir / folder.parent
-            if not parent_dir.is_dir():
+        for rel in restored:
+            clean = to_relative_dest(rel, fallback="")
+            parts = [x for x in str(clean).replace("\\", "/").split("/") if x]
+            if len(parts) < 2:
                 continue
-            exts = {e.lower() for e in folder.extensions}
+            want = "\\".join(parts).lower()
+            parent_dir = self._rel_dir("\\".join(parts[:-1]), watch_dir)
+            if parent_dir is None:
+                continue
             try:
-                entries = sorted((e for e in parent_dir.iterdir() if e.is_file()), key=lambda e: e.name.lower())
+                entries = sorted((e for e in parent_dir.iterdir() if e.is_file() and not e.is_symlink()), key=lambda e: e.name.lower())
             except OSError:
                 continue
             for entry in entries:
-                if entry.suffix.lower() not in exts:
+                if not self._inside(entry, watch_dir):
                     continue
-                try:
-                    if now - entry.stat().st_mtime < 5.0:
-                        continue
-                except OSError:
+                # Ask the router, so the plan is exactly where sorting would put the file now.
+                decision = evaluate(candidate_from_path(entry), cfg, include_trace=False)
+                if decision.action != "move" or decision.relative_dest is None:
                     continue
-                decision = RouteDecision(
-                    action="move",
-                    relative_dest=Path(folder.parent) / folder.name / entry.name,
-                    reason=f"Put back in {folder.parent} › {folder.name}",
-                    matched_rule="Folder repair",
-                    match_type="extension",
+                if move_plan.rel_folder(decision.relative_dest).lower() != want:
+                    continue
+                item = move_plan.PlannedMove(
+                    src=str(entry),
+                    from_folder="\\".join(parts[:-1]),
+                    decision=decision,
+                    stamp=move_plan.FileStamp.of(entry),
+                    hold=self.hold_reason(entry, cfg, now=now),
                 )
-                try:
-                    rec = execute_move(entry, decision, batch_id=batch_id, db=self.db, watch_root=watch_dir)
-                except OSError as exc:
-                    logging.warning("Repair skipped %s: %s", entry, exc)
-                    continue
-                if rec is not None:
-                    moved.append(rec)
-        logging.info("Restored %d type subfolders and moved %d loose files into them", len(restored), len(moved))
-        if moved:
+                (plan.held if item.hold else plan.moves).append(item)
+        return plan
+
+    def relocate_project_folder(self, old_rel: str, new_rel: str, *, reason: str = "") -> dict[str, Any]:
+        """Move a project's whole folder (Mark done, Bring back, Make it a project).
+
+        Never merges: an existing folder at ``new_rel`` gives ``occupied`` and nothing
+        moves. ``missing`` means there is no folder on disk yet, so only settings change.
+        """
+        watch_dir = self.watch_root.resolve()
+        old_clean = to_relative_dest(old_rel, fallback="")
+        new_clean = to_relative_dest(new_rel, fallback="")
+        if not old_clean or not new_clean:
+            return {"status": FOLDER_REFUSED, "batch_id": ""}
+        src = watch_dir.joinpath(*[x for x in str(old_clean).replace("\\", "/").split("/") if x])
+        dst = watch_dir.joinpath(*[x for x in str(new_clean).replace("\\", "/").split("/") if x])
+        res = execute_folder_move(
+            src,
+            dst,
+            batch_id=f"project-{uuid.uuid4().hex[:8]}",
+            db=self.db,
+            watch_root=watch_dir,
+            reason=reason or f"Moved {old_clean} to {new_clean}",
+        )
+        if res["status"] == FOLDER_MOVED:
             self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
-        out.update({"batch_id": batch_id if moved else "", "moved_count": len(moved)})
-        return out
+        return res
 
     def file_held_3mf_now(self, *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
         """Immediately sort all top-level ``.3mf`` files currently inside the grace hold."""
@@ -959,7 +990,9 @@ class SorterService:
                 if is_top_level and self._is_3mf_held(fpath, target_config):
                     continue
 
-                dest_candidate = watch_dir / dec.relative_dest
+                dest_candidate = watch_dir.joinpath(
+                    *[p for p in str(dec.relative_dest).replace("\\", "/").split("/") if p not in ("", ".")]
+                )
                 if os.path.normcase(str(dest_candidate)) == key_path:
                     continue
 
@@ -1142,8 +1175,10 @@ class SorterService:
         dst_clean = to_relative_dest(target_rel, fallback="")
         if not src_clean or not dst_clean:
             return {"ok": False, "error": "Invalid source or target folder", "moved": [], "moved_count": 0}
-        src_dir = (watch_dir / src_clean).resolve()
-        dst_dir = (watch_dir / dst_clean).resolve()
+        src_parts = [x for x in str(src_clean).replace("/", "\\").split("\\") if x]
+        dst_parts = [x for x in str(dst_clean).replace("/", "\\").split("\\") if x]
+        src_dir = watch_dir.joinpath(*src_parts).resolve()
+        dst_dir = watch_dir.joinpath(*dst_parts).resolve()
         if (
             src_dir == watch_dir
             or not is_under_watch_root(src_dir, watch_dir)
@@ -1165,7 +1200,7 @@ class SorterService:
             sub_rel = fp.relative_to(src_dir)
             decision = RouteDecision(
                 action="move",
-                relative_dest=Path(dst_clean) / sub_rel,
+                relative_dest=Path(*dst_parts) / sub_rel,
                 reason=f"Merged folder '{src_clean}' into '{dst_clean}'",
                 matched_rule="Folder Merge",
                 match_type="merge",
@@ -1214,103 +1249,218 @@ class SorterService:
             "moved_count": len(moved),
         }
 
-    def fill_folder_on_disk(
-        self,
-        folder_rel: str,
-        *,
-        root: Path | None = None,
-        on_progress: ProgressCallback | None = None,
-    ) -> dict[str, Any]:
-        """Create ``folder_rel`` in Downloads and move in the loose files that now belong there.
+    # ------------------------------------------------------------------
+    # Planned moves: one plan for the preview and the move that follows it
+    # ------------------------------------------------------------------
+    def hold_reason(self, path: Path, cfg: Config | None = None, *, now: float | None = None) -> str:
+        """Why ``path`` should stay where it is for now, or "" when it can move.
 
-        Looks at files sitting loose at the top of Downloads and, for a folder inside
-        another, the files sitting directly in its parent. A file moves only when the
-        current settings send it into this folder. Held 3D print files and files still
-        being written are left alone. Every move is recorded so it can be undone.
+        The same checks the watcher makes: a file still being written, a 3D print
+        file inside its hold, a file a running slicer lists, a file open elsewhere.
+        """
+        cfg = cfg or self.config
+        ref = time.time() if now is None else now
+        try:
+            if ref - path.stat().st_mtime < 5.0:
+                return move_plan.HOLD_STILL_SAVING
+        except OSError:
+            return move_plan.HOLD_STILL_SAVING
+        if self._is_3mf_held(path, cfg, now=ref):
+            try:
+                age_days = (ref - path.stat().st_mtime) / 86400.0
+            except OSError:
+                age_days = 0.0
+            if cfg.hold_3mf_days > 0 and age_days < cfg.hold_3mf_days:
+                return move_plan.hold_kept_days(int(cfg.hold_3mf_days))
+            return move_plan.hold_waiting_for("your slicer")
+        slicer = slicer_sync.open_in_running_slicer(path)
+        if slicer:
+            return move_plan.hold_waiting_for(slicer)
+        if is_file_locked(path):
+            return move_plan.HOLD_OPEN
+        return ""
+
+    def _inside(self, path: Path, watch_dir: Path) -> bool:
+        """True when ``path`` really lives in ``watch_dir`` (a junction or link out does not count)."""
+        try:
+            return is_under_watch_root(path.resolve(), watch_dir)
+        except OSError:
+            return False
+
+    def _rel_dir(self, rel: str, watch_dir: Path) -> Path | None:
+        clean = to_relative_dest(rel, fallback="")
+        if not clean:
+            return None
+        cand = watch_dir.joinpath(*[p for p in str(clean).replace("\\", "/").split("/") if p])
+        try:
+            real = cand.resolve()
+        except OSError:
+            return None
+        if not cand.is_dir() or real == watch_dir or not is_under_watch_root(real, watch_dir):
+            return None  # missing, or a junction that leads outside Downloads
+        return cand
+
+    def plan_fill(
+        self,
+        folder_rels: list[str] | str,
+        *,
+        cfg: Config | None = None,
+        also_from: list[str] | None = None,
+        sources: list[Path] | None = None,
+        root: Path | None = None,
+    ) -> move_plan.MovePlan:
+        """Work out which files would move into ``folder_rels`` now. Reads the disk; moves nothing.
+
+        Looks at the top of Downloads, the parent of a folder inside another, Other,
+        each folder in ``also_from`` and each file in ``sources``. Every source has to
+        resolve inside Downloads. ``cfg`` lets a preview plan with settings that are
+        not saved yet. Files the watcher would hold back are listed in ``held``.
         """
         with self._lock:
-            cfg = self.config
+            cfg = cfg or self.config
         watch_dir = (root or self.watch_root).resolve()
-        clean = to_relative_dest(folder_rel, fallback="")
-        if not clean or not watch_dir.is_dir():
-            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
-        rel_parts = [p for p in str(clean).replace("\\", "/").split("/") if p]
-        folder_dir = watch_dir.joinpath(*rel_parts).resolve()
-        if folder_dir == watch_dir or not is_under_watch_root(folder_dir, watch_dir):
-            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
-        created = not folder_dir.exists()
-        try:
-            folder_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            logging.warning("Could not create folder %s: %s", folder_dir, exc)
-            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
-
-        want = "/".join(rel_parts).lower()
-        look_in = [watch_dir]
-        parent_dir = folder_dir.parent
-        if parent_dir != watch_dir and is_under_watch_root(parent_dir, watch_dir):
-            look_in.append(parent_dir)
-        # Files waiting in Other because no folder took their type yet: once this
-        # folder takes that type, they move here too.
-        default_rel = to_relative_dest(cfg.default_folder, fallback="")
-        if default_rel:
-            other_dir = watch_dir.joinpath(*[p for p in str(default_rel).replace("\\", "/").split("/") if p])
-            if other_dir.is_dir() and other_dir.resolve() not in (folder_dir, *look_in):
-                look_in.append(other_dir.resolve())
-        now = time.time()
-        plan: list[tuple[Path, RouteDecision, str]] = []
+        rels = [folder_rels] if isinstance(folder_rels, str) else list(folder_rels)
+        wants: list[str] = []
+        spelled: list[str] = []  # as written, for finding the folders on a case-sensitive disk
+        for rel in rels:
+            clean = to_relative_dest(rel, fallback="")
+            if clean:
+                joined = "/".join(p for p in str(clean).replace("\\", "/").split("/") if p)
+                spelled.append(joined)
+                wants.append(joined.lower())
+        plan = move_plan.MovePlan(root=str(watch_dir), folders=[str(r) for r in rels])
+        if not wants or not watch_dir.is_dir():
+            return plan
+        look_in: list[Path] = [watch_dir]
+        for want in spelled:
+            parts = want.split("/")
+            if len(parts) > 1:
+                parent = self._rel_dir("\\".join(parts[:-1]), watch_dir)
+                if parent is not None:
+                    look_in.append(parent)
+        for extra in [*(also_from or []), cfg.default_folder]:
+            d = self._rel_dir(extra, watch_dir)
+            if d is not None and all(d.resolve() != x.resolve() for x in look_in):
+                look_in.append(d)
+        files: list[Path] = []
         for base in look_in:
             try:
-                entries = sorted((e for e in base.iterdir() if e.is_file()), key=lambda p: p.name.lower())
+                files += sorted((e for e in base.iterdir() if e.is_file() and not e.is_symlink()), key=lambda q: q.name.lower())
             except OSError:
                 continue
-            for entry in entries:
-                try:
-                    if now - entry.stat().st_mtime < 5.0:
-                        continue  # probably still downloading
-                except OSError:
-                    continue
-                cand = candidate_from_path(entry)
-                decision = evaluate(cand, cfg, include_trace=False)
-                if decision.action != "move" or decision.relative_dest is None:
-                    continue
-                dest_folder = str(Path(decision.relative_dest).parent).replace("\\", "/").lower().strip("/")
-                if dest_folder != want and not dest_folder.startswith(want + "/"):
-                    continue
-                if self._is_3mf_held(entry, cfg):
-                    continue
-                plan.append((entry, decision, cand.source_url))
+        for extra_file in sources or []:
+            ef = Path(extra_file)
+            if ef.is_file() and not ef.is_symlink():
+                files.append(ef)
+        seen: set[str] = set()
+        now = time.time()
+        for entry in files:
+            key = str(entry).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if not self._inside(entry, watch_dir):
+                continue
+            try:
+                rel_parent = entry.resolve().parent.relative_to(watch_dir)
+            except (OSError, ValueError):
+                continue
+            from_rel = "\\".join(rel_parent.parts)
+            cand = candidate_from_path(entry)
+            decision = evaluate(cand, cfg, include_trace=False)
+            if decision.action != "move" or decision.relative_dest is None:
+                continue
+            dest_folder = move_plan.rel_folder(decision.relative_dest).replace("\\", "/").lower()
+            if not any(dest_folder == w or dest_folder.startswith(w + "/") for w in wants):
+                continue
+            if dest_folder == from_rel.replace("\\", "/").lower():
+                continue  # already there
+            item = move_plan.PlannedMove(
+                src=str(entry),
+                from_folder=from_rel,
+                decision=decision,
+                stamp=move_plan.FileStamp.of(entry),
+                source_url=cand.source_url,
+                hold=self.hold_reason(entry, cfg, now=now),
+            )
+            (plan.held if item.hold else plan.moves).append(item)
+        return plan
 
-        total = len(plan)
+    def execute_move_plan(
+        self,
+        plan: move_plan.MovePlan,
+        *,
+        on_progress: ProgressCallback | None = None,
+        create_folders: bool = True,
+    ) -> dict[str, Any]:
+        """Move exactly the files in ``plan.moves``, each checked again first.
+
+        A file that is gone, was changed or replaced since the plan, now sits
+        outside Downloads, or is now held, is skipped and listed in ``skipped``.
+        Files that arrived after the plan are never added.
+        """
+        watch_dir = Path(plan.root).resolve() if plan.root else self.watch_root.resolve()
+        out: dict[str, Any] = {"ok": True, "batch_id": "", "moved": [], "moved_count": 0, "skipped": [], "created": False}
+        if not watch_dir.is_dir():
+            out["ok"] = False
+            return out
+        if create_folders:
+            for rel in plan.folders:
+                clean = to_relative_dest(rel, fallback="")
+                if not clean:
+                    continue
+                d = watch_dir.joinpath(*[p for p in str(clean).replace("\\", "/").split("/") if p])
+                if not is_under_watch_root(d.parent.resolve() / d.name, watch_dir):
+                    continue
+                if not d.exists():
+                    try:
+                        d.mkdir(parents=True, exist_ok=True)
+                        out["created"] = True
+                    except OSError as exc:
+                        logging.warning("Could not create folder %s: %s", d, exc)
+        with self._lock:
+            cfg = self.config
         batch_id = f"fill-{uuid.uuid4().hex[:8]}"
         moved: list[dict[str, Any]] = []
-        for idx, (entry, decision, url) in enumerate(plan, start=1):
+        total = len(plan.moves)
+        for idx, item in enumerate(plan.moves, start=1):
+            src = Path(item.src)
             if on_progress is not None:
-                on_progress(idx - 1, total, entry.name)
+                on_progress(idx - 1, total, src.name)
+            why = ""
+            if not src.is_file() or src.is_symlink():
+                why = "It is no longer there."
+            elif not self._inside(src, watch_dir):
+                why = "It is no longer inside Downloads."
+            elif item.stamp is None or move_plan.FileStamp.of(src) != item.stamp:
+                why = "It changed after the preview."
+            else:
+                hold = self.hold_reason(src, cfg)
+                if hold:
+                    why = hold
+            if why:
+                out["skipped"].append({"src": item.src, "why": why})
+                continue
             try:
                 rec = execute_move(
-                    entry,
-                    decision,
+                    src,
+                    item.decision,
                     batch_id=batch_id,
                     db=self.db,
                     watch_root=watch_dir,
                     settle_seconds=0.0,
-                    source_url=url,
+                    source_url=item.source_url,
                 )
             except OSError as exc:
-                logging.warning("Folder fill skipped %s: %s", entry, exc)
+                logging.warning("Planned move skipped %s: %s", src, exc)
+                out["skipped"].append({"src": item.src, "why": "It could not be moved."})
                 continue
-            if rec is not None:
+            if rec is None:
+                out["skipped"].append({"src": item.src, "why": "It could not be moved."})
+            else:
                 moved.append(rec)
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
-        logging.info(
-            "Folder fill %s: %s, %d of %d matching files moved",
-            clean,
-            "created" if created else "already there",
-            len(moved),
-            total,
-        )
         if moved:
             self.db.checkpoint()
             if self.on_moves_completed is not None:
@@ -1318,13 +1468,30 @@ class SorterService:
                     self.on_moves_completed(batch_id, moved)
                 except Exception:
                     logging.exception("Error in on_moves_completed callback")
-        return {
-            "ok": True,
-            "batch_id": batch_id if moved else "",
-            "moved": moved,
-            "moved_count": len(moved),
-            "created": created,
-        }
+        out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
+        return out
+
+    def fill_folder_on_disk(
+        self,
+        folder_rel: str,
+        *,
+        root: Path | None = None,
+        on_progress: ProgressCallback | None = None,
+        also_from: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create ``folder_rel`` and move in the loose files that now belong there (plan, then run it)."""
+        watch_dir = (root or self.watch_root).resolve()
+        clean = to_relative_dest(folder_rel, fallback="")
+        if not clean or not watch_dir.is_dir():
+            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
+        rel_parts = [p for p in str(clean).replace("\\", "/").split("/") if p]
+        folder_dir = watch_dir.joinpath(*rel_parts)
+        if not is_under_watch_root(folder_dir.parent.resolve() / folder_dir.name, watch_dir) or folder_dir.resolve() == watch_dir:
+            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
+        plan = self.plan_fill(folder_rel, also_from=also_from, root=watch_dir)
+        res = self.execute_move_plan(plan, on_progress=on_progress)
+        res["held"] = len(plan.held)
+        return res
 
     def inspect_folder_on_disk(
         self,
@@ -1514,6 +1681,7 @@ class SorterService:
         slicer_sync.configure(self.paths.data_dir)
         slicer_sync.flush()
         try:
+            self.db.prune_undo_holds()
             self.db.prune_missing_hashes()
         except Exception:
             logging.debug("Could not prune missing file hashes", exc_info=True)
@@ -1604,6 +1772,13 @@ class SorterService:
         parts = rel_parent.parts
         if not parts or any(p.startswith((".", "_")) or p.lower() in self._NESTED_SKIP_PARTS for p in parts):
             return None
+        rel_key0 = "\\".join(parts).lower()
+        for project in getattr(cfg, "projects", []) or []:
+            pk = to_relative_dest(project.folder, fallback="").replace("/", "\\").strip("\\").lower()
+            if pk and (rel_key0 == pk or rel_key0.startswith(pk + "\\")):
+                return None  # saved inside a project (active or done): it stays
+        if parts[0].lower() == PROJECTS_FOLDER.lower():
+            return None  # the Projects area holds projects only; never re-sort inside it
         rel_key = "\\".join(parts).lower()
         designed = {f.replace("/", "\\").strip("\\").lower() for f in self._managed_relative_folders(cfg)}
         if rel_key not in designed:
@@ -1742,7 +1917,7 @@ class SorterService:
                 # Process existing top-level files once: at startup, or as soon as
                 # the welcome steps are done on a first run.
                 swept_existing = True
-                self.scan_top_level_now()
+                self.scan_top_level_now(automatic=True)
             self._wake_event.wait(timeout=self._next_wait_seconds())
             self._wake_event.clear()
             if self._stop_event.is_set():
@@ -1756,7 +1931,7 @@ class SorterService:
             with self._lock:
                 wait = self.config.settle_seconds
             if queued:
-                self._process_paths(queued, settle_seconds=wait, requeue_unsettled=True)
+                self._process_paths(queued, settle_seconds=wait, requeue_unsettled=True, automatic=True)
 
     def _process_paths(
         self,
@@ -1764,6 +1939,7 @@ class SorterService:
         *,
         settle_seconds: float,
         requeue_unsettled: bool = False,
+        automatic: bool = False,
         bypass_3mf_hold: bool = False,
         on_progress: ProgressCallback | None = None,
         overrides: dict[str, str] | None = None,
@@ -1790,6 +1966,11 @@ class SorterService:
             if not path.exists() or not path.is_file():
                 self._clear_busy(path)  # deleted or moved by the user: nothing to retry
                 continue
+            if automatic and self.db.is_undo_held(path):
+                # Undo put it here, so it stays until the person tidies it.
+                self._clear_busy(path)
+                left += 1
+                continue
             try:
                 root = path.resolve().parent
             except OSError:
@@ -1811,6 +1992,17 @@ class SorterService:
 
             cand = candidate_from_path(path)
             picked = chosen.get(str(path).lower())
+            routed: RouteDecision | None = None
+            if picked is not None and not nested:
+                routed = evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
+                routed_folder = (
+                    move_plan.rel_folder(routed.relative_dest)
+                    if routed.action == "move" and routed.relative_dest is not None
+                    else None
+                )
+                if routed_folder is not None and routed_folder.lower() == to_relative_dest(picked, fallback="").replace("/", "\\").strip("\\").lower():
+                    # Accepted as suggested: keep the router's name, rule and unzip choice.
+                    picked = None
             if picked is not None and not nested:
                 # The person checked this file in the Tidy review: it goes exactly there.
                 decision = RouteDecision(
@@ -1820,6 +2012,8 @@ class SorterService:
                     matched_rule="Tidy review",
                     match_type="rule",
                 )
+            elif routed is not None:
+                decision = routed
             else:
                 decision = (
                     nested_decision

@@ -2,7 +2,7 @@
 ; Local-first automated file organizer for Windows
 
 #define MyAppName "Download Sorter"
-#define MyAppVersion "4.0.0-beta.4"
+#define MyAppVersion "4.0.0-rc.2"
 #define MyAppPublisher "Devyn Fidel"
 #define MyAppURL "https://github.com/The-Osprey1/Download-Sorter"
 #define MyAppExeName "DownloadSorter.exe"
@@ -22,6 +22,9 @@ PrivilegesRequired=lowest
 OutputDir=dist
 OutputBaseFilename=DownloadSorter-Setup-v{#MyAppVersion}-windows-x64
 SetupIconFile=DownloadSorter.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+WizardImageFile=packaging\wizard-large.bmp
+WizardSmallImageFile=packaging\wizard-small.bmp
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern

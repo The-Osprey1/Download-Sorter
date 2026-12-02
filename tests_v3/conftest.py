@@ -75,6 +75,19 @@ def _no_live_slicer(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _agree_to_move_previews(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The "Move files into …?" sheet is modal; a test run has nobody to press Move.
+
+    Window tests agree to the shown plan, as a person pressing Move would. Tests
+    of the sheet itself build ``MovePreviewDialog`` directly, and tests that need
+    a Cancel replace ``confirm_move_plan`` on the window.
+    """
+    from download_sorter.ui.main_window import MainWindow
+
+    monkeypatch.setattr(MainWindow, "confirm_move_plan", lambda self, plan, target: True)
+
+
+@pytest.fixture(autouse=True)
 def _legacy_new_install_packs(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Most tests were written when a new install started with the School, Career and
     3D printing rule packs and the full window, and lean on both. New installs now
