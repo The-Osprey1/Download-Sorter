@@ -46,6 +46,14 @@ CREATE TABLE IF NOT EXISTS file_hashes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_file_hashes_size_sparse ON file_hashes(size_bytes, sparse_hash);
+
+CREATE TABLE IF NOT EXISTS undo_holds (
+    path TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    held_at REAL NOT NULL
+);
 """
 
 # Hidden folder that holds partial copies while a cross-volume move or a ZIP
@@ -519,6 +527,52 @@ class StateDB:
                     changed += 1
             conn.commit()
         return changed
+
+    def hold_undone(self, path: Path, st: os.stat_result) -> None:
+        """Remember a file Undo is putting back at ``path``, so Auto-Sort leaves it there.
+
+        Written before the file moves: the watcher sees it the moment it lands.
+        """
+        with self._lock, self._connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO undo_holds (path, file_id, size_bytes, mtime_ns, held_at) VALUES (?, ?, ?, ?, ?)",
+                (os.path.normcase(str(path)), str(st.st_ino), int(st.st_size), int(st.st_mtime_ns), time.time()),
+            )
+            conn.commit()
+
+    def is_undo_held(self, path: Path) -> bool:
+        """True while the file at ``path`` is the one Undo put there.
+
+        It is the same file when its file id matches (it may have been edited since),
+        or its size and time do (Undo copied it from another drive). A different file
+        that took the name later is not held, and clears the old entry.
+        """
+        key = os.path.normcase(str(path))
+        with self._lock, self._connection() as conn:
+            row = conn.execute("SELECT * FROM undo_holds WHERE path = ?", (key,)).fetchone()
+            if row is None:
+                return False
+            try:
+                st = os.stat(path)
+            except OSError:
+                return False
+            if st.st_ino and str(st.st_ino) == str(row["file_id"]):
+                return True
+            if (int(st.st_size), int(st.st_mtime_ns)) == (int(row["size_bytes"]), int(row["mtime_ns"])):
+                return True
+            conn.execute("DELETE FROM undo_holds WHERE path = ?", (key,))
+            conn.commit()
+            return False
+
+    def prune_undo_holds(self) -> int:
+        """Forget holds whose file is gone from where Undo put it."""
+        with self._lock, self._connection() as conn:
+            rows = conn.execute("SELECT path FROM undo_holds").fetchall()
+            missing = [(str(r["path"]),) for r in rows if not os.path.lexists(str(r["path"]))]
+            if missing:
+                conn.executemany("DELETE FROM undo_holds WHERE path = ?", missing)
+                conn.commit()
+            return len(missing)
 
     def mark_undone(self, move_ids: list[int]) -> None:
         if not move_ids:

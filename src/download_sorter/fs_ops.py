@@ -963,7 +963,7 @@ _MISSING = "missing"
 _BLOCKED = "blocked"
 
 
-def _restore_one(record: dict[str, Any]) -> tuple[str, Path | None]:
+def _restore_one(record: dict[str, Any], db: StateDB) -> tuple[str, Path | None]:
     """Put one sorted file back. Returns ``(outcome, where_it_went)``.
 
     Never overwrites: when the original path is occupied by another file, the
@@ -978,8 +978,16 @@ def _restore_one(record: dict[str, Any]) -> tuple[str, Path | None]:
     if is_file_locked(dest):
         return _LOCKED, None
     target = _restored_name(src) if os.path.lexists(src) else src
+    st = os.stat(dest)
+    db.hold_undone(target, st)  # before the move, or Auto-Sort could take it straight back
+
+    def _next_name(_taken: Path) -> Path:
+        free = _restored_name(src)
+        db.hold_undone(free, st)
+        return free
+
     # Never replace a file that reached the original name since the check above.
-    target = _move_with_retries(dest, target, on_collision=lambda _taken: _restored_name(src))
+    target = _move_with_retries(dest, target, on_collision=_next_name)
     sync_slicer_recent_projects(dest, target)
     return _RESTORED, target
 
@@ -1037,7 +1045,7 @@ def _undo_records(
         if on_progress is not None:
             on_progress(index - 1, total, name)
         try:
-            outcome, target = _restore_one(rec)
+            outcome, target = _restore_one(rec, db)
         except OSError as exc:
             if getattr(exc, "winerror", None) in _LOCK_WINERRORS:
                 # Opened by another program between the lock check and the move.
