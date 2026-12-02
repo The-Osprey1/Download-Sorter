@@ -5282,14 +5282,14 @@ class MainWindow(QMainWindow):
                     if res.get("batch_id"):
                         out["batches"].append(str(res["batch_id"]))
                 for old, new in moves:
-                    if not (root / old).is_dir():
+                    if not root.joinpath(*[x for x in str(old).replace("/", "\\").split("\\") if x]).is_dir():
                         continue
                     res = svc.merge_folders_on_disk(old, new, on_progress=report)
                     out["moved"] += int(res.get("moved_count", 0))
                     if res.get("batch_id"):
                         out["batches"].append(str(res["batch_id"]))
                 for old, target in removals:
-                    if not (root / old).is_dir():
+                    if not root.joinpath(*[x for x in str(old).replace("/", "\\").split("\\") if x]).is_dir():
                         continue
                     res = svc.evacuate_or_remove_folder_on_disk(old, target if target else "", on_progress=report)
                     out["moved"] += int(res.get("moved_count", 0))

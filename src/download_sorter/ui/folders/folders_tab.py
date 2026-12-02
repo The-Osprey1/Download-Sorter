@@ -28,6 +28,7 @@ from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontMetrics, QPainte
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -61,6 +62,7 @@ from PySide6.QtWidgets import (
 from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter.config import Config
+from download_sorter.fs_ops import DUPLICATES_DIR
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
 from download_sorter.ui.motion import crossfade_stacked_widget, fade_in, make_vector_icon
 from download_sorter.ui.settings_widgets import MacToggle
@@ -79,6 +81,7 @@ PAGE_DUPES = 2
 PAGE_WAITING = 3
 PAGE_EMPTY = 4
 PAGE_PROJECT = 5
+PAGE_UNLISTED = 6  # a real folder in Downloads that isn't one of your folders
 
 # Sidebar section headers: type folders, projects, and finished projects.
 SECTION_TYPES = "types"
@@ -119,6 +122,9 @@ QLabel#Breadcrumb { color: #8E8E93; font-size: 12px; }
 QLabel#KindPill { color: #FFB340; background: rgba(255,159,10,0.14); border-radius: 8px; padding: 1px 8px;
     font-size: 11px; font-weight: 600; }
 QLabel#NameProblem { color: #FF453A; font-size: 12px; }
+QLabel#UnlistedPill { color: #AEAEB2; background: #2C2C2E; border-radius: 8px; padding: 1px 8px;
+    font-size: 11px; font-weight: 600; }
+QLabel#UnlistedTitle { font-size: 24px; font-weight: 700; padding: 2px 0px; color: #E5E5EA; }
 QLabel#MissingPill { color: #FFB340; background: transparent; border: 1px dashed rgba(255,179,64,0.75);
     border-radius: 8px; padding: 1px 8px; font-size: 11px; font-weight: 600; }
 QFrame#MissingBar { background: rgba(255,159,10,0.10); border: 1px solid rgba(255,159,10,0.40); border-radius: 10px; }
@@ -338,6 +344,12 @@ def _check_pill_text(n: int) -> str:
 
 
 ROLE_MISSING = Qt.ItemDataRole.UserRole + 5  # planned, but not made in Downloads yet
+ROLE_UNLISTED = Qt.ItemDataRole.UserRole + 6  # on disk, but not one of your folders
+UNLISTED_TAG = "not set up"
+UNLISTED_TIP = "This folder is in Downloads, but it isn't one of your folders, so nothing is sorted into it."
+# How deep the sidebar looks into Downloads, and how many folders it lists at most.
+MIRROR_DEPTH = 5
+MIRROR_LIMIT = 3000
 MISSING_TAG = "not made yet"
 MISSING_TIP = "Not in Downloads yet. It's made when the first file arrives, or click Create it now."
 
@@ -350,6 +362,7 @@ class _FolderRowDelegate(QStyledItemDelegate):
         super().__init__(tree)
         self._tree = tree
         self._missing_icon = make_vector_icon("folder_dashed", "#8E8E93", 16)
+        self._unlisted_icon = make_vector_icon("folder", "#8E8E93", 16)
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802, ANN001
         size = super().sizeHint(option, index)
@@ -417,8 +430,16 @@ class _FolderRowDelegate(QStyledItemDelegate):
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         count = int(index.data(ROLE_COUNT) or 0)
         missing = bool(index.data(ROLE_MISSING))
+        unlisted = bool(index.data(ROLE_UNLISTED))
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
+        if unlisted:
+            # A real folder the app doesn't sort into: grey folder, softer name, "not set up".
+            opt.icon = self._unlisted_icon
+            pal = QPalette(opt.palette)
+            for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
+                pal.setColor(group, QPalette.ColorRole.Text, QColor("#AEAEB2"))
+            opt.palette = pal
         if missing:
             # Not in Downloads yet: dashed outline, grey italic name, "not made yet" on the right.
             opt.icon = self._missing_icon
@@ -432,7 +453,8 @@ class _FolderRowDelegate(QStyledItemDelegate):
             opt.palette = pal
         tag_font = QFont(option.font)
         tag_font.setPointSizeF(max(7.0, tag_font.pointSizeF() * 0.82))
-        tag_w = QFontMetrics(tag_font).horizontalAdvance(MISSING_TAG) if missing else 0
+        tag_text = MISSING_TAG if missing else (UNLISTED_TAG if unlisted else "")
+        tag_w = QFontMetrics(tag_font).horizontalAdvance(tag_text) if tag_text else 0
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         # Draw hover and selection ourselves across the whole row, then let the
         # style draw only the icon and name, so nothing paints a second bar.
@@ -443,9 +465,9 @@ class _FolderRowDelegate(QStyledItemDelegate):
         reserve = 0
         if needs_check:
             reserve += 14
-        if missing:
+        if tag_text:
             reserve += tag_w + 10
-        elif count:
+        if count and not missing:
             reserve += opt.fontMetrics.horizontalAdvance(str(count)) + 14
         if hovered and not tree.dragging:
             reserve += 16
@@ -474,11 +496,21 @@ class _FolderRowDelegate(QStyledItemDelegate):
                     for dy in (-4, 0, 4):
                         painter.drawEllipse(QPoint(cx + dx, cy + dy), 1, 1)
                 right -= 16
-            if missing:
+            if count and not missing and unlisted:
+                text = str(count)
+                w = option.fontMetrics.horizontalAdvance(text) + 10
+                pill = QRect(right - w, option.rect.center().y() - 9, w, 18)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#2C2C2E"))
+                painter.drawRoundedRect(pill, 9, 9)
+                painter.setPen(QColor("#AEAEB2"))
+                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+                right -= w + 4
+            if tag_text:
                 painter.setFont(tag_font)
-                painter.setPen(QColor("#FFB340"))
+                painter.setPen(QColor("#FFB340" if missing else "#98989D"))
                 tag_rect = QRect(right - tag_w, option.rect.top(), tag_w, option.rect.height())
-                painter.drawText(tag_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), MISSING_TAG)
+                painter.drawText(tag_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), tag_text)
                 right -= tag_w + 4
             elif count:
                 text = str(count)
@@ -2026,6 +2058,126 @@ class _WaitingPage(_ListPage):
         )
 
 
+def walk_download_folders(root: Path) -> dict[str, str]:
+    """Every real folder in ``root`` (lower-case path -> path), as the sidebar mirrors them.
+
+    Hidden folders (a leading ``.``, ``$`` or ``~``, such as ``.staging``) are left out,
+    and the walk stops at ``MIRROR_DEPTH`` levels or ``MIRROR_LIMIT`` folders.
+    """
+    out: dict[str, str] = {}
+    todo: list[tuple[Path, str, int]] = [(root, "", 0)]
+    while todo and len(out) < MIRROR_LIMIT:
+        here, rel_here, depth = todo.pop()
+        if depth >= MIRROR_DEPTH:
+            continue
+        try:
+            subs = [e for e in os.scandir(here) if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for e in subs:
+            if e.name.startswith((".", "$", "~")):
+                continue
+            rel_e = f"{rel_here}\\{e.name}" if rel_here else e.name
+            out[rel_e.lower()] = rel_e
+            todo.append((Path(e.path), rel_e, depth + 1))
+    return out
+
+
+class _UnlistedPage(QWidget):
+    """A real folder in Downloads that isn't one of your folders: show it, and offer what to do."""
+
+    def __init__(self, tab: FoldersTab) -> None:
+        super().__init__(tab)
+        self.tab = tab
+        self.path = ""
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 22, 28, 22)
+        lay.setSpacing(14)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        icon = QLabel(self)
+        icon.setPixmap(make_vector_icon("folder", "#8E8E93", 44).pixmap(44, 44))
+        icon.setFixedSize(48, 48)
+        head.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        crumb_row = QHBoxLayout()
+        crumb_row.setSpacing(8)
+        self.crumb = QLabel("", self)
+        self.crumb.setObjectName("Breadcrumb")
+        crumb_row.addWidget(self.crumb)
+        pill = QLabel("Not set up", self)
+        pill.setObjectName("UnlistedPill")
+        pill.setToolTip(UNLISTED_TIP)
+        crumb_row.addWidget(pill)
+        crumb_row.addStretch(1)
+        col.addLayout(crumb_row)
+        self.title = QLabel("", self)
+        self.title.setObjectName("UnlistedTitle")
+        col.addWidget(self.title)
+        head.addLayout(col, 1)
+        lay.addLayout(head)
+
+        card, cl = _card(self)
+        self.text = QLabel("", card)
+        self.text.setWordWrap(True)
+        cl.addWidget(self.text)
+        add_row = QHBoxLayout()
+        self.btn_add = _quiet_button(
+            "Add to my folders", "Keep this folder as it is and list it as one of your folders", card, "Primary"
+        )
+        self.btn_add.clicked.connect(lambda: self.tab.add_unlisted(self.path))
+        add_row.addWidget(self.btn_add)
+        add_row.addStretch(1)
+        cl.addLayout(add_row)
+        lay.addWidget(card)
+
+        move, ml = _card(self)
+        mt = QLabel("Or move its files into one of your folders", move)
+        mt.setObjectName("CardTitle")
+        ml.addWidget(mt)
+        self.move_note = QLabel("", move)
+        self.move_note.setObjectName("Muted")
+        self.move_note.setWordWrap(True)
+        ml.addWidget(self.move_note)
+        move_row = QHBoxLayout()
+        self.target = QComboBox(move)
+        self.target.setAccessibleName("Folder to move the files into")
+        self.target.setToolTip("Folder to move the files into")
+        self.target.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.target.setMinimumContentsLength(18)
+        move_row.addWidget(self.target, 1)
+        self.btn_move = _quiet_button("Move its files", "Move every file in this folder into the folder you picked", move)
+        self.btn_move.clicked.connect(lambda: self.tab.move_unlisted(self.path, str(self.target.currentData() or "")))
+        move_row.addWidget(self.btn_move)
+        ml.addLayout(move_row)
+        lay.addWidget(move)
+        lay.addStretch(1)
+
+    def show_unlisted(self, path: str) -> None:
+        self.path = fd.norm_path(path)
+        parts = self.path.split("\\")
+        self.title.setText(parts[-1])
+        self.crumb.setText(_crumb("\\".join(parts[:-1])))
+        n = self.tab.files_inside(self.path)
+        where = _crumb("\\".join(parts[:-1])) if len(parts) > 1 else "Downloads"
+        self.text.setText(
+            f"“{parts[-1]}” is a real folder in {where} with {n} file{'s' if n != 1 else ''} directly inside, "
+            "but it isn't one of your folders, so nothing is sorted into it. Nothing here moves unless you choose."
+        )
+        self.target.clear()
+        suggested = self.tab.suggested_target(self.path)
+        for target in self.tab.unlisted_targets(self.path):
+            label = _crumb(target) + ("  (same name)" if target == suggested else "")
+            self.target.addItem(label, target)
+        if suggested:
+            self.target.setCurrentIndex(max(0, self.target.findData(suggested)))
+        self.btn_move.setEnabled(self.target.count() > 0)
+        self.move_note.setText(
+            "Files keep their names and any folders inside come along. Nothing is replaced, and you can undo it."
+        )
+
+
 class _EmptyPage(QWidget):
     def __init__(self, tab: FoldersTab) -> None:
         super().__init__(tab)
@@ -2112,6 +2264,14 @@ class FoldersTab(QWidget):
         self._other_types: dict[str, int] = {}
         self._missing: set[str] = set()
         self._leftover: set[str] = set()
+        self._disk_dirs: dict[str, str] = {}
+        # Keep the sidebar in step with Downloads: a light check for added, renamed or
+        # removed folders every few seconds while the screen is showing.
+        self._watch_running = False
+        self._watch_timer = QTimer(self)
+        self._watch_timer.setInterval(4000)
+        self._watch_timer.timeout.connect(self.check_disk_folders)
+        self._watch_timer.start()
         self._leftover_for: object = None
         self._scanned = False
         self._decisions: list[tuple[FileCandidate, RouteDecision]] = []
@@ -2258,7 +2418,16 @@ class FoldersTab(QWidget):
         self.page_wait = _WaitingPage(self)
         self.page_empty = _EmptyPage(self)
         self.page_project = _ProjectPage(self)
-        for p in (self.page_folder, self.page_other, self.page_dupes, self.page_wait, self.page_empty, self.page_project):
+        self.page_unlisted = _UnlistedPage(self)
+        for p in (
+            self.page_folder,
+            self.page_other,
+            self.page_dupes,
+            self.page_wait,
+            self.page_empty,
+            self.page_project,
+            self.page_unlisted,
+        ):
             self.stack.addWidget(p)
         self.stack.setCurrentIndex(PAGE_EMPTY)
         rl.addWidget(self.stack, 1)
@@ -2487,6 +2656,7 @@ class FoldersTab(QWidget):
             strays: dict[str, int] = {}
             missing: set[str] = set()
             other_types: dict[str, int] = {}
+            disk_dirs: dict[str, str] = {}  # every real folder in Downloads: lower-case path -> path
             try:
                 other_parts = [x for x in fd.norm_path(cfg.default_folder).split("\\") if x]
                 other_dir = root.joinpath(*other_parts) if other_parts else None
@@ -2530,6 +2700,16 @@ class FoldersTab(QWidget):
                             strays[dest] = strays.get(dest, 0) + 1
             except OSError:
                 pass
+            # The sidebar mirrors Downloads: note every real folder (and its file count),
+            # so folders the settings don't list still show.
+            disk_dirs.update(walk_download_folders(root))
+            for key, rel_d in disk_dirs.items():
+                if key in counts:
+                    continue
+                try:
+                    counts[key] = sum(1 for f in os.scandir(root.joinpath(*rel_d.split("\\"))) if f.is_file())
+                except OSError:
+                    counts[key] = 0
             try:
                 dupes = svc.list_duplicate_files()
             except Exception:  # noqa: BLE001 - a broken duplicate cache must not break the screen
@@ -2560,6 +2740,7 @@ class FoldersTab(QWidget):
                 "waiting": waiting,
                 "strays": strays,
                 "missing": missing,
+                "disk_dirs": disk_dirs,
                 "other_types": other_types,
             }
 
@@ -2576,10 +2757,15 @@ class FoldersTab(QWidget):
         self._strays = dict(state.get("strays", {}))
         self._other_types = dict(state.get("other_types", {}))
         self._missing = set(state.get("missing", set()))
+        disk_dirs = dict(state.get("disk_dirs", {}))
+        mirror_changed = set(disk_dirs) != set(self._disk_dirs)
+        self._disk_dirs = disk_dirs
         self._scanned = True
         self._dupes = list(state.get("dupes", []))
         self._waiting = list(state.get("waiting", []))
         self._decisions_for = -1
+        if mirror_changed:
+            self._rebuild_tree()
         self._refresh_tree_counts()
         self._refresh_handled_rows()
         self._refresh_tray()
@@ -2653,6 +2839,74 @@ class FoldersTab(QWidget):
             self.missing_btn.setToolTip(tip)
         self.missing_bar.setVisible(show)
         self.drag_tip.setVisible(self._tip_wanted and not show)
+
+    def unlisted_targets(self, path: str) -> list[str]:
+        """Your folders that files from ``path`` could move into (not itself or a folder inside it)."""
+        key = fd.norm_path(path).lower()
+        arch = fd.working_architecture(self.config())
+        out = []
+        for node in arch.nodes:
+            p = fd.path_of(arch, node)
+            low = p.lower()
+            if low == key or low.startswith(key + "\\") or fd.is_fixed_projects_folder(p):
+                continue
+            if low.startswith(fd.DONE_PATH.lower() + "\\"):
+                continue
+            out.append(p)
+        return sorted(out, key=str.lower)
+
+    def suggested_target(self, path: str) -> str:
+        """One of your folders with the same name (like CAD › STEP for a stray STEP), if there is one."""
+        leaf = fd.norm_path(path).split("\\")[-1].lower()
+        same = [t for t in self.unlisted_targets(path) if t.split("\\")[-1].lower() == leaf]
+        return same[0] if len(same) == 1 else ""
+
+    def confirm(self, title: str, text: str) -> bool:
+        """Ask before moving files. Tests replace this."""
+        ans = QMessageBox.question(self, title, text)
+        return ans == QMessageBox.StandardButton.Yes
+
+    def add_unlisted(self, path: str) -> None:
+        """List a real folder as one of your folders, as it is. Nothing moves."""
+        rel = fd.norm_path(path)
+        parent = "\\".join(rel.split("\\")[:-1])
+        leaf = rel.split("\\")[-1]
+        arch = fd.working_architecture(self.config())
+        if parent and fd.find_node(arch, parent) is None:
+            self.notice.emit(f"Add “{parent.split(chr(92))[-1]}” to your folders first.", None)
+            return
+        try:
+            change = fd.add_folder(copy.deepcopy(self.service.config), leaf, parent)
+        except fd.DesignerError as exc:
+            self.notice.emit(str(exc), None)
+            return
+        change.fill_path = ""
+        change.fill_paths = []
+        self._selected = change.selected_path or rel
+        self._page = PAGE_FOLDER
+        self.commit(change.config, f"“{leaf}” is one of your folders now", change=change)
+
+    def move_unlisted(self, path: str, target: str) -> None:
+        """Move every file in a real folder into one of your folders, keeping folders inside. With Undo."""
+        rel = fd.norm_path(path)
+        target = fd.norm_path(target)
+        if not rel or not target:
+            return
+        n = self.files_inside(rel)
+        leaf = rel.split("\\")[-1]
+        if not self.confirm(
+            "Move files",
+            f"Move everything in “{leaf}” ({n} file{'s' if n != 1 else ''} directly inside, plus any folders in it) "
+            f"into {_crumb(target)}? Nothing is replaced, and you can undo it.",
+        ):
+            return
+        cfg = copy.deepcopy(self.service.config)
+        message = f"Moved “{leaf}” into {target.split(chr(92))[-1]}"
+        change = fd.Change(cfg, message, disk_moves=[(rel, target)], selected_path=target)
+        self._selected = target
+        self._page = PAGE_FOLDER
+        self.commit(cfg, message, change=change)
+        QTimer.singleShot(0, self.scan_disk)
 
     def create_all_missing(self) -> None:
         """Make every folder that isn't in Downloads yet, in one step with one Undo."""
@@ -2867,6 +3121,9 @@ class FoldersTab(QWidget):
             empty.setToolTip(0, "Make one with the + next to Projects. Type a word and pick its files.")
             proj_head.addChild(empty)
         proj_head.setExpanded(True)
+        disk_selected = self._add_disk_folders(cfg, types_head, proj_head)
+        if selected_item is None:
+            selected_item = disk_selected
 
         # Done: finished projects, closed unless one of them is open.
         done = fd.done_projects(cfg)
@@ -2898,6 +3155,84 @@ class FoldersTab(QWidget):
         self._update_missing_bar()
         self.drop_top.hide()
         self.drag_banner.hide()
+
+    def _add_disk_folders(
+        self, cfg: Config, types_head: QTreeWidgetItem, proj_head: QTreeWidgetItem
+    ) -> QTreeWidgetItem | None:
+        """Mirror Downloads: add every real folder the settings don't list, under its real parent.
+
+        Returns the added row for the selected folder, if it is one of them.
+        """
+        if not self._disk_dirs:
+            return None
+        selected: QTreeWidgetItem | None = None
+        rows: dict[str, QTreeWidgetItem] = {}
+        it = QTreeWidgetItemIterator(self.tree)
+        while it.value() is not None:
+            item = it.value()
+            path = str(item.data(0, ROLE_PATH) or "")
+            if path and not item.data(0, ROLE_SECTION):
+                rows.setdefault(path.lower(), item)
+            it += 1
+        projects = fd.PROJECTS_FOLDER.lower()
+        done = fd.DONE_PATH.lower()
+        skip_top = {DUPLICATES_DIR.lower(), fd.norm_path(cfg.default_folder).lower(), projects}
+        icon = make_vector_icon("folder", "#8E8E93", 16)
+        added = False
+        for key in sorted(self._disk_dirs, key=lambda k: (k.count("\\"), k)):
+            if key in rows or key in skip_top or key == done or key.startswith(done + "\\"):
+                continue
+            rel = self._disk_dirs[key]
+            parent_key = key.rsplit("\\", 1)[0] if "\\" in key else ""
+            if parent_key:
+                parent = rows.get(parent_key) or (proj_head if parent_key == projects else None)
+            else:
+                parent = types_head
+            if parent is None:
+                continue
+            name = rel.split("\\")[-1]
+            item = QTreeWidgetItem([name])
+            item.setData(0, ROLE_PATH, rel)
+            item.setData(0, ROLE_UNLISTED, True)
+            n = self.files_inside(rel)
+            item.setData(0, ROLE_COUNT, n)
+            item.setIcon(0, icon)
+            item.setToolTip(0, UNLISTED_TIP + (f"\n{n} file{'s' if n != 1 else ''} inside" if n else ""))
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
+            parent.addChild(item)
+            rows[key] = item
+            added = True
+            if key == self._selected.lower():
+                selected = item
+        if added:
+            # Keep each level in name order, as File Explorer shows it.
+            for head in (types_head, proj_head):
+                head.sortChildren(0, Qt.SortOrder.AscendingOrder)
+        return selected
+
+    def check_disk_folders(self) -> None:
+        """Rescan when a folder was added, renamed or removed in Downloads since the last look."""
+        if self._watch_running or self._scan_running or not self.isVisible() or not self._scanned:
+            return
+        self._watch_running = True
+        root = self.service.watch_root
+
+        def _done(found: dict) -> None:
+            self._watch_running = False
+            if set(found) != set(self._disk_dirs):
+                self.scan_disk()
+
+        def _err(_msg: str) -> None:
+            self._watch_running = False
+
+        run_async(lambda: walk_download_folders(root), _done, _err, parent=self)
+
+    def is_unlisted(self, path: str) -> bool:
+        """True for a real folder in Downloads that isn't one of your folders."""
+        key = fd.norm_path(path).lower()
+        if not key or key not in self._disk_dirs:
+            return False
+        return fd.find_node(fd.working_architecture(self.config()), key) is None and fd.project_at(self.config(), key) is None
 
     def _on_tree_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
         section = item.data(0, ROLE_SECTION)
@@ -2937,11 +3272,15 @@ class FoldersTab(QWidget):
         """The page to show: a project gets its own page; other folders the sentence page."""
         if self._page == PAGE_FOLDER and self._selected and fd.project_at(self.config(), self._selected):
             return PAGE_PROJECT
+        if self._page == PAGE_FOLDER and self._selected and self.is_unlisted(self._selected):
+            return PAGE_UNLISTED
         return self._page
 
     def _refresh_page(self) -> None:
         if self._stack_index() == PAGE_PROJECT:
             self.page_project.show_project(self._selected)
+        elif self._stack_index() == PAGE_UNLISTED:
+            self.page_unlisted.show_unlisted(self._selected)
         elif self._page == PAGE_FOLDER and self._selected:
             self.page_folder.show_folder(self._selected)
             self.page_folder.set_hints(self._suggestions)
@@ -3275,6 +3614,15 @@ class FoldersTab(QWidget):
 
     def _open_folder_menu(self, path: str, global_pos: QPoint) -> None:
         if not path:
+            return
+        if self.is_unlisted(path):
+            menu = QMenu(self)
+            menu.addAction("Add to my folders").triggered.connect(lambda: self.add_unlisted(path))
+            menu.addAction("Move its files into…").triggered.connect(lambda: self.select_path(path))
+            menu.addAction("Show in File Explorer").triggered.connect(
+                lambda: self.action_requested.emit("tree:open_explorer", path)
+            )
+            menu.exec(global_pos)
             return
         cfg = self.config()
         leaf = fd.norm_path(path).split("\\")[-1]

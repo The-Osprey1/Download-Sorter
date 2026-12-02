@@ -200,3 +200,160 @@ def test_one_missing_folder_shows_no_create_all(app_paths: AppPaths, v3_qapp) ->
     finally:
         win.close()
         svc.stop(timeout=1.0)
+
+
+# ---------------------------------------------------------------------------
+# The sidebar mirrors Downloads: real folders show even when they aren't your folders
+# ---------------------------------------------------------------------------
+def test_real_folders_show_even_when_not_set_up(app_paths: AppPaths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
+    from download_sorter.ui.folders.folders_tab import PAGE_UNLISTED, ROLE_UNLISTED
+
+    cfg = Config.with_starter_defaults()
+    dl = app_paths.downloads_dir
+    for rel in ("3D Models/STEP", "3D Models/CAD/STEP", "3D Models/Cast in Steel/Horsemans Axe", "My Stuff"):
+        (dl / rel).mkdir(parents=True, exist_ok=True)
+    (dl / "3D Models" / "STEP" / "old.step").write_bytes(b"x")
+    (dl / "3D Models" / "Cast in Steel" / "Horsemans Axe" / "axe.stl").write_bytes(b"x")
+    (dl / ".staging").mkdir()
+    cfg = fd.merge_folder(cfg, "CAD", "3D Models").config
+    cfg = fd.add_folder(
+        cfg,
+        "CAD",
+        "3D Models",
+        fd.FolderCues(extensions=[".step", ".stp", ".f3d", ".f3z", ".sldprt", ".sldasm", ".slddrw"]),
+    ).config  # STEP now lives in 3D Models\CAD\STEP
+    assert fd.find_node(fd.working_architecture(cfg), "3D Models\\STEP") is None
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    monkeypatch.setattr(tab, "confirm", lambda *_a: True)
+    try:
+        _scan(tab, v3_qapp)
+        stray = _row(tab, "3D Models\\STEP")
+        assert stray.data(0, ROLE_UNLISTED) is True
+        assert tab.files_inside("3D Models\\STEP") == 1
+        assert _row(tab, "3D Models\\Cast in Steel").data(0, ROLE_UNLISTED) is True
+        assert _row(tab, "3D Models\\Cast in Steel\\Horsemans Axe").data(0, ROLE_UNLISTED) is True
+        assert _row(tab, "My Stuff").data(0, ROLE_UNLISTED) is True
+        assert not _row(tab, "3D Models\\CAD\\STEP").data(0, ROLE_UNLISTED)
+        import pytest
+
+        with pytest.raises(AssertionError):
+            _row(tab, ".staging")
+
+        # Its page says what it is and offers the folder with the same name.
+        tab.select_path("3D Models\\STEP")
+        v3_qapp.processEvents()
+        assert tab._stack_index() == PAGE_UNLISTED  # noqa: SLF001
+        page = tab.page_unlisted
+        assert "isn't one of your folders" in page.text.text()
+        assert page.target.currentData() == "3D Models\\CAD\\STEP"
+
+        # Move its files: the file lands in CAD\STEP and the stray folder goes away.
+        page.btn_move.click()
+        deadline = time.monotonic() + 15.0
+        moved = dl / "3D Models" / "CAD" / "STEP" / "old.step"
+        while time.monotonic() < deadline and not moved.exists():
+            v3_qapp.processEvents()
+        assert moved.is_file()
+        assert not (dl / "3D Models" / "STEP").exists()
+
+        # Add to my folders: My Stuff becomes one of your folders and nothing moves.
+        tab.add_unlisted("My Stuff")
+        v3_qapp.processEvents()
+        assert fd.find_node(fd.working_architecture(svc.config), "My Stuff") is not None
+        _scan(tab, v3_qapp)
+        assert not _row(tab, "My Stuff").data(0, ROLE_UNLISTED)
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def _all_rows(tab) -> set[str]:  # noqa: ANN001
+    from PySide6.QtWidgets import QTreeWidgetItemIterator
+
+    from download_sorter.ui.folders.folders_tab import ROLE_PATH
+
+    out: set[str] = set()
+    it = QTreeWidgetItemIterator(tab.tree)
+    while it.value() is not None:
+        path = str(it.value().data(0, ROLE_PATH) or "")
+        if path:
+            out.add(path.lower())
+        it += 1
+    return out
+
+
+def _shown_elsewhere(cfg: Config, key: str) -> bool:
+    """Folders the sidebar shows as a heading or a Handled automatically row, not as a folder row."""
+    from download_sorter.fs_ops import DUPLICATES_DIR
+
+    return key in {
+        DUPLICATES_DIR.lower(),
+        fd.norm_path(cfg.default_folder).lower(),
+        fd.PROJECTS_FOLDER.lower(),
+        fd.DONE_PATH.lower(),
+    }
+
+
+def test_every_real_folder_in_downloads_is_in_the_sidebar(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    """The sidebar mirrors Downloads: no real folder may be missing from it."""
+    from download_sorter.ui.folders.folders_tab import walk_download_folders
+
+    dl = app_paths.downloads_dir
+    for rel in (
+        "3D Models/3MF",
+        "3D Models/STEP",
+        "3D Models/SolidWorks",
+        "3D Models/Fusion 360",
+        "3D Models/CNC FIles",
+        "3D Models/CAD/STEP",
+        "3D Models/Projects/Bottle Opener",
+        "3D Models/Cast in Steel/Horsemans Axe/Blade",
+        "3D Models/Cast in Steel/Reports & Docs",
+        "Documents/Taxes 2026",
+        "Projects/Garden",
+        "Random Folder/Inside/Deeper",
+        "Other",
+        "Duplicates",
+    ):
+        (dl / rel).mkdir(parents=True, exist_ok=True)
+    cfg = Config.with_starter_defaults()
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    try:
+        _scan(tab, v3_qapp)
+        rows = _all_rows(tab)
+        on_disk = walk_download_folders(dl)
+        assert "3d models\\cast in steel\\horsemans axe\\blade" in on_disk
+        missing = sorted(on_disk[k] for k in on_disk if k not in rows and not _shown_elsewhere(svc.config, k))
+        assert missing == [], f"Real folders missing from the sidebar: {missing}"
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_sidebar_follows_folders_made_or_removed_on_disk(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    dl = app_paths.downloads_dir
+    cfg = Config.with_starter_defaults()
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    try:
+        _scan(tab, v3_qapp)
+        assert "made in explorer" not in _all_rows(tab)
+        (dl / "Made in Explorer").mkdir()
+        tab.check_disk_folders()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and "made in explorer" not in _all_rows(tab):
+            v3_qapp.processEvents()
+        assert "made in explorer" in _all_rows(tab)
+
+        (dl / "Made in Explorer").rmdir()
+        tab.check_disk_folders()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and "made in explorer" in _all_rows(tab):
+            v3_qapp.processEvents()
+        assert "made in explorer" not in _all_rows(tab)
+        assert tab._watch_timer.isActive()  # noqa: SLF001 - it keeps checking on its own
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
