@@ -311,7 +311,8 @@ def test_clean_old_downloads_keeps_only_newer_installers(tmp_path: Path) -> None
     folder.mkdir()
     keep = folder / "DownloadSorter-Setup-v999.0.0-windows-x64.exe"
     for item in (keep, folder / f"DownloadSorter-Setup-v{__version__}-windows-x64.exe",
-                 folder / "DownloadSorter-Setup-v2.8.0-windows-x64.exe", folder / "half.exe.part", folder / "junk.txt"):
+                 folder / "DownloadSorter-Setup-v2.8.0-windows-x64.exe", folder / "half.exe.part", folder / "junk.txt",
+                 folder / "DownloadSorter-Setup-v0.1.0-rc.1-windows-x64.exe"):
         item.write_bytes(b"x")
     updater.clean_old_downloads(tmp_path)
     assert [p.name for p in folder.iterdir()] == [keep.name]

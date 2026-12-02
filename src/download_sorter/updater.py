@@ -251,7 +251,7 @@ def clean_old_downloads(data_dir: Path) -> None:
         return
     for item in folder.iterdir():
         name = item.name
-        found = re.search(r"-v(\d+(?:\.\d+)*)-", name)
+        found = re.search(r"-v(\d+(?:\.\d+)*(?:-(?:alpha|beta|rc|a|b)\.?\d*)?)-", name, re.IGNORECASE)
         if name.endswith(".part") or not found or not update_check.is_newer(found.group(1)):
             try:
                 item.unlink()
