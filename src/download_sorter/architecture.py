@@ -1885,14 +1885,8 @@ class FolderArchitecture:
         return arch
 
 
-_CORE_DEFAULT_TIER2_NAMES: frozenset[str] = frozenset(
-    {"PDF", "Word", "Spreadsheets", "Presentations", "3MF", "STL", "G-Code", "STEP"}
-)
-
-
 def architecture_from_config(cfg: Config) -> FolderArchitecture:
     """Build or restore a ``FolderArchitecture`` accurately representing ``cfg``."""
-    from download_sorter.config import DEFAULT_TYPE_SUBFOLDERS
 
     if isinstance(cfg.architecture, dict) and cfg.architecture.get("nodes"):
         arch = FolderArchitecture.from_dict(cfg.architecture)
@@ -1922,13 +1916,12 @@ def architecture_from_config(cfg: Config) -> FolderArchitecture:
         arch.nodes.append(node)
         t1_by_name[cat_name.lower()] = node
 
-    # 2. Populate clean Tier 2 starter subfolders + any user-customized type_subfolders
+    # 2. Every type subfolder files are really sent to (Images\PNG, 3D Models\CNC...).
+    # Leaving one out hid it on the Folders screen, and the first folder edit then
+    # dropped it, so those files started landing loose in the main folder instead.
     if cfg.use_type_subfolders:
         sub_groups: dict[tuple[str, str], list[str]] = {}
         for ext, sub in cfg.type_subfolders.items():
-            is_custom_sub = sub != DEFAULT_TYPE_SUBFOLDERS.get(ext)
-            if sub not in _CORE_DEFAULT_TIER2_NAMES and not is_custom_sub:
-                continue
             parent_cat = cfg.category_map.get(ext, "")
             top = parent_cat.split("\\")[0].strip() if parent_cat else ""
             if top and sub:
