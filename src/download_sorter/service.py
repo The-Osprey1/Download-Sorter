@@ -294,9 +294,13 @@ class SorterService:
         settle_seconds: float | None = None,
         *,
         bypass_3mf_hold: bool = False,
+        automatic: bool = False,
         on_progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
-        """Sort eligible top-level files in ``watch_root`` cleanly in one batch."""
+        """Sort eligible top-level files in ``watch_root`` cleanly in one batch.
+
+        ``automatic`` is the sweep at startup: it leaves files Undo put back alone.
+        """
         if on_progress is not None:
             on_progress(0, 0, "Scanning Downloads...")
         with self._lock:
@@ -325,6 +329,7 @@ class SorterService:
             candidates,
             settle_seconds=wait,
             bypass_3mf_hold=bypass_3mf_hold,
+            automatic=automatic,
             on_progress=on_progress,
         )
 
@@ -1676,6 +1681,7 @@ class SorterService:
         slicer_sync.configure(self.paths.data_dir)
         slicer_sync.flush()
         try:
+            self.db.prune_undo_holds()
             self.db.prune_missing_hashes()
         except Exception:
             logging.debug("Could not prune missing file hashes", exc_info=True)
@@ -1911,7 +1917,7 @@ class SorterService:
                 # Process existing top-level files once: at startup, or as soon as
                 # the welcome steps are done on a first run.
                 swept_existing = True
-                self.scan_top_level_now()
+                self.scan_top_level_now(automatic=True)
             self._wake_event.wait(timeout=self._next_wait_seconds())
             self._wake_event.clear()
             if self._stop_event.is_set():
@@ -1925,7 +1931,7 @@ class SorterService:
             with self._lock:
                 wait = self.config.settle_seconds
             if queued:
-                self._process_paths(queued, settle_seconds=wait, requeue_unsettled=True)
+                self._process_paths(queued, settle_seconds=wait, requeue_unsettled=True, automatic=True)
 
     def _process_paths(
         self,
@@ -1933,6 +1939,7 @@ class SorterService:
         *,
         settle_seconds: float,
         requeue_unsettled: bool = False,
+        automatic: bool = False,
         bypass_3mf_hold: bool = False,
         on_progress: ProgressCallback | None = None,
         overrides: dict[str, str] | None = None,
@@ -1958,6 +1965,11 @@ class SorterService:
                 on_progress(index - 1, total, path.name)
             if not path.exists() or not path.is_file():
                 self._clear_busy(path)  # deleted or moved by the user: nothing to retry
+                continue
+            if automatic and self.db.is_undo_held(path):
+                # Undo put it here, so it stays until the person tidies it.
+                self._clear_busy(path)
+                left += 1
                 continue
             try:
                 root = path.resolve().parent
