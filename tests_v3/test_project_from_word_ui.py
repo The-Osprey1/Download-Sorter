@@ -188,7 +188,10 @@ def test_a_type_folder_with_a_word_gets_a_note_and_the_sidebar_points_to_it(app_
         heads = {str(tab.tree.topLevelItem(i).data(0, ROLE_SECTION)): tab.tree.topLevelItem(i) for i in range(tab.tree.topLevelItemCount())}
         assert heads["types"].text(0) == "By type"
         assert heads["types"].data(0, ROLE_CHECK) == 1
-        rows = {str(heads["types"].child(j).data(0, ROLE_PATH)): heads["types"].child(j) for j in range(heads["types"].childCount())}
+        top = [heads["types"].child(j) for j in range(heads["types"].childCount())]
+        # Folders not in Downloads yet sit one step in, under "Not made yet".
+        top += [g.child(k) for g in top if g.data(0, ROLE_SECTION) for k in range(g.childCount())]
+        rows = {str(item.data(0, ROLE_PATH)): item for item in top}
         assert rows["Images"].data(0, ROLE_CHECK) and not rows["Documents"].data(0, ROLE_CHECK)
         tab.open_next_check()
         v3_qapp.processEvents()

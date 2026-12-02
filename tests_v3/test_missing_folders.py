@@ -152,7 +152,13 @@ def test_missing_folders_look_different_and_create_all_makes_them(app_paths: App
         assert not documents.data(0, ROLE_MISSING)
         missing = tab.missing_folders()
         assert "Receipts" in missing and "Fonts" in missing and "Documents" not in missing
-        assert not tab.missing_bar.isHidden()
+        # The top folders not made yet fold into one "Not made yet" row with Create all.
+        from download_sorter.ui.folders.folders_tab import ROLE_SECTION, SECTION_MISSING
+
+        group = receipts.parent()
+        assert group is not None and group.data(0, ROLE_SECTION) == SECTION_MISSING
+        assert group.text(0) == "Not made yet"
+        assert tab.missing_bar.isHidden()  # the row carries Create all instead
         assert tab.missing_btn.text() == "Create all folders"
         assert tab.drag_tip.isHidden()
 

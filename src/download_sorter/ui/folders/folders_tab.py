@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
     QWidgetItem,
 )
 
-from download_sorter.ui.appearance import qcolor
+from download_sorter.ui.appearance import c as live_color, qcolor
 from download_sorter import fixes
 from download_sorter import folder_designer as fd
 from download_sorter.config import Config
@@ -88,6 +88,7 @@ PAGE_UNLISTED = 6  # a real folder in Downloads that isn't one of your folders
 SECTION_TYPES = "types"
 SECTION_PROJECTS = "projects"
 SECTION_DONE = "done"
+SECTION_MISSING = "missing"  # By type › Not made yet, holding the top folders not in Downloads yet
 
 _STYLE = """
 QFrame#FoldersSidebar { background: #161618; border-right: 1px solid #2C2C2E; }
@@ -262,6 +263,37 @@ def _elide(text: str, limit: int = 30) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _tick_lines(lines: list[tuple[bool, str]]) -> str:
+    """Reasons as rich text, each with a green tick or a grey cross in front."""
+    from html import escape
+
+    out = []
+    for ok, text in lines:
+        if not text:
+            continue
+        mark = (
+            f'<span style="color:{live_color("#30D158")};font-weight:700">✓</span>'
+            if ok
+            else f'<span style="color:{live_color("#8E8E93")};font-weight:700">✕</span>'
+        )
+        out.append(f"{mark}&nbsp;&nbsp;{escape(text)}")
+    return "<br>".join(out)
+
+
+def _folder_summary(inside: int, waiting: int, missing: bool) -> str:
+    """The line under a folder's name: '86 files inside · 3 waiting in Downloads'."""
+    parts = []
+    if missing:
+        parts.append("Not in Downloads yet")
+    elif inside:
+        parts.append(f"{inside} file{'s' if inside != 1 else ''} inside")
+    else:
+        parts.append("Empty for now")
+    if waiting:
+        parts.append(f"{waiting} waiting in Downloads")
+    return "  ·  ".join(parts)
+
+
 def _crumb(path: str) -> str:
     parts = [p for p in fd.norm_path(path).split("\\") if p]
     return " › ".join(["Downloads", *parts])
@@ -377,6 +409,9 @@ class _FolderRowDelegate(QStyledItemDelegate):
         """
         section = str(index.data(ROLE_SECTION) or "")
         text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        if section == SECTION_MISSING:
+            self._paint_missing_group(painter, option, index, text)
+            return
         painter.save()
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -416,6 +451,43 @@ class _FolderRowDelegate(QStyledItemDelegate):
                     painter.drawPolyline([QPoint(cx - 3, cy - 1), QPoint(cx, cy + 2), QPoint(cx + 3, cy - 1)])
                 else:
                     painter.drawPolyline([QPoint(cx - 1, cy - 3), QPoint(cx + 2, cy), QPoint(cx - 1, cy + 3)])
+        finally:
+            painter.restore()
+
+    def _paint_missing_group(self, painter, option, index, text: str) -> None:  # noqa: ANN001
+        """One quiet row for the folders not in Downloads yet: how many, and Create all."""
+        painter.save()
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+            r = option.rect
+            if hovered:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(qcolor("#232326"))
+                painter.drawRoundedRect(r.adjusted(0, 1, -1, -1), 6, 6)
+            self._missing_icon.paint(painter, QRect(r.left() + 4, r.center().y() - 8, 16, 16))
+            painter.setFont(option.font)
+            painter.setPen(qcolor("#8E8E93"))
+            name_rect = r.adjusted(26, 0, -SECTION_ACTION_WIDTH, 0)
+            painter.drawText(name_rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            n = self._tree.model().rowCount(index)
+            small = QFont(option.font)
+            small.setBold(True)
+            fm = QFontMetrics(small)
+            painter.setFont(small)
+            action = "Create all"
+            aw = fm.horizontalAdvance(action)
+            painter.setPen(qcolor("#3395FF" if hovered else ACCENT))
+            act_rect = QRect(r.right() - 6 - aw, r.top(), aw, r.height())
+            painter.drawText(act_rect, int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), action)
+            count = str(n)
+            cw = fm.horizontalAdvance(count)
+            painter.setPen(qcolor("#8E8E93"))
+            painter.drawText(
+                QRect(act_rect.left() - 10 - cw, r.top(), cw, r.height()),
+                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                count,
+            )
         finally:
             painter.restore()
 
@@ -577,7 +649,8 @@ class _FolderTree(QTreeWidget):
 
     def drawBranches(self, painter, rect, index) -> None:  # noqa: N802, ANN001
         """Draw only a small chevron for folders that hold folders; never a highlight."""
-        if index.data(ROLE_SECTION) or not self.model().hasChildren(index):
+        section = index.data(ROLE_SECTION)
+        if (section and section != SECTION_MISSING) or not self.model().hasChildren(index):
             return
         painter.save()
         try:
@@ -626,14 +699,14 @@ class _FolderTree(QTreeWidget):
         if item is None:
             return ""  # empty space: top of Downloads
         if item.data(0, ROLE_SECTION):
-            return "" if item.data(0, ROLE_SECTION) == SECTION_TYPES else None
+            return "" if item.data(0, ROLE_SECTION) in (SECTION_TYPES, SECTION_MISSING) else None
         rect = self.visualItemRect(item)
         # Dropping on the top or bottom edge of a row means "next to it", so the parent.
         edge = max(4, rect.height() // 5)
         if pos.y() < rect.top() + edge or pos.y() > rect.bottom() - edge:
             parent = item.parent()
             if parent is not None and parent.data(0, ROLE_SECTION):
-                return "" if parent.data(0, ROLE_SECTION) == SECTION_TYPES else None
+                return "" if parent.data(0, ROLE_SECTION) in (SECTION_TYPES, SECTION_MISSING) else None
             return str(parent.data(0, ROLE_PATH) or "") if parent else ""
         return str(item.data(0, ROLE_PATH) or "")
 
@@ -888,6 +961,11 @@ class _FolderPage(QWidget):
         self.title.textEdited.connect(self._on_title_edited)
         self.title.editingFinished.connect(self._commit_title)
         title_col.addWidget(self.title)
+        # One line under the name: how many files are inside, and how many are waiting.
+        self.summary = QLabel("", body)
+        self.summary.setObjectName("Breadcrumb")
+        self.summary.setContentsMargins(8, 0, 0, 0)
+        title_col.addWidget(self.summary)
         self.name_problem = QLabel("", body)
         self.name_problem.setObjectName("NameProblem")
         self.name_problem.hide()
@@ -1373,6 +1451,7 @@ class _FolderPage(QWidget):
         # sorted here lately, since new downloads are moved the moment they arrive.
         recent = self.tab.recently_sorted(self.path)
         shown = landing if landing else recent
+        self.summary.setText(_folder_summary(self.tab.files_inside(self.path), len(landing), self.tab.is_missing(self.path)))
         _clear_layout(self.tiles)
         for name in shown[:12]:
             self.tiles.addWidget(_Tile(name, self.tiles_host))
@@ -2332,6 +2411,7 @@ class FoldersTab(QWidget):
         self.tester_reason = QLabel("", side)
         self.tester_reason.setObjectName("TesterResult")
         self.tester_reason.setWordWrap(True)
+        self.tester_reason.setTextFormat(Qt.TextFormat.RichText)
         self.tester_reason.hide()
         sl.addWidget(self.tester_result)
         sl.addWidget(self.tester_reason)
@@ -2799,6 +2879,15 @@ class FoldersTab(QWidget):
                 tip = str(item.toolTip(0) or "").replace("\n" + MISSING_TIP, "")
                 item.setToolTip(0, tip + ("\n" + MISSING_TIP if missing else ""))
             it += 1
+        arch = fd.working_architecture(self.config())
+        missing_top = {
+            fd.path_of(arch, n).lower()
+            for n in arch.nodes
+            if n.tier == 1 and not fd.in_projects_area(fd.path_of(arch, n)) and self.is_missing(fd.path_of(arch, n))
+        }
+        if (missing_top if len(missing_top) >= 2 else set()) != getattr(self, "_grouped_missing", set()):
+            self._rebuild_tree()  # fold the folders not in Downloads yet into one row, or unfold them
+            return
         self.tree.viewport().update()
         self._update_missing_bar()
 
@@ -2836,7 +2925,8 @@ class FoldersTab(QWidget):
     def _update_missing_bar(self) -> None:
         """Show "Create all folders" when two or more folders are not in Downloads yet."""
         missing = self.missing_folders()
-        show = len(missing) >= 2 and not self.tree.dragging
+        # When the top folders fold into "Not made yet", that row has Create all instead.
+        show = len(missing) >= 2 and not self.tree.dragging and not getattr(self, "_grouped_missing", None)
         if show:
             names = [fd.norm_path(p).split("\\")[-1] for p in missing]
             listed = ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
@@ -2848,7 +2938,7 @@ class FoldersTab(QWidget):
             self.missing_text.setToolTip(tip)
             self.missing_btn.setToolTip(tip)
         self.missing_bar.setVisible(show)
-        self.drag_tip.setVisible(self._tip_wanted and not show)
+        self.drag_tip.setVisible(self._tip_wanted and len(missing) < 2)
 
     def unlisted_targets(self, path: str) -> list[str]:
         """Your folders that files from ``path`` could move into (not itself or a folder inside it)."""
@@ -3040,26 +3130,35 @@ class FoldersTab(QWidget):
         item.setData(0, ROLE_SECTION, section)
         item.setData(0, ROLE_PATH, "")
         item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setToolTip(0, self._section_tip(section))
+        self.tree.addTopLevelItem(item)
+        return item
+
+    @staticmethod
+    def _section_tip(section: str) -> str:
         tips = {
             SECTION_TYPES: "Type folders catch files by kind, like Images or CNC.",
             SECTION_PROJECTS: "Projects catch every file with their words in the name, whatever the type. "
             "They come first. Click + to make one from a word.",
             SECTION_DONE: "Finished projects. They keep their files and stop catching new ones. Click to show or hide.",
+            SECTION_MISSING: "Folders that aren't in Downloads yet. Each is made when its first file arrives. "
+            "Create all makes them now and moves in the files that belong there.",
         }
-        item.setToolTip(0, tips.get(section, ""))
-        self.tree.addTopLevelItem(item)
-        return item
+        return tips.get(section, "")
 
     def _rebuild_tree(self) -> None:
         arch = fd.working_architecture(self.config())
         expanded: set[str] = set()
         done_open = False
+        missing_open = False
         it = QTreeWidgetItemIterator(self.tree)
         while it.value() is not None:
             item = it.value()
             if item.isExpanded():
                 if item.data(0, ROLE_SECTION) == SECTION_DONE:
                     done_open = True
+                if item.data(0, ROLE_SECTION) == SECTION_MISSING:
+                    missing_open = True
                 expanded.add(str(item.data(0, ROLE_PATH)).lower())
             it += 1
         self.tree.blockSignals(True)
@@ -3095,9 +3194,26 @@ class FoldersTab(QWidget):
         # By type: every folder outside Projects, nested as on disk.
         type_nodes = [n for n in arch.nodes if not fd.in_projects_area(fd.path_of(arch, n))]
         types_head = self._section_item("By type", SECTION_TYPES)
+        # Two or more top folders not in Downloads yet fold into one "Not made yet" row,
+        # so the real folders stay in view.
+        missing_top = [
+            n for n in type_nodes if n.tier == 1 and self.is_missing(fd.path_of(arch, n))
+        ]
+        missing_group: QTreeWidgetItem | None = None
+        if len(missing_top) >= 2:
+            missing_group = QTreeWidgetItem(["Not made yet"])
+            missing_group.setData(0, ROLE_SECTION, SECTION_MISSING)
+            missing_group.setData(0, ROLE_PATH, "")
+            missing_group.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            missing_group.setToolTip(0, self._section_tip(SECTION_MISSING))
+        grouped = {n.id for n in missing_top} if missing_group is not None else set()
+        self._grouped_missing = {fd.path_of(arch, n).lower() for n in missing_top} if missing_group else set()
         for tier in range(1, arch.MAX_TIERS + 1):
             for node in sorted((n for n in type_nodes if n.tier == tier), key=lambda n: n.name.lower()):
-                parent = by_id.get(node.parent_id or "") if tier > 1 else types_head
+                if tier == 1:
+                    parent = missing_group if node.id in grouped else types_head
+                else:
+                    parent = by_id.get(node.parent_id or "")
                 if parent is None:
                     continue
                 path = fd.path_of(arch, node)
@@ -3150,6 +3266,8 @@ class FoldersTab(QWidget):
         disk_selected = self._add_disk_folders(cfg, types_head, proj_head)
         if selected_item is None:
             selected_item = disk_selected
+        if missing_group is not None:
+            types_head.addChild(missing_group)  # last, after the folders that are there
 
         # Done: finished projects, closed unless one of them is open.
         done = fd.done_projects(cfg)
@@ -3168,6 +3286,9 @@ class FoldersTab(QWidget):
             if path and (path in expanded or self._selected.lower().startswith(path + "\\")):
                 item.setExpanded(True)
             it += 1
+        if missing_group is not None:
+            inside = selected_item is not None and selected_item.parent() is missing_group
+            missing_group.setExpanded(missing_open or inside)
         if selected_item is not None and self._page == PAGE_FOLDER:
             self.tree.setCurrentItem(selected_item)
         else:
@@ -3264,6 +3385,13 @@ class FoldersTab(QWidget):
         section = item.data(0, ROLE_SECTION)
         if section == SECTION_DONE:
             item.setExpanded(not item.isExpanded())
+            return
+        if section == SECTION_MISSING:
+            pos = self.tree.viewport().mapFromGlobal(QCursor.pos())
+            if pos.x() >= self.tree.visualItemRect(item).right() - SECTION_ACTION_WIDTH:
+                QTimer.singleShot(0, self.create_all_missing)
+            else:
+                item.setExpanded(not item.isExpanded())
             return
         # The + on Projects and the "to check" pill on By type sit at the right of the heading.
         pos = self.tree.viewport().mapFromGlobal(QCursor.pos())
@@ -3397,15 +3525,15 @@ class FoldersTab(QWidget):
         else:
             self.tester_result.setText("Stays in Downloads")
         self.tester_result.setEnabled(bool(self._tester_dest))
-        self.tester_reason.setText(_elide(self._tester_why(name.strip(), url, dec), 140))
+        self.tester_reason.setText(_tick_lines(self._tester_why(name.strip(), url, dec)))
         self.tester_result.show()
         self.tester_reason.show()
 
-    def _tester_why(self, name: str, url: str, dec: RouteDecision) -> str:
-        """Say why in plain words. For a project, name the type folder it beat."""
+    def _tester_why(self, name: str, url: str, dec: RouteDecision) -> list[tuple[bool, str]]:
+        """Say why in plain words, each with a tick or a cross. For a project, name the type folder it beat."""
         matched = str(dec.matched_rule or "")
         if not matched.startswith("Project: "):
-            return dec.reason
+            return [(dec.action == "move", _elide(str(dec.reason or ""), 140))]
         cfg = self.config()
         project = next((p for p in cfg.projects if p.name == matched[len("Project: ") :]), None)
         word = ""
@@ -3415,7 +3543,10 @@ class FoldersTab(QWidget):
         no_projects.projects = []
         other = self._dest_folder(evaluate(FileCandidate(filename=name, source_url=url), no_projects, include_trace=False))
         beat = other.split("\\")[0] if other else "its type folder"
-        return f"Its name has “{word}”, so the project wins over {beat}."
+        return [
+            (True, f"Its name has “{word}”, so the project wins over {beat}."),
+            (False, f"{beat} would take it too, but projects come first."),
+        ]
 
     def _open_tester_folder(self) -> None:
         if self._tester_dest:
