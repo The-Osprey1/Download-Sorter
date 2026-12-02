@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **CAD lives inside 3D Models.** On a new install, STEP, IGES, Fusion 360, SolidWorks, Inventor and 2D drawing files go to type folders inside 3D Models (3D Models › STEP, 3D Models › Fusion 360, …). There is no separate CAD top folder any more. Existing setups keep the folders they have.
+- **Folders you fill by hand keep a blue folder** with a small "by hand" label in the sidebar. Grey is only for real folders in Downloads that aren't set up, so the two no longer look alike.
+
+### Fixed
+- **Confetti stayed on screen** when Windows' animation effects were off. It now goes away after a moment, and always clears even if its timer stops.
+- **The picked Folders | Activity | Settings button cut off its name.** The picked button turns bold, so each button now leaves room for its bold name.
+- **Changing "What goes here" on a folder no longer takes file types away from the folders inside it** (for example STL inside CAD). The folder inside still wins for its types, and nothing is moved.
+
 ## [4.0.0-rc.1] - 2026-12-02
 
 The first release candidate for 4.0.0. It is a test release: no one is offered it automatically, so download the installer below to try it. It brings the 4.0 look (light mode, one slim toolbar, a three-step welcome) on top of everything in the betas.

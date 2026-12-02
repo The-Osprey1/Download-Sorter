@@ -77,7 +77,7 @@ def test_a_word_folder_can_become_a_project_or_stop_sorting_by_name() -> None:
     assert "no longer sorts by name" in change.message
     # Nothing moves: the folder just stops getting new files.
     assert change.fill_path == ""
-    assert _dest(change.config, "kart_chassis.step") == "CAD\\STEP"
+    assert _dest(change.config, "kart_chassis.step") == "3D Models\\STEP"
     assert fd.is_manual(change.config, "Go-Kart")
 
 
