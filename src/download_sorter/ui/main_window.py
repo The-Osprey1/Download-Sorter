@@ -2115,6 +2115,39 @@ class MainWindow(QMainWindow):
         self.instructions_widget.setVisible(not self.service.config.tutorial_completed)
         layout.addWidget(self.instructions_widget)
 
+        # The last change, with one button to undo it, above everything else.
+        self.last_sort_card = QFrame()
+        self.last_sort_card.setObjectName("LastSortCard")
+        self.last_sort_card.setStyleSheet(
+            "QFrame#LastSortCard { background-color: #1C1C1E; border: 1px solid rgba(10, 132, 255, 0.45); "
+            "border-radius: 12px; }"
+        )
+        ls_row = QHBoxLayout(self.last_sort_card)
+        ls_row.setContentsMargins(18, 14, 16, 14)
+        ls_row.setSpacing(14)
+        ls_col = QVBoxLayout()
+        ls_col.setSpacing(2)
+        ls_eyebrow = QLabel("Last change")
+        ls_eyebrow.setStyleSheet("color: #8E8E93; font-size: 12px; font-weight: 600; background: transparent;")
+        self.lbl_last_sort = QLabel("")
+        self.lbl_last_sort.setStyleSheet("color: #F5F5F7; font-size: 16px; font-weight: 600; background: transparent;")
+        self.lbl_last_sort.setWordWrap(True)
+        self.lbl_last_sort_sub = QLabel("")
+        self.lbl_last_sort_sub.setObjectName("MutedText")
+        ls_col.addWidget(ls_eyebrow)
+        ls_col.addWidget(self.lbl_last_sort)
+        ls_col.addWidget(self.lbl_last_sort_sub)
+        ls_row.addLayout(ls_col, 1)
+        self.btn_undo_last_sort = QPushButton("Undo")
+        self.btn_undo_last_sort.setToolTip("Put back exactly what this change moved")
+        self.btn_undo_last_sort.setAccessibleName("Undo the last change")
+        self.btn_undo_last_sort.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_undo_last_sort.clicked.connect(self._undo_newest_change)
+        ls_row.addWidget(self.btn_undo_last_sort, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.last_sort_card.hide()
+        layout.addWidget(self.last_sort_card)
+        self._newest_change: Any = None
+
         # Card A: Downloads Folder Preview
         self.lbl_sim_summary = QLabel("Scanning Downloads...")
         self.lbl_sim_summary.setObjectName("MutedText")
@@ -2175,7 +2208,7 @@ class MainWindow(QMainWindow):
         preview_actions_row.addWidget(self.btn_sort_tiers)
         preview_actions_row.addWidget(self.btn_refresh_preview)
         sim_card, sim_layout = _make_surface_card(
-            "Downloads Folder Preview",
+            "Still in Downloads",
             right_widget=preview_actions,
         )
         self.lbl_sim_summary.setVisible(True)
@@ -2203,11 +2236,10 @@ class MainWindow(QMainWindow):
         self.tbl_sim.setColumnWidth(0, scaled_px(240))
         self.tbl_sim.setColumnWidth(1, scaled_px(148))
         sim_layout.addWidget(self.tbl_sim, 1)
-        layout.addWidget(sim_card, 3)
 
         # Card B: Recent Activity
         self.lbl_activity_empty = QLabel(
-            "No files moved yet. Click Tidy above, or save a file to Downloads."
+            "No moves yet. Each file Download Sorter moves shows here, with Undo next to it."
         )
         self.lbl_activity_empty.setObjectName("MutedText")
         act_right = QWidget()
@@ -2218,7 +2250,7 @@ class MainWindow(QMainWindow):
         act_right_row.addWidget(self.btn_detox)
         act_right_row.addWidget(self.btn_quick_search)
         act_card, act_layout = _make_surface_card(
-            "Recent Activity",
+            "Recent changes",
             right_widget=act_right,
         )
 
@@ -2239,7 +2271,7 @@ class MainWindow(QMainWindow):
 
         view_row = QHBoxLayout()
         view_row.setSpacing(6)
-        self.btn_view_changes = QPushButton("Recent changes")
+        self.btn_view_changes = QPushButton("By change")
         self.btn_view_changes.setToolTip("One line per change, with what Undo puts back")
         self.btn_view_files = QPushButton("Every file")
         self.btn_view_files.setToolTip("Every file that moved, newest first")
@@ -2264,7 +2296,9 @@ class MainWindow(QMainWindow):
         self.btn_view_changes.clicked.connect(lambda: _view(0))
         self.btn_view_files.clicked.connect(lambda: _view(1))
         _view(0)
-        layout.addWidget(act_card, 2)
+        # What changed comes first; the files still waiting sit below it.
+        layout.addWidget(act_card, 3)
+        layout.addWidget(sim_card, 2)
         return tab
 
     # ------------------------------------------------------------------
@@ -3826,6 +3860,32 @@ class MainWindow(QMainWindow):
         entries.sort(key=lambda e: e[0], reverse=True)
         if hasattr(self, "recent_changes"):
             self.recent_changes.set_changes([c for _t, c in entries[:30]])
+        self._show_newest_change(entries[0][1] if entries else None)
+
+    def _show_newest_change(self, change: Any) -> None:
+        """Activity's top card: the newest change and one button to undo it."""
+        if not hasattr(self, "last_sort_card"):
+            return
+        from download_sorter.activity import headline
+
+        self._newest_change = change
+        if change is None:
+            self.last_sort_card.hide()
+            return
+        self.lbl_last_sort.setText(headline(change))
+        self.lbl_last_sort_sub.setText(change.spread or change.subtitle)
+        if change.op_id and not change.batch_id:
+            op = self.folders_tab.operation(change.op_id) if hasattr(self, "folders_tab") else None
+            can_undo = op is not None and not op.undone
+        else:
+            can_undo = change.undoable > 0
+        self.btn_undo_last_sort.setText(change.undo_label if can_undo else "Already undone")
+        self.btn_undo_last_sort.setEnabled(can_undo)
+        self.last_sort_card.show()
+
+    def _undo_newest_change(self) -> None:
+        if self._newest_change is not None:
+            self._on_undo_change(self._newest_change)
 
     def _on_undo_change(self, ch: Any) -> None:
         """Undo one change from Activity: an edit's settings and moves, or one batch of moves."""

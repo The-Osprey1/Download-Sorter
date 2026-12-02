@@ -263,6 +263,16 @@ def _elide(text: str, limit: int = 30) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _empty_state(title: str, body: str) -> str:
+    """A friendly empty state: a short headline, then one plain sentence under it."""
+    from html import escape
+
+    return (
+        f'<div style="font-size:15px;font-weight:600;color:{live_color("#F5F5F7")}">{escape(title)}</div>'
+        f'<div style="margin-top:4px;color:{live_color("#8E8E93")}">{escape(body)}</div>'
+    )
+
+
 def _tick_lines(lines: list[tuple[bool, str]]) -> str:
     """Reasons as rich text, each with a green tick or a grey cross in front."""
     from html import escape
@@ -1059,6 +1069,9 @@ class _FolderPage(QWidget):
         land_lay.addWidget(self.tiles_host)
         self.land_empty = QLabel("Nothing sorted here yet.", self.land_card)
         self.land_empty.setWordWrap(True)
+        self.land_empty.setTextFormat(Qt.TextFormat.RichText)
+        self.land_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.land_empty.setContentsMargins(12, 18, 12, 18)
         self.land_empty.setObjectName("Muted")
         land_lay.addWidget(self.land_empty)
         lay.addWidget(self.land_card)
@@ -1468,9 +1481,10 @@ class _FolderPage(QWidget):
         else:
             self.land_title.setText("Recently sorted here")
         if auto:
-            self.land_empty.setText("Nothing sorted here yet. New downloads that fit go here as soon as they finish.")
+            body = "New downloads that fit go here as soon as they finish."
         else:
-            self.land_empty.setText("Nothing sorted here yet. Sorting is paused, so new downloads wait for Tidy.")
+            body = "Sorting is paused, so new downloads wait for Tidy."
+        self.land_empty.setText(_empty_state("Nothing here yet", body))
         self.land_empty.setVisible(not shown)
         self.tiles_host.setVisible(bool(shown))
         inside = self.tab.files_inside(self.path)

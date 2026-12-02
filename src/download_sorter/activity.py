@@ -30,6 +30,7 @@ class RecentChange:
     batch_id: str = ""
     op_id: str = ""
     undoable: int = 0  # moves Undo can still put back
+    spread: str = ""  # where the files went, like "4 to Documents, 3 to Images"
 
     @property
     def undo_label(self) -> str:
@@ -92,12 +93,28 @@ def describe_batch(batch_id: str, moves: list[dict[str, Any]], root: Path) -> Re
             title = str(moves[0]["filename"])
             subtitle = f"Moved into {common or 'Downloads'}"
         else:
-            title = common or "Downloads"
+            title = common or (f"{len(tops)} folders" if len(tops) > 1 else "Downloads")
             subtitle = f"Moved {noun}"
         if any(str(m.get("note") or "") == NOTE_KEPT_BOTH for m in moves) and n > 1:
             subtitle += " · kept both versions of a same-named file"
     rows = [RestoreRow(str(m["filename"]), _rel_folder(str(m["src_path"]), root), int(m["id"])) for m in shown]
-    return RecentChange(batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active))
+    return RecentChange(
+        batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active), spread=_spread(moves, root)
+    )
+
+
+def _spread(moves: list[dict[str, Any]], root: Path) -> str:
+    """'4 to Documents, 3 to Images and 2 more folders': where a batch put its files."""
+    counts: dict[str, int] = {}
+    for m in moves:
+        top = (_rel_dir(str(m["dest_path"]), root)[:-1] or ["Downloads"])[0]
+        counts[top] = counts.get(top, 0) + 1
+    if len(counts) < 2:
+        return ""
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    shown = ", ".join(f"{n} to {name}" for name, n in ranked[:3])
+    rest = len(ranked) - 3
+    return shown + (f" and {rest} more folder{'s' if rest != 1 else ''}" if rest > 0 else "")
 
 
 def headline(change: RecentChange) -> str:
