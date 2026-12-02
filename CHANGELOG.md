@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-rc.1] - 2026-12-02
+
+The first release candidate for 4.0.0. It is a test release: no one is offered it automatically, so download the installer below to try it. It brings the 4.0 look (light mode, one slim toolbar, a three-step welcome) on top of everything in the betas.
+
 ### Added
 - **Make this a project** works on any folder: a folder you fill by hand, one with folders inside, or a real folder in Downloads that isn't set up. It's on the folder page under More options and in the right-click menu. The app asks first, then moves the whole folder, with its files and the folders inside, to Projects › name. New downloads with the folder's name (or the words it already sorted by) go there too, and Undo puts it back.
 
