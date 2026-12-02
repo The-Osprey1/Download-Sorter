@@ -47,7 +47,7 @@ QLabel#AppTitle {
     color: #F5F5F7;
 }
 QLabel#PageTitle {
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 700;
     color: #F5F5F7;
 }

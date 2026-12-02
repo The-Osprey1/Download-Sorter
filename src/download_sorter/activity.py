@@ -129,6 +129,20 @@ def headline(change: RecentChange) -> str:
     return change.title if change.subtitle == "Folder moved" else f"{change.title}: {change.subtitle.lower()}"
 
 
+def moved_sentence(moves: list[Any], root: Path) -> str:
+    """'Moved 9 files into 4 folders' or 'Moved 1 file into Documents', for the note after a sort."""
+    tops: list[str] = []
+    for m in moves:
+        dest = m.get("dest_path") if isinstance(m, dict) else getattr(m, "dest_path", "")
+        top = (_rel_dir(str(dest or ""), root)[:-1] or ["Downloads"])[0]
+        if top.lower() not in {t.lower() for t in tops}:
+            tops.append(top)
+    n = len(moves)
+    noun = f"{n} file{'s' if n != 1 else ''}"
+    where = tops[0] if len(tops) == 1 else f"{len(tops)} folders"
+    return f"Moved {noun} into {where}"
+
+
 def day_label(when: float, now: float | None = None) -> str:
     """'Today', 'Yesterday', 'Monday' within a week, else 'Nov 30' (or 'Nov 30, 2025')."""
     import datetime as _dt
@@ -158,4 +172,4 @@ def time_label(when: float) -> str:
     return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
 
 
-__all__ = ["RecentChange", "RestoreRow", "day_label", "describe_batch", "headline", "time_label"]
+__all__ = ["RecentChange", "RestoreRow", "day_label", "describe_batch", "headline", "moved_sentence", "time_label"]

@@ -1373,10 +1373,10 @@ class DuplicateManagerDialog(QDialog):
         # Smart selection toolbar
         tools = QHBoxLayout()
         tools.setSpacing(8)
-        self.btn_select_all = InteractiveRibbonBtn("Select All")
+        self.btn_select_all = InteractiveRibbonBtn("Select all")
         self.btn_select_all.setToolTip("Check all duplicate files in the table")
         self.btn_select_all.clicked.connect(self.select_all)
-        self.btn_keep_newest = InteractiveRibbonBtn("Keep Newest Copy")
+        self.btn_keep_newest = InteractiveRibbonBtn("Keep newest copy")
         self.btn_keep_newest.setToolTip(
             "Leave the newest quarantined copy in each group unchecked and select older duplicate copies"
         )
@@ -2843,7 +2843,7 @@ class MainWindow(QMainWindow):
         self.btn_preview_ribbon = InteractiveRibbonBtn("Show a Sample")
         self.btn_preview_ribbon.setToolTip("Display a sample alert in the top-right corner")
         self.btn_preview_ribbon.clicked.connect(self._on_preview_ribbon)
-        self.btn_close_ribbons = InteractiveRibbonBtn("Close Alerts")
+        self.btn_close_ribbons = InteractiveRibbonBtn("Close alerts")
         self.btn_close_ribbons.setObjectName("GhostButton")
         self.btn_close_ribbons.setToolTip("Close every alert that is showing now")
         self.btn_close_ribbons.clicked.connect(self._on_close_all_ribbons)
@@ -2937,10 +2937,10 @@ class MainWindow(QMainWindow):
             "Connects the app, opens Chrome's Extensions page and the extension folder, all in one click"
         )
         self.btn_add_to_chrome.clicked.connect(self.open_chrome_setup)
-        self.btn_chrome_guide = InteractiveRibbonBtn("Picture Guide", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide = InteractiveRibbonBtn("Picture guide", make_vector_icon("help", "#69E6AD", 14))
         self.btn_chrome_guide.setToolTip("Step-by-step pictures of adding the extension by hand")
         self.btn_chrome_guide.clicked.connect(self.open_chrome_walkthrough)
-        self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension Folder", make_vector_icon("folder", "#F5F5F7", 13))
+        self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension folder", make_vector_icon("folder", "#F5F5F7", 13))
         self.btn_open_chrome_ext.setObjectName("GhostButton")
         self.btn_open_chrome_ext.setToolTip("Open the folder Chrome asks for when you add the extension by hand")
         self.btn_open_chrome_ext.clicked.connect(self._on_open_chrome_extension)
@@ -2976,7 +2976,7 @@ class MainWindow(QMainWindow):
         self.lbl_footer_version = QLabel(f"v{__version__}")
         self.lbl_footer_version.setObjectName("MutedText")
         self.lbl_footer_version.setToolTip(f"Download Sorter v{__version__}")
-        self.btn_settings_guide = InteractiveRibbonBtn("Show the Guide", make_vector_icon("help", "#F5F5F7", 13))
+        self.btn_settings_guide = InteractiveRibbonBtn("Show the guide", make_vector_icon("help", "#F5F5F7", 13))
         self.btn_settings_guide.setToolTip("Walk through how Download Sorter works again")
         self.btn_settings_guide.clicked.connect(self.open_walkthrough)
         card_about.add_row(
@@ -2992,7 +2992,7 @@ class MainWindow(QMainWindow):
         card_updates = SettingCard("Updates")
         self.chk_check_updates = MacToggle()
         self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
-        self.btn_check_updates = InteractiveRibbonBtn("Check Now", make_vector_icon("refresh", "#F5F5F7", 13))
+        self.btn_check_updates = InteractiveRibbonBtn("Check now", make_vector_icon("refresh", "#F5F5F7", 13))
         self.btn_check_updates.clicked.connect(self._on_check_updates_now)
         card_updates.add_row(
             SettingRow(
@@ -3005,7 +3005,7 @@ class MainWindow(QMainWindow):
         lay_backup.addWidget(card_updates)
 
         card_setup = SettingCard("Your setup")
-        self.btn_export_setup = InteractiveRibbonBtn("Save...", make_vector_icon("folder", "#F5F5F7", 13))
+        self.btn_export_setup = InteractiveRibbonBtn("Save…", make_vector_icon("folder", "#F5F5F7", 13))
         self.btn_export_setup.setToolTip("Save your folders, rules and settings to one file")
         self.btn_export_setup.clicked.connect(self._export_current_setup)
         card_setup.add_row(
@@ -3016,7 +3016,7 @@ class MainWindow(QMainWindow):
                 search_words="export backup json",
             )
         )
-        self.btn_carry_over_settings = InteractiveRibbonBtn("Bring In...", make_vector_icon("layers", "#F5F5F7", 13))
+        self.btn_carry_over_settings = InteractiveRibbonBtn("Bring in…", make_vector_icon("layers", "#F5F5F7", 13))
         self.btn_carry_over_settings.setToolTip("Bring in a saved setup, or one from an earlier version of Download Sorter")
         self.btn_carry_over_settings.clicked.connect(self.open_carry_over_dialog)
         card_setup.add_row(
@@ -3030,7 +3030,7 @@ class MainWindow(QMainWindow):
         lay_backup.addWidget(card_setup)
 
         card_remove = SettingCard("Remove Download Sorter")
-        self.btn_uninstall = InteractiveRibbonBtn("Uninstall...", make_vector_icon("trash", "#FF453A", 13))
+        self.btn_uninstall = InteractiveRibbonBtn("Uninstall…", make_vector_icon("trash", "#FF453A", 13))
         self.btn_uninstall.setObjectName("DangerButton")
         self.btn_uninstall.clicked.connect(self._on_uninstall_clicked)
         self._uninstaller = find_uninstaller()
@@ -3270,10 +3270,6 @@ class MainWindow(QMainWindow):
     def _announce_egg(self, msg: str, egg: str) -> None:
         """Show the Easter egg's line, offering its new look the first time it is found."""
         look = self._on_egg_found(egg)
-        wearing = skin_for_egg(egg)
-        if wearing is not None and self.service.config.sorty_skin == wearing.id:
-            # Wearing the matching look: a little extra.
-            self._confetti.burst(duration_ms=2200)
         if look is None:
             self.banner.show_message(msg, kind="success")
         else:
@@ -4202,12 +4198,11 @@ class MainWindow(QMainWindow):
             return
         self.refresh_all()
         if new_paused:
-            self.banner.show_message("Automatic sorting paused.", kind="warning")
-        else:
             self.banner.show_message(
-                "Automatic sorting turned ON — watching Downloads in the background.",
-                kind="success",
+                "Sorting is paused. New downloads stay put until you turn it back on.", kind="warning"
             )
+        else:
+            self.banner.show_message("Sorting is on. New downloads are sorted as they finish.", kind="success")
 
     def _on_preview_ribbon(self) -> None:
         watch_root = self.service.config.resolved_watch_folder(self.service.paths)
@@ -4274,7 +4269,7 @@ class MainWindow(QMainWindow):
             lambda res: self.refresh_all(then=lambda: self._after_sort_now(res)),
             busy_text="Sorting Downloads...",
             pass_progress=True,
-            finish_text="Sorting Complete",
+            finish_text="Done",
         )
 
     def _on_tidy_plan(self, plan: dict[str, str]) -> None:
@@ -4284,7 +4279,7 @@ class MainWindow(QMainWindow):
             lambda res: self.refresh_all(then=lambda: self._after_sort_now(res)),
             busy_text="Tidying Downloads...",
             pass_progress=True,
-            finish_text="Tidy Complete",
+            finish_text="Done",
         )
 
     def _after_sort_now(self, res: dict[str, Any]) -> None:
@@ -4296,8 +4291,10 @@ class MainWindow(QMainWindow):
                 list(range(min(moved_n, self.tbl_activity.rowCount()))),
                 "#30D158",
             )
-            msg = f"Cleaned up Downloads: moved {moved_n} file(s)."
-            self.progress_hud.finish(msg, detail="All eligible files organized", kind="success")
+            from download_sorter.activity import moved_sentence
+
+            msg = moved_sentence(list(res["moved"]), self.service.watch_root) + "."
+            self.progress_hud.finish(msg, kind="success")
             self.banner.show_message(
                 msg,
                 kind="success",
@@ -4313,7 +4310,7 @@ class MainWindow(QMainWindow):
                 detail=f"0 moved ({hold_part}{res['left']} left)",
                 kind="success",
             )
-            self.banner.show_message("Downloads looks clean — nothing needed moving right now.", kind="info")
+            self.banner.show_message("Downloads is already tidy. Nothing needed moving.", kind="info")
             self.lbl_footer.setText(
                 f"Everything looks clean: 0 moved ({hold_part}{res['left']} left in Downloads)."
             )
@@ -4403,7 +4400,7 @@ class MainWindow(QMainWindow):
             _done,
             busy_text="Undoing...",
             pass_progress=True,
-            finish_text="Undo Complete",
+            finish_text="Undone",
         )
 
     def _after_undo_last(self, res: dict[str, Any]) -> None:
