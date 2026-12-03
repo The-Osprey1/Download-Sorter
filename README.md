@@ -11,8 +11,6 @@ Everything happens on your own computer, and every move can be undone.
 
 [![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-free-0A84FF?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/The-Osprey1/Download-Sorter/releases/latest)
 
-<sub>🧪 Version 4.0, shown on this page, is in final testing. Until it's out, this button gives you version 3.6.1, which looks different. <a href="#trying-40-before-it-comes-out">Want to try 4.0 now?</a></sub>
-
 Windows 10 or 11 · No account · No ads · [Free and open source](LICENSE)
 
 [![Latest release](https://img.shields.io/github/v/release/The-Osprey1/Download-Sorter?color=69E6AD&label=latest%20version)](https://github.com/The-Osprey1/Download-Sorter/releases/latest)
@@ -79,10 +77,6 @@ When Download Sorter opens, Sorty says hello and walks you through three short s
 <img src="docs/images/v4/welcome-hi-im-sorty.png" alt="The first welcome step: Sorty says Hi, I'm Sorty, explains that new downloads go into the right folder, and shows which folder will be kept tidy" width="330">
 
 That's it. 🎉
-
-### Trying 4.0 before it comes out
-
-4.0 is in final testing and isn't signed yet (see [step 3](#3-if-windows-shows-a-blue-warning-click-more-info-then-run-anyway)). If you'd like to try it early, open the [list of all releases](https://github.com/The-Osprey1/Download-Sorter/releases), find the newest one whose name starts with **v4.0.0** and is marked **Pre-release**, and download its `DownloadSorter-Setup` file under **Assets**. Test versions can still have small problems. When 4.0 is finished, the big **Download for Windows** button will give you 4.0, and the app offers the update itself.
 
 ---
 
