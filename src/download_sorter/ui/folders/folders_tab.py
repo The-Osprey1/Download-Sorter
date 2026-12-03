@@ -24,7 +24,7 @@ from typing import Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 import shiboken6
-from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontMetrics, QKeySequence, QPainter, QPalette, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -2488,13 +2488,14 @@ class FoldersTab(QWidget):
         sl.addWidget(self.tester_reason)
         self._tester_dest = ""
 
-        # New folder is the + on the Folders heading in the list; this button only
-        # anchors its menu and answers keyboard and screen-reader users.
+        # New folder is the + on the Folders heading in the list. This hidden button
+        # keeps the action for code and tests; Ctrl+Shift+N opens it from the keyboard.
         self.btn_new = _quiet_button("+", "New folder", side, "SideTool")
         self.btn_new.setAccessibleName("New folder")
         self.btn_new.clicked.connect(self._open_new_menu)
-        self.btn_new.setFixedSize(1, 1)
-        self.btn_new.setFlat(True)
+        self.btn_new.hide()
+        self._new_shortcut = QShortcut(QKeySequence("Ctrl+Shift+N"), self)
+        self._new_shortcut.activated.connect(self._open_new_menu)
         sl.addSpacing(4)
 
         self.tree = _FolderTree(side)

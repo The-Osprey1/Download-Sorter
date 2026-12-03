@@ -132,3 +132,9 @@ def test_notes_float_near_the_bottom_of_the_window(window, v3_qapp) -> None:  # 
     host = window.banner.parentWidget()
     assert geo.bottom() < host.height() and geo.top() > host.height() // 2
     assert abs((geo.left() + geo.right()) // 2 - host.width() // 2) <= 2
+
+
+def test_new_folder_is_the_heading_plus_and_a_shortcut(window) -> None:  # noqa: ANN001
+    tab = window.folders_tab
+    assert not tab.btn_new.isVisibleTo(window)
+    assert tab._new_shortcut.key().toString() == "Ctrl+Shift+N"
