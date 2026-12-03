@@ -54,6 +54,22 @@ SKINS: tuple[Skin, ...] = (
         "Who do you look up to? Type it in the tester.",
         "A sailor collar, a red neckerchief bow and a hair ribbon.",
     ),
+    Skin(
+        "owl",
+        "Night Owl",
+        "owl",
+        "Click Sorty between midnight and 4 AM",
+        "Sorty stays up late. Say hi when everyone else is asleep.",
+        "A floppy starry nightcap with a fluffy pom-pom.",
+    ),
+    Skin(
+        "rocket",
+        "Space Cadet",
+        "rocket",
+        "Press and hold Sorty for 3 seconds",
+        "Hold on to Sorty and don't let go.",
+        "A round glass space helmet with a little antenna.",
+    ),
 )
 
 SKIN_IDS: tuple[str, ...] = tuple(s.id for s in SKINS)

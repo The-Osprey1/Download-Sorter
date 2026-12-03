@@ -118,6 +118,16 @@ def build_ipc_handler(
         run_async(work, _done, _failed, parent=parent)
         return reply
 
+    def _claude_bridge() -> Any:
+        # Requests from the Claude connection (see claude_connection.py), made on first use.
+        bridge = getattr(window, "claude_bridge", None)
+        if bridge is None:
+            from download_sorter.ui.claude_bridge import ClaudeBridge
+
+            bridge = ClaudeBridge(window, on_show=on_show_window)
+            window.claude_bridge = bridge
+        return bridge
+
     def _handle_ipc(req: dict[str, Any]) -> "dict[str, Any] | DeferredReply":
         cmd = str(req.get("cmd", "")).lower()
         if cmd == "ping":
@@ -224,6 +234,13 @@ def build_ipc_handler(
             else:
                 window.refresh_all()
             return {"ok": True, "move_id": move_id, "batch_id": batch_id}
+        if cmd in ("claude_submit", "claude_status", "claude_undo"):
+            bridge = _claude_bridge()
+            if cmd == "claude_submit":
+                return bridge.submit(req)
+            if cmd == "claude_status":
+                return bridge.status(str(req.get("request_id") or ""))
+            return bridge.undo(str(req.get("request_id") or ""))
         if cmd == "quit":
             on_quit()
             return {"ok": True}

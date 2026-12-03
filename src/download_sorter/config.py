@@ -653,6 +653,10 @@ class Config:
     paused: bool = False
     tutorial_completed: bool = False
     check_for_updates: bool = True
+    # Lets Claude (through the Claude app on this PC) look at the folders and ask
+    # to move files or change folders. Off until turned on; every change waits
+    # for the person's approval in the app.
+    claude_connection_enabled: bool = False
     # Sorty's short opening animation when the app is opened by hand.
     startup_animation: bool = True
     # Light or dark: "system" follows Windows, or "light" / "dark".
@@ -838,6 +842,7 @@ class Config:
             "paused": self.paused,
             "tutorial_completed": self.tutorial_completed,
             "check_for_updates": self.check_for_updates,
+            "claude_connection_enabled": self.claude_connection_enabled,
             "startup_animation": self.startup_animation,
             "appearance": self.appearance,
             "found_eggs": list(self.found_eggs),
@@ -886,6 +891,7 @@ class Config:
             paused=data.get("paused", False),
             tutorial_completed=data.get("tutorial_completed", False),
             check_for_updates=data.get("check_for_updates", True),
+            claude_connection_enabled=bool(data.get("claude_connection_enabled", False)),
             startup_animation=bool(data.get("startup_animation", True)),
             appearance=str(data.get("appearance") or "system"),
             found_eggs=list(data.get("found_eggs") or []),
@@ -1200,6 +1206,8 @@ def carry_over_setup(
 
     if current_config is not None:
         imported.tutorial_completed = current_config.tutorial_completed
+        # A setup file never turns the Claude connection on or off: that stays this PC's choice.
+        imported.claude_connection_enabled = current_config.claude_connection_enabled
     arch = architecture_from_config(imported)
     imported.architecture = arch.to_dict()
     summary = {

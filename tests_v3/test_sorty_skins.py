@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QColor, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from download_sorter.config import Config, load_config, save_config
@@ -49,12 +50,14 @@ def _pixels(px: QPixmap) -> list[int]:
 
 def test_every_egg_has_its_own_look() -> None:
     assert SKIN_IDS[0] == "classic"
-    assert sorted(EGGS) == ["benchy", "flip", "party", "senpai"]
+    assert sorted(EGGS) == ["benchy", "flip", "owl", "party", "rocket", "senpai"]
     assert len({s.name for s in SKINS}) == len(SKINS)
     assert skin_for_egg("benchy").id == "captain"
     assert skin_for_egg("flip").id == "stunt"
     assert skin_for_egg("party").id == "party"
     assert skin_for_egg("senpai").id == "school"
+    assert skin_for_egg("owl").id == "owl"
+    assert skin_for_egg("rocket").id == "rocket"
     assert skin_for_egg("nope") is None
     for s in SKINS[1:]:
         assert s.hint and s.how and s.about
@@ -186,3 +189,63 @@ def test_skin_cards_paint(v3_qapp, make_win) -> None:
         px.fill(QColor("#000000"))
         card.render(px)
         assert len(set(_pixels(px))) > 3
+
+
+def test_night_owl_click_after_midnight(make_win, monkeypatch: pytest.MonkeyPatch) -> None:
+    win = make_win()
+    sorty = win.header_mascot
+    monkeypatch.setattr(SortyMascotWidget, "_hour", staticmethod(lambda: 14))
+    assert sorty.trigger_cute_tip() != "owl"  # daytime: just a tip
+    assert win.service.config.found_eggs == []
+    monkeypatch.setattr(SortyMascotWidget, "_hour", staticmethod(lambda: 2))
+    assert sorty.trigger_cute_tip() == "owl"
+    assert win.service.config.found_eggs == ["owl"]
+    assert win._sorty_stage.played[-1] == "owl"
+    assert "Night Owl" in win.banner.text()
+    assert sorty.trigger_cute_tip() != "owl"  # once per run; later clicks are tips again
+
+
+def test_only_the_toolbar_sorty_has_hidden_eggs(v3_qapp, monkeypatch: pytest.MonkeyPatch) -> None:
+    sorty = SortyMascotWidget(64)
+    seen: list[str] = []
+    sorty.secret_found.connect(seen.append)
+    monkeypatch.setattr(SortyMascotWidget, "_hour", staticmethod(lambda: 1))
+    sorty.trigger_cute_tip()
+    sorty.mousePressEvent(_left_mouse(QEvent.Type.MouseButtonPress))
+    assert not sorty._hold_timer.isActive()
+    assert seen == []
+
+
+def _left_mouse(kind: QEvent.Type) -> QMouseEvent:
+    left = Qt.MouseButton.LeftButton
+    return QMouseEvent(kind, QPointF(5, 5), QPointF(5, 5), left, left, Qt.KeyboardModifier.NoModifier)
+
+
+def test_hold_sorty_for_rocket(make_win) -> None:
+    win = make_win()
+    sorty = win.header_mascot
+    sorty.mousePressEvent(_left_mouse(QEvent.Type.MouseButtonPress))
+    assert sorty._hold_timer.isActive() and sorty._holding
+    sorty.mouseReleaseEvent(_left_mouse(QEvent.Type.MouseButtonRelease))
+    assert not sorty._hold_timer.isActive()  # let go too soon: nothing
+    assert win.service.config.found_eggs == []
+
+    sorty.mousePressEvent(_left_mouse(QEvent.Type.MouseButtonPress))
+    sorty._hold_timer.timeout.emit()  # three seconds later
+    assert not sorty._holding
+    assert win.service.config.found_eggs == ["rocket"]
+    assert win._sorty_stage.played[-1] == "rocket"
+    assert "Space Cadet" in win.banner.text()
+
+
+@pytest.mark.parametrize("scene", ["owl", "rocket"])
+def test_new_scenes_draw_every_moment(v3_qapp, scene: str) -> None:
+    host = QWidget()
+    stage = SortyStageOverlay(host)
+    blank = tuple(_pixels(stage.render_frame(scene, 0)))
+    total = stage.SCENES[scene]
+    frames = [tuple(_pixels(stage.render_frame(scene, ms))) for ms in range(200, total - 300, 100)]
+    assert blank not in frames  # something is on screen the whole time
+    assert len(set(frames)) > 10
+    stage.render_frame(scene, total / 2, 600, 400)  # a small window draws too
+    host.deleteLater()

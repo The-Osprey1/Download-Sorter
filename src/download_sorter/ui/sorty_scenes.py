@@ -10,6 +10,8 @@ A click or any key skips it. It never plays when animations are off.
 * ``"benchy"``: Sorty wears a nozzle hat and prints the little test boat.
 * ``"flip"``: Sorty does a backflip while little files rain down.
 * ``"senpai"``: Sorty bows politely while cherry blossom petals fall.
+* ``"owl"``: night falls, Sorty pops up in a nightcap and yawns under the stars.
+* ``"rocket"``: Sorty blasts off the top of the window and floats back on a parachute.
 
 Both widgets draw everything themselves with ``QPainter`` and are never
 translucent windows. Each frame is a pure function of the time, so tests can
@@ -30,6 +32,8 @@ from download_sorter.ui.logo import LOGO_INK, LOGO_MINT, draw_arrow, draw_folder
 from download_sorter.ui.motion import SortyMascotWidget, animations_enabled, sorty_skin
 
 CARD_COLORS = (("#5AC8FA", "PDF"), ("#30D158", "PNG"), ("#FFD60A", "3MF"))
+# Looks with a hat or helmet, swapped out while the nozzle hat is on.
+HAT_SKINS = ("party", "captain", "school", "owl", "rocket")
 PETAL_COLORS = ("#FFB7C5", "#FFC8D6", "#FF9EB5", "#FFE1E8")
 RAIN_COLORS = ("#0A84FF", "#30D158", "#FFD60A", "#FF9F0A", "#BF5AF2", "#64D2FF")
 KONAMI: tuple[int, ...] = tuple(
@@ -413,7 +417,7 @@ class StartupSplash(QWidget):
 class SortyStageOverlay(QWidget):
     """Click-through overlay that plays Sorty's Easter eggs over the window."""
 
-    SCENES = {"benchy": 3900, "flip": 2600, "senpai": 3400}
+    SCENES = {"benchy": 3900, "flip": 2600, "senpai": 3400, "owl": 3800, "rocket": 4200}
     BENCHY_LAYERS = 30
 
     def __init__(self, parent: QWidget) -> None:
@@ -436,6 +440,11 @@ class SortyStageOverlay(QWidget):
             (rng.random(), rng.uniform(0, 1400), rng.uniform(0, 360), rng.uniform(0.7, 1.3), PETAL_COLORS[i % 4])
             for i in range(34)
         ]
+        self._stars = [
+            (rng.random(), rng.uniform(0.04, 0.55), rng.uniform(0, 6.3), rng.uniform(1.2, 2.6))
+            for _ in range(40)
+        ]
+        self._puffs = [(rng.uniform(-1, 1), rng.uniform(0, 500), rng.uniform(14, 26)) for _ in range(14)]
         self.played: list[str] = []
         self.hide()
 
@@ -444,7 +453,7 @@ class SortyStageOverlay(QWidget):
         return self._scene
 
     def play(self, scene: str) -> bool:
-        """Play ``"benchy"``, ``"flip"`` or ``"senpai"``. Returns True when it is animating."""
+        """Play one of ``SCENES``. Returns True when it is animating."""
         if scene not in self.SCENES:
             return False
         self.played.append(scene)
@@ -501,6 +510,10 @@ class SortyStageOverlay(QWidget):
             self._draw_flip(p, ms, fade, width, height)
         elif scene == "senpai":
             self._draw_senpai(p, ms, fade, width, height)
+        elif scene == "owl":
+            self._draw_owl(p, ms, fade, width, height)
+        elif scene == "rocket":
+            self._draw_rocket(p, ms, fade, width, height)
 
     def _draw_benchy(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
         # A small card near the bottom of the window, like a print bed in a window.
@@ -557,7 +570,7 @@ class SortyStageOverlay(QWidget):
         p.save()
         p.translate(sx, sy)
         # While printing, the nozzle hat replaces any hat Sorty is wearing.
-        hatless = None if done or sorty_skin() not in ("party", "captain", "school") else "classic"
+        hatless = None if done or sorty_skin() not in HAT_SKINS else "classic"
         self._puppet.draw(p, size, happy=done, skin=hatless)
         if not done:
             p.scale(size / 64.0, size / 64.0)
@@ -659,6 +672,167 @@ class SortyStageOverlay(QWidget):
             p.drawRoundedRect(bubble, 17, 17)
             p.setPen(QColor("#B0234F"))
             p.drawText(bubble, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
+
+
+    def _bubble(self, p: QPainter, text: str, x: float, y: float, colors: tuple[str, str, str]) -> None:
+        edge, fill, ink = colors
+        p.setFont(_ui_font(15, bold=True))
+        tw = QFontMetricsF(p.font()).horizontalAdvance(text)
+        bubble = QRectF(x, y, tw + 28, 34)
+        p.setPen(QPen(QColor(edge), 1.5))
+        p.setBrush(QColor(fill))
+        p.drawRoundedRect(bubble, 17, 17)
+        p.setPen(QColor(ink))
+        p.drawText(bubble, Qt.AlignmentFlag.AlignCenter, text)
+
+    def _draw_owl(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        # Night falls over the window: a soft navy sky, a moon and twinkling stars.
+        dusk = _seg(ms, 0, 600)
+        p.setOpacity(fade * dusk)
+        p.fillRect(QRectF(0, 0, width, height), QColor(14, 20, 48, 190))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FFF6D5"))
+        for fx, fy, phase, r in self._stars:
+            twinkle = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(ms / 260.0 + phase))
+            p.setOpacity(fade * dusk * twinkle)
+            p.drawEllipse(QPointF(fx * width, fy * height), r, r)
+        p.setOpacity(fade * dusk)
+        moon_c = QPointF(width - 110.0, 90.0 - 20.0 * (1.0 - _out_cubic(dusk)))
+        moon = QPainterPath()
+        moon.addEllipse(moon_c, 38, 38)
+        bite = QPainterPath()
+        bite.addEllipse(QPointF(moon_c.x() - 17, moon_c.y() - 10), 34, 34)
+        p.setBrush(QColor("#FFE08A"))
+        p.drawPath(moon.subtracted(bite))
+        # Sorty pops up in his nightcap, gives a big yawn, and blinks sleepily.
+        size = 64 * 1.7
+        rise = _out_back(_seg(ms, 350, 850))
+        cx = width / 2.0
+        base_y = height - size - 34 + (1.0 - rise) * (size + 40)
+        yawn = math.sin(_seg(ms, 1100, 2300) * math.pi)
+        p.save()
+        p.translate(cx, base_y + size)
+        p.scale(1.0 + 0.05 * yawn, 1.0 + 0.09 * yawn)
+        p.translate(-size / 2.0, -size)
+        sleepy = 1300 < ms < 2200 or 2900 < ms < 3050
+        self._puppet.draw(p, size, blink=sleepy, skin="owl")
+        if yawn > 0.05:
+            p.scale(size / 64.0, size / 64.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#5A1A2A"))
+            p.drawEllipse(QPointF(32, 47), 3.0 * yawn + 0.5, 4.2 * yawn + 0.5)
+        p.restore()
+        # Little Zs drift up from his cap.
+        p.setFont(_ui_font(18, bold=True))
+        p.setPen(QColor("#CFE3FF"))
+        for i in range(3):
+            t = _seg(ms, 1500 + i * 380, 2900 + i * 380)
+            if not 0.0 < t < 1.0:
+                continue
+            p.setOpacity(fade * math.sin(t * math.pi))
+            p.drawText(QPointF(cx + size * 0.45 + 26 * t + i * 8, base_y + 10 - 90 * t), "z" if i < 2 else "Z")
+        k = _seg(ms, 1900, 2300)
+        if k > 0.0:
+            p.setOpacity(fade * k)
+            text = "Yaaawn… files can wait till morning."
+            self._bubble(p, text, max(12.0, cx - size * 0.5 - 330), base_y - 30, ("#6E7FD8", "#EEF1FF", "#1C2E5A"))
+        p.restore()
+
+    def _draw_rocket(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        p.setOpacity(fade)
+        size = 64 * 1.6
+        cx = width / 2.0
+        ground = height - 34.0
+        # 0-700 ms: rumble on the pad. 700-1500 ms: lift-off past the top edge.
+        # 1900-3500 ms: drift back down under a parachute. Then a happy landing.
+        if ms < 1500:
+            self._draw_lift_off(p, ms, fade, size, cx, ground)
+        else:
+            ping = _seg(ms, 1450, 2150)
+            if 0.0 < ping < 1.0:
+                # A twinkle where he left the top of the window.
+                _draw_sparkles(p, [(cx, 22.0), (cx - 30, 40.0), (cx + 26, 34.0)], 12.0 * math.sin(ping * math.pi))
+            drift = _seg(ms, 1900, 3500)
+            if drift > 0.0:
+                self._draw_parachute(p, ms, fade, drift, size, cx, ground)
+                k = _seg(ms, 3500, 3800)
+                if k > 0.0:
+                    p.setOpacity(fade * k)
+                    sparkles = [(cx - size * 0.7, ground - size * 0.6), (cx + size * 0.7, ground - size * 0.8)]
+                    _draw_sparkles(p, sparkles, 10.0 * math.sin(k * math.pi * 0.5))
+                    colors = ("#64D2FF", "#F0FAFF", "#0A4B78")
+                    self._bubble(p, "One small hop for Sorty!", cx + size * 0.55, ground - size - 20, colors)
+        p.restore()
+
+    def _draw_lift_off(self, p: QPainter, ms: float, fade: float, size: float, cx: float, ground: float) -> None:
+        lift = _seg(ms, 700, 1500)
+        y = ground - size - (ground + 40) * (lift * lift)
+        shake = (1.0 - lift) * 2.5 * math.sin(ms / 14.0) if ms < 900 else 0.0
+        x = cx - size / 2.0 + shake
+        # Smoke puffs billow out along the bottom.
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#E5E5EA"))
+        for dx, delay, r in self._puffs:
+            t = _seg(ms, 500 + delay * 0.6, 1900 + delay)
+            if not 0.0 < t < 1.0:
+                continue
+            p.setOpacity(fade * 0.8 * (1.0 - t))
+            grow = r * (0.6 + t)
+            p.drawEllipse(QPointF(cx + dx * 140 * _out_cubic(t), ground - 6 - 30 * t), grow, grow)
+        p.setOpacity(fade)
+        # The flame under Sorty.
+        flame = 0.4 + 0.6 * _seg(ms, 200, 700)
+        flick = 1.0 + 0.18 * math.sin(ms / 31.0)
+        fx, fy = x + size / 2.0, y + size * 0.88
+        for color, w, h in (("#FF9F0A", 22, 46), ("#FFD60A", 12, 30)):
+            tongue = QPainterPath()
+            tongue.moveTo(fx - w * flame, fy)
+            tongue.quadTo(fx, fy + h * flame * flick * 1.6, fx + w * flame, fy)
+            tongue.closeSubpath()
+            p.setBrush(QColor(color))
+            p.drawPath(tongue)
+        p.save()
+        p.translate(x, y)
+        self._puppet.draw(p, size, happy=ms > 700, skin="rocket")
+        p.restore()
+
+    def _draw_parachute(
+        self, p: QPainter, ms: float, fade: float, drift: float, size: float, cx: float, ground: float
+    ) -> None:
+        y = -size - 120 + (ground + 120) * _out_cubic(drift)
+        x = cx + 40.0 * math.sin(drift * math.pi * 2.0) * (1.0 - drift)
+        sway = 0.0 if drift >= 1.0 else 7.0 * math.sin(ms / 260.0)
+        p.save()
+        p.translate(x, y)
+        p.rotate(sway)
+        # A striped canopy with four lines down to Sorty, folded away once he lands.
+        fold = _seg(ms, 3500, 3800)
+        if fold < 1.0:
+            p.setOpacity(fade * (1.0 - fold))
+            top = -120.0
+            canopy = QPainterPath()
+            canopy.moveTo(-90, top + 50)
+            canopy.cubicTo(-90, top - 20, 90, top - 20, 90, top + 50)
+            canopy.closeSubpath()
+            p.setPen(QPen(QColor("#B0000F"), 1.4))
+            p.setBrush(QColor("#FF375F"))
+            p.drawPath(canopy)
+            p.save()
+            p.setClipPath(canopy)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#FFFFFF"))
+            for sx in (-54, -6, 42):
+                p.drawRect(QRectF(sx, top - 30, 16, 90))
+            p.restore()
+            p.setPen(QPen(QColor("#8E8E93"), 1.2))
+            for ax, bx in ((-88, -size * 0.38), (-30, -size * 0.18), (30, size * 0.18), (88, size * 0.38)):
+                p.drawLine(QPointF(ax, top + 50), QPointF(bx, 10))
+            p.setOpacity(fade)
+        p.translate(-size / 2.0, 0)
+        self._puppet.draw(p, size, happy=True, skin="rocket")
         p.restore()
 
 

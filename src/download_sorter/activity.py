@@ -98,6 +98,8 @@ def describe_batch(batch_id: str, moves: list[dict[str, Any]], root: Path) -> Re
             subtitle = f"Moved {noun}"
         if any(str(m.get("note") or "") == NOTE_KEPT_BOTH for m in moves) and n > 1:
             subtitle += " · kept both versions of a same-named file"
+    if batch_id.startswith("claude-"):
+        subtitle += " · by Claude"
     rows = [RestoreRow(str(m["filename"]), _rel_folder(str(m["src_path"]), root), int(m["id"])) for m in shown]
     return RecentChange(
         batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active), spread=_spread(moves, root)
@@ -123,7 +125,9 @@ def headline(change: RecentChange) -> str:
     if change.op_id and not change.batch_id:
         return change.title
     if change.subtitle.startswith("Moved ") and change.subtitle[6:7].isdigit():
-        return f"{change.subtitle} into {change.title}"
+        moved = change.subtitle.removesuffix(" · by Claude")
+        tail = " (by Claude)" if moved != change.subtitle else ""
+        return f"{moved} into {change.title}{tail}"
     if change.subtitle == "Kept both versions":
         return f"Kept both versions of {change.title}"
     return change.title if change.subtitle == "Folder moved" else f"{change.title}: {change.subtitle.lower()}"
