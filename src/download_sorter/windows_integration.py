@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 from pathlib import Path
 import sys
 
@@ -20,17 +21,52 @@ def resolve_executable(exe_path: str | None = None) -> str:
     return str(Path(sys.executable).resolve())
 
 
-def is_startup_enabled() -> bool:
+def startup_command() -> str:
+    """The command Windows runs for Download Sorter at sign-in, or an empty string."""
     if sys.platform != "win32":
-        return False
+        return ""
     import winreg
 
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as key:
             val, _ = winreg.QueryValueEx(key, RUN_VALUE)
-            return bool(str(val).strip())
+            return str(val).strip()
     except OSError:
+        return ""
+
+
+def _starts_this_app(command: str, exe: str) -> bool:
+    """True when ``command`` runs ``exe`` (quoted or not, any letter case)."""
+    cmd = command.strip()
+    program = cmd[1:].split('"', 1)[0] if cmd.startswith('"') else cmd
+    want = ntpath.normcase(ntpath.normpath(exe))
+    have = ntpath.normcase(ntpath.normpath(ntpath.expandvars(program)))
+    # An unquoted command carries its arguments along: C:/App/app.exe --tray
+    return have == want or (not cmd.startswith('"') and have.startswith(want + " "))
+
+
+def is_startup_enabled() -> bool:
+    """True when Windows starts this copy of the app at sign-in.
+
+    An entry that starts another copy (an older version in another folder) does not
+    count for the installed app, so the switch never says On for the wrong app.
+    """
+    command = startup_command()
+    if not command or not getattr(sys, "frozen", False):
+        return bool(command)
+    return _starts_this_app(command, resolve_executable())
+
+
+def point_startup_at_this_app() -> bool:
+    """Make a sign-in entry left by another copy start this one. True when it changed.
+
+    Starting at sign-in stays the person's choice: with no entry, none is made. Only
+    the installed app does this, never a copy run from source.
+    """
+    command = startup_command()
+    if not command or not getattr(sys, "frozen", False) or is_startup_enabled():
         return False
+    return set_startup_enabled(True)
 
 
 def set_startup_enabled(enabled: bool, exe_path: str | None = None) -> bool:
