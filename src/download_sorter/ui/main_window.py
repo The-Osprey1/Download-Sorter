@@ -1913,6 +1913,8 @@ class MainWindow(QMainWindow):
         self.header_mascot.setToolTip("Click Sorty for a tip & cute animation!")
         self.header_mascot.clicked.connect(self._on_sorty_clicked)
         self.header_mascot.easter_egg_triggered.connect(self.trigger_easter_egg)
+        self.header_mascot.hidden_eggs = True
+        self.header_mascot.secret_found.connect(self.play_sorty_egg)
         row.addWidget(self.header_mascot)
 
         # Kept for code that still sets them; the bar itself shows none of them.
@@ -4688,10 +4690,13 @@ class MainWindow(QMainWindow):
         "benchy": "Secret found! Sorty printed a Benchy. No supports needed.",
         "flip": "Secret found! Sorty did a backflip.",
         "senpai": "Secret found! Senpai noticed you.",
+        "owl": "Secret found! Sorty is a night owl too. Get some sleep soon.",
+        "rocket": "Secret found! Sorty went to space and came back.",
     }
 
     def play_sorty_egg(self, scene: str) -> None:
-        """Easter eggs: "benchy" and "senpai" (typed in the tester) and "flip" (the arrow-key code)."""
+        """Easter eggs: "benchy" and "senpai" (typed in the tester), "flip" (the arrow-key code),
+        "owl" (clicking Sorty late at night) and "rocket" (holding Sorty down)."""
         if self._splash is not None:
             return
         if not shiboken6.isValid(self._sorty_stage):
