@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/images/v4/sorty-waving.png" alt="Sorty, the Download Sorter mascot: a smiling blue folder waving hello" width="160">
+<img src="docs/images/v4/sorty-hello.gif" alt="The Download Sorter opening animation: a download arrow drops into a folder, Sorty the blue folder mascot hops up and catches three files, and the words Download Sorter appear" width="560">
 
 # Download Sorter
 
@@ -11,6 +11,8 @@ Everything happens on your own computer, and every move can be undone.
 
 [![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-free-0A84FF?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/The-Osprey1/Download-Sorter/releases/latest)
 
+<sub>🧪 Version 4.0, shown on this page, is in final testing. Until it's out, this button gives you version 3.6.1, which looks different. <a href="#trying-40-before-it-comes-out">Want to try 4.0 now?</a></sub>
+
 Windows 10 or 11 · No account · No ads · [Free and open source](LICENSE)
 
 [![Latest release](https://img.shields.io/github/v/release/The-Osprey1/Download-Sorter?color=69E6AD&label=latest%20version)](https://github.com/The-Osprey1/Download-Sorter/releases/latest)
@@ -20,11 +22,15 @@ Windows 10 or 11 · No account · No ads · [Free and open source](LICENSE)
 
 ---
 
+<img src="docs/images/v4/sorty-waving.png" alt="Sorty, the Download Sorter mascot: a smiling blue folder waving hello" width="96" align="left">
+
 > **👋 Hi, I'm Sorty!**
 >
 > I live inside Download Sorter and I keep your Downloads folder neat.
 > New to GitHub? No problem. You don't need an account and you don't need to understand any of the code on this page.
 > Press the big blue **Download for Windows** button above, then follow the steps below. It takes about two minutes.
+
+<br clear="left">
 
 ---
 
@@ -68,9 +74,15 @@ If your browser warns that the file "isn't commonly downloaded", choose **Keep**
 
 The installer only takes a few seconds. You don't need an administrator password: it installs just for you.
 
-When Download Sorter opens, Sorty walks you through a short welcome. **Nothing in your Downloads folder moves until you finish or skip it.** After that, Download Sorter keeps running quietly in the corner of your taskbar (near the clock) and sorts new downloads as they arrive.
+When Download Sorter opens, Sorty says hello and walks you through three short steps. **Nothing already in your Downloads folder moves until you say so.** After that, Download Sorter keeps running quietly in the corner of your taskbar (near the clock) and sorts new downloads as they arrive.
+
+<img src="docs/images/v4/welcome-hi-im-sorty.png" alt="The first welcome step: Sorty says Hi, I'm Sorty, explains that new downloads go into the right folder, and shows which folder will be kept tidy" width="330">
 
 That's it. 🎉
+
+### Trying 4.0 before it comes out
+
+4.0 is in final testing and isn't signed yet (see [step 3](#3-if-windows-shows-a-blue-warning-click-more-info-then-run-anyway)). If you'd like to try it early, open the [list of all releases](https://github.com/The-Osprey1/Download-Sorter/releases), find the newest one whose name starts with **v4.0.0** and is marked **Pre-release**, and download its `DownloadSorter-Setup` file under **Assets**. Test versions can still have small problems. When 4.0 is finished, the big **Download for Windows** button will give you 4.0, and the app offers the update itself.
 
 ---
 
@@ -92,15 +104,17 @@ Downloads
       └── Holiday 2026
 ```
 
-**You can always see what happened, and what will happen next.** The Activity screen shows the last change at the top with one button to undo it, then your recent changes, then every file still in Downloads with the folder it will go to and why.
+**Not sure where a file will end up?** Type its name into **"Where would a file go?"** at the top left. Download Sorter tells you the folder and the reason, before anything moves.
 
-![The Activity screen: the last change with an Undo button, recent changes, and the files still in Downloads with where each will go](docs/images/v4/preview-before-it-moves.png)
+![Typing lamp_base.stl into "Where would a file go?" shows it would go to Projects, Desk Lamp, because its name has "lamp". Typing invoice_4471.pdf shows Documents, PDF, because of its file type](docs/images/v4/where-would-a-file-go.gif)
 
-**Shape your folders the way you like.** The Folders screen shows every folder as a simple sentence, like "Put .pdf files with any name from anywhere in this folder." Click any part of the sentence to change it. Drag a folder onto another to put it inside.
+**Shape your folders the way you like.** Each folder's page says in plain words what goes in it, like "Gets documents (.pdf, .doc, .docx and 19 more)", with a **Change** link next to it. Drag a folder onto another to put it inside.
 
-![The Folders screen showing the Documents folder and the sentence that says which files go into it](docs/images/v4/type-folder.png)
+![The Folders screen showing the Documents folder: what it gets, the files waiting to go in, and the folders inside it](docs/images/v4/type-folder.png)
 
-**Not sure where a file will end up?** Type its name into **"Where would a file go?"** at the top left and Download Sorter tells you, with the reason.
+**You can always see what happened.** The Activity screen is a day-by-day history of every change. Pick one to see exactly where each file would go back to, then undo it with one button.
+
+![The Activity screen: today's change, "Moved 11 files into 6 folders", with the list of files and an "Undo these 11 moves" button](docs/images/v4/activity.png)
 
 ---
 
@@ -121,11 +135,11 @@ All your projects live together in one **Projects** folder, so they're easy to f
 
 Press **+** next to Projects and type one word, like `lamp`. Download Sorter finds every file with that word in its name, anywhere in Downloads, and shows you the full list before anything moves. Untick anything you want to leave where it is, then press **Make project**.
 
-![The New project window: the word lamp has found three files, each with where it is now and where it will go](docs/images/v4/new-project-from-a-word.png)
+![Typing the word lamp into the New project window: it finds five files with lamp in their names and shows where each one is now and where it will go](docs/images/v4/new-project-from-a-word.gif)
 
 ### Undo, always
 
-Changed your mind? Click the **Undo** button at the top of the window, or **Undo** next to any file on the Activity screen. Files go back exactly where they were. Activity keeps a list of every move. A file you undo stays where Undo put it: Auto-Sort leaves it alone until you press **Tidy**.
+Changed your mind? Click **Undo** on the note that pops up after a sort, press **Ctrl+Z**, or pick any change on the Activity screen and undo it there. Files go back exactly where they were. A file you undo stays where Undo put it: automatic sorting leaves it alone until you press **Tidy**.
 
 If you move a file to a different folder yourself, Download Sorter asks **"Just this file, or always?"**. Pick **Always** and it remembers for next time.
 
@@ -145,7 +159,7 @@ Download Sorter matches the light or dark mode you use in Windows. To pick one y
 
 <img src="docs/images/v4/sorty-poses.png" alt="Sorty in six moods: happy, wearing glasses, holding a safety shield, sorting files, partying in a crown and sunglasses, and sleeping" width="560">
 
-Sorty sits at the top of the window. **Click Sorty for a tip** about using the app. Sorty also reacts to what's happening: sorting, celebrating, or napping when there's nothing to do.
+Sorty sits in the top-left corner of the window. **Click Sorty for a tip** about using the app. Sorty also reacts to what's happening: sorting, celebrating, or napping when there's nothing to do.
 
 > 🥚 **Psst.** Sorty has a few secrets. Try clicking Sorty a few times quickly, try typing a famous 3D printing test boat into "Where would a file go?", or try an old video game cheat code in the window. None of them touch your files.
 
@@ -153,7 +167,7 @@ Sorty sits at the top of the window. **Click Sorty for a tip** about using the a
 
 ## Your files are safe
 
-- **Nothing is ever deleted.** Download Sorter only moves files, and every move can be undone. If two files have the same name, the new one is renamed (`photo (2).jpg`) instead of replacing the old one. An exact second copy goes to a **Duplicates** folder.
+- **Nothing is deleted unless you ask.** Download Sorter only moves files, and every move can be undone. If you do choose to delete something, it goes to the Recycle Bin so you can get it back. If two files have the same name, the new one is renamed (`photo (2).jpg`) instead of replacing the old one. An exact second copy goes to a **Duplicates** folder.
 - **Half-finished downloads are left alone.** Files still downloading, or still open in another program, wait until they're ready.
 - **Files already in folders aren't moved** during automatic sorting. Only loose files at the top of Downloads are sorted.
 - **Your files never leave your computer.** There is no account, no tracking and no ads. Once a day the app asks GitHub (the website hosting this page) whether there's a newer version. Only the app's name and version are sent, and you can switch it off in Settings. More in [Privacy](#privacy).
@@ -223,13 +237,13 @@ You can tell Download Sorter to leave new `.3mf` files in Downloads for a few da
 <details>
 <summary><strong>Can it tidy my Desktop or another folder too?</strong></summary>
 
-Yes. Click **Watched folders** at the top of the window and choose **Watch another folder…**. Each one is sorted into folders inside itself.
+Yes. Click **Downloads ▾** in the top-left corner of the window and choose **Watch another folder…**. Each one is sorted into folders inside itself.
 </details>
 
 <details>
 <summary><strong>How do I pause it?</strong></summary>
 
-Click the green **Auto-Sort: ON** button at the top of the window, or right-click Sorty's icon near the clock and choose **Pause / Resume**.
+Turn off the **Sorting on** switch in the top-right corner of the window, or right-click Sorty's icon near the clock and choose **Pause / Resume**.
 </details>
 
 <details>
