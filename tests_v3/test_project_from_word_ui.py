@@ -186,7 +186,7 @@ def test_a_type_folder_with_a_word_gets_a_note_and_the_sidebar_points_to_it(app_
     try:
         tab = win.folders_tab
         heads = {str(tab.tree.topLevelItem(i).data(0, ROLE_SECTION)): tab.tree.topLevelItem(i) for i in range(tab.tree.topLevelItemCount())}
-        assert heads["types"].text(0) == "By type"
+        assert heads["types"].text(0) == "Folders"
         assert heads["types"].data(0, ROLE_CHECK) == 1
         top = [heads["types"].child(j) for j in range(heads["types"].childCount())]
         # Folders not in Downloads yet sit one step in, under "Not made yet".

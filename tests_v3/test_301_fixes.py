@@ -245,30 +245,23 @@ def test_the_window_fits_and_no_button_is_cut_off(window, width: int, height: in
         assert _clipped_buttons(window) == [], window.tabs.tabText(index)
 
 
-def test_a_narrow_window_shows_header_icons_and_keeps_the_words_in_tooltips(window) -> None:  # noqa: ANN001
+def test_a_narrow_window_keeps_the_sorting_switch_and_drops_its_words(window) -> None:  # noqa: ANN001
     _resize(window, 1400, 900)
-    assert window.btn_undo_last.text() == "Undo"
-    assert not window.lbl_status_badge.isVisible()  # the dot and Auto-Sort button say the same
-    _resize(window, 900, 560)
-    for btn in (window.btn_undo_last, window.btn_open_downloads, window.btn_walkthrough, window.btn_pause):
-        assert btn.is_collapsed() and btn.text() == ""
-        assert btn.toolTip()
+    assert window.lbl_sorting.isVisible() and window.switch_sorting.isVisible()
     assert not window.lbl_status_badge.isVisible()
-    assert window.instructions_widget.isHidden()  # Home's intro folds in a short window
-    _resize(window, 1400, 900)
-    assert window.btn_undo_last.text() == "Undo"
-    assert not window.btn_pause.is_collapsed()
-    assert not window.instructions_widget.isHidden()
-
-
-def test_the_header_path_is_shortened_not_widened(window) -> None:  # noqa: ANN001
     _resize(window, 900, 560)
-    label = window.lbl_watch_path
-    full = label.full_text()
-    assert full == str(window.service.watch_root)
-    shown = super(type(label), label).text()  # what is drawn
-    assert len(shown) < len(full) and "…" in shown
-    assert label.toolTip() == full
+    assert not window.lbl_sorting.isVisible() and window.switch_sorting.isVisible()
+    assert window.switch_sorting.accessibleName()
+    _resize(window, 1400, 900)
+    assert window.lbl_sorting.isVisible()
+
+
+def test_the_toolbar_names_the_folder_and_keeps_the_path_in_its_tooltip(window) -> None:  # noqa: ANN001
+    _resize(window, 900, 560)
+    btn = window.btn_watch_switcher
+    root = window.service.watch_root
+    assert btn.text().startswith(root.name) and btn.text().endswith("▾")
+    assert str(root) in btn.toolTip()
 
 
 def test_settings_shows_the_folder_as_a_path_and_saves_it_portably(window) -> None:  # noqa: ANN001

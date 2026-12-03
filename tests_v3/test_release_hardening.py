@@ -993,7 +993,7 @@ def test_p0_2_sort_now_runs_off_thread_and_reports(
     win._on_sort_now()
     assert win._action_running is True
     win._on_sort_now()  # double-click: ignored, not queued
-    assert _pump(v3_qapp, lambda: "moved 1 file" in win.lbl_footer.text())
+    assert _pump(v3_qapp, lambda: "moved 1 file" in win.lbl_footer.text().lower())
     assert scan_threads and scan_threads[0] != main_thread
     assert len(scan_threads) == 1
     assert win._action_running is False

@@ -90,15 +90,15 @@ def test_header_buttons_fold_to_icons_sooner_with_bigger_text(service_instance, 
     win = MainWindow(service_instance)
     win.resize(1100, 760)
     win._fit_to_window()
-    assert win.btn_pause.is_collapsed() is False
+    assert not win.lbl_sorting.isHidden()
     win.close()
 
     text_scale.install_text_scaling(1.5)
     big = MainWindow(service_instance)
     big.resize(1100, 760)
     big._fit_to_window()
-    # With 1.5x text the full labels no longer fit at this width, so they fold to icons.
-    assert big.btn_pause.is_collapsed() is True
+    # With 1.5x text the words no longer fit at this width; the switch stays.
+    assert big.lbl_sorting.isHidden() and not big.switch_sorting.isHidden()
     big.close()
 
 

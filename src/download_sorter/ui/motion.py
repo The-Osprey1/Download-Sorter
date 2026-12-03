@@ -232,10 +232,13 @@ _BANNER_STYLES = {
 class AnimatedBanner(QFrame):
     """Inline notification bar that smoothly slides open and fades away."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, floating: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("animatedBanner")
         self._action: Callable[[], None] | None = None
+        # Floating: a small note near the bottom of the window, over the content,
+        # instead of a bar that pushes the screen down.
+        self._floating = floating
 
         row = QHBoxLayout(self)
         row.setContentsMargins(14, 8, 10, 8)
@@ -285,6 +288,10 @@ class AnimatedBanner(QFrame):
         timeout_ms: int = 6000,
     ) -> None:
         bg, border, accent, symbol = _BANNER_STYLES.get(kind, _BANNER_STYLES["info"])
+        if self._floating:
+            # One quiet look for every note; only the small mark carries the colour.
+            bg = "#2C2C2E"
+            border = "#48484A" if kind != "warning" else "#FF9F0A"
         self.setStyleSheet(
             f"QFrame#animatedBanner {{ background-color: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
             "QFrame#animatedBanner QLabel { color: #F5F5F7; }"
@@ -311,12 +318,25 @@ class AnimatedBanner(QFrame):
 
         was_visible = self.isVisible()
         self.setVisible(True)
+        if self._floating:
+            self.place()
+            self.raise_()
         if not was_visible:
             self._slide_open()
 
         self._hide_timer.stop()
         if timeout_ms > 0:
             self._hide_timer.start(timeout_ms)
+
+    def place(self) -> None:
+        """Floating notes sit centred near the bottom of the parent, above its bottom bar."""
+        parent = self.parentWidget()
+        if not self._floating or parent is None:
+            return
+        avail = max(240, parent.width() - 48)
+        width = min(avail, 640, max(360, self.sizeHint().width()))
+        height = max(42, self.heightForWidth(width) if self.hasHeightForWidth() else self.sizeHint().height())
+        self.setGeometry((parent.width() - width) // 2, parent.height() - height - 64, width, height)
 
     def _slide_open(self) -> None:
         if not animations_enabled():
