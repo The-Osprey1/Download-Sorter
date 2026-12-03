@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-03
+
+Download Sorter 4 is a new app on top of the same safe sorting. You see and shape your folders on one screen, fix a wrong sort in one step, and every move can still be undone. This sums up what changed since 3.6.1. Every change is listed in [CHANGELOG.md](https://github.com/The-Osprey1/Download-Sorter/blob/main/CHANGELOG.md).
+
+### Added
+- **The Folders screen.** One screen mirrors your Downloads folder: every real folder shows, with what goes in it written as one plain sentence. Make, rename, nest and merge folders by hand or by dragging, and the app checks each change before it moves anything.
+- **Projects.** Give a project a word, like "lamp", and every file with that word goes to Projects › Lamp, sorted by type inside. Mark a project done when you finish it. Any folder can become a project.
+- **Fix a wrong sort once.** Tidy shows every loose file and where it will go before anything moves. Move a file somewhere else and the app asks "Just this file, or always?"
+- **Activity with Undo for every change.** Changes are grouped by day. Each one shows what moved and where Undo puts it back, and Undo now stays undone while Auto-Sort is on.
+- **Light mode**, a three-step welcome, the v4 logo, Sorty the mascot and a few hidden Easter eggs.
+- **Add to Chrome in one click**, and **Uninstall** from Settings.
+
+### Changed
+- **A cleaner, quieter window.** Three sections (Folders, Activity, Settings), one Sorting switch, plain words and one meaning per colour.
+- **Settings save by themselves**, in seven plain sections.
+- **Holding .3mf files and grouping projects are opt-in** on new installs.
+
+### Removed
+- **Folder guessing.** The app no longer guesses a folder for files no rule or file type covers. They go to Other until you teach a folder.
+
+### Upgrading from 3.x
+Run the installer. Your rules, folders and history are kept, and no files are moved on upgrade. If a 3.x setup lost type folders such as Images › PNG, the app puts them back in its settings and offers to preview any loose files before moving them.
+
 ## [4.0.0-rc.3] - 2026-12-03
 
 The third and last release candidate before 4.0.0. It brings the cleaner, quieter window and fixes for Undo and for setups saved by 3.x. Like rc.1 and rc.2, it is a test release that no one is offered automatically.
