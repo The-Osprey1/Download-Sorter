@@ -5076,18 +5076,24 @@ class MainWindow(QMainWindow):
         from download_sorter import repairs
 
         cfg = self.service.config
-        if not (repairs.needs_type_subfolder_repair(cfg) or repairs.needs_own_type_folder_repair(cfg)):
+        if not repairs.needs_any_repair(cfg):
             return
 
         def _done(res: dict[str, Any]) -> None:
             restored = list(res.get("restored") or [])
             own_types = list(res.get("own_types") or [])
-            if not restored and not own_types:
+            new_types = list(res.get("new_types") or [])
+            if not restored and not own_types and not new_types:
                 return
             self.refresh_all()
             if hasattr(self, "folders_tab"):
                 QTimer.singleShot(0, self.folders_tab.refresh)
                 QTimer.singleShot(0, self.folders_tab.scan_disk)
+            if not restored and not own_types:
+                shown = " ".join(new_types[:4])
+                more_types = f" and {len(new_types) - 4} more" if len(new_types) > 4 else ""
+                self._on_folders_notice(f"New file types now go to your folders instead of Other: {shown}{more_types}", None)
+                return
             if not restored:
                 shown = " ".join(own_types[:4])
                 self._on_folders_notice(f"{shown} files now go only to your own folder for them", None)
