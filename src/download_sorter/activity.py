@@ -31,6 +31,7 @@ class RecentChange:
     op_id: str = ""
     undoable: int = 0  # moves Undo can still put back
     spread: str = ""  # where the files went, like "4 to Documents, 3 to Images"
+    when: float = 0.0  # seconds since 1970, when it happened (0 = not known)
 
     @property
     def undo_label(self) -> str:
@@ -132,4 +133,47 @@ def headline(change: RecentChange) -> str:
     return change.title if change.subtitle == "Folder moved" else f"{change.title}: {change.subtitle.lower()}"
 
 
-__all__ = ["RecentChange", "RestoreRow", "describe_batch", "headline"]
+def moved_sentence(moves: list[Any], root: Path) -> str:
+    """'Moved 9 files into 4 folders' or 'Moved 1 file into Documents', for the note after a sort."""
+    tops: list[str] = []
+    for m in moves:
+        dest = m.get("dest_path") if isinstance(m, dict) else getattr(m, "dest_path", "")
+        top = (_rel_dir(str(dest or ""), root)[:-1] or ["Downloads"])[0]
+        if top.lower() not in {t.lower() for t in tops}:
+            tops.append(top)
+    n = len(moves)
+    noun = f"{n} file{'s' if n != 1 else ''}"
+    where = tops[0] if len(tops) == 1 else f"{len(tops)} folders"
+    return f"Moved {noun} into {where}"
+
+
+def day_label(when: float, now: float | None = None) -> str:
+    """'Today', 'Yesterday', 'Monday' within a week, else 'Nov 30' (or 'Nov 30, 2025')."""
+    import datetime as _dt
+
+    if not when:
+        return "Earlier"
+    day = _dt.datetime.fromtimestamp(when).date()
+    today = _dt.datetime.fromtimestamp(now if now is not None else _dt.datetime.now().timestamp()).date()
+    gap = (today - day).days
+    if gap <= 0:
+        return "Today"
+    if gap == 1:
+        return "Yesterday"
+    if gap < 7:
+        return day.strftime("%A")
+    label = f"{day.strftime('%b')} {day.day}"
+    return label if day.year == today.year else f"{label}, {day.year}"
+
+
+def time_label(when: float) -> str:
+    """'3:42 PM'."""
+    import datetime as _dt
+
+    if not when:
+        return ""
+    t = _dt.datetime.fromtimestamp(when)
+    return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
+
+
+__all__ = ["RecentChange", "RestoreRow", "day_label", "describe_batch", "headline", "moved_sentence", "time_label"]

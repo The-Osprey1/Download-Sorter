@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 
 from download_sorter.ui.appearance import qcolor
 from download_sorter.about import __version__
+from download_sorter.ui.settings_widgets import MacToggle
 from download_sorter.chrome_bridge import (
     EXTENSION_ID as CHROME_EXTENSION_ID,
     find_extension_dir,
@@ -98,8 +99,6 @@ from download_sorter.ui.motion import (
     SortingProgressHUD,
     SortyMascotWidget,
     WalkthroughDiagramCanvas,
-    attach_press_feedback,
-    breathe,
     install_global_button_feedback,
     fade_in,
     flash_rows,
@@ -1374,10 +1373,10 @@ class DuplicateManagerDialog(QDialog):
         # Smart selection toolbar
         tools = QHBoxLayout()
         tools.setSpacing(8)
-        self.btn_select_all = InteractiveRibbonBtn("Select All")
+        self.btn_select_all = InteractiveRibbonBtn("Select all")
         self.btn_select_all.setToolTip("Check all duplicate files in the table")
         self.btn_select_all.clicked.connect(self.select_all)
-        self.btn_keep_newest = InteractiveRibbonBtn("Keep Newest Copy")
+        self.btn_keep_newest = InteractiveRibbonBtn("Keep newest copy")
         self.btn_keep_newest.setToolTip(
             "Leave the newest quarantined copy in each group unchecked and select older duplicate copies"
         )
@@ -1848,12 +1847,13 @@ class MainWindow(QMainWindow):
         # One slim toolbar across the top: name and status, the three sections, actions.
         outer_layout.addWidget(self._build_header())
         root_layout = QVBoxLayout()
-        root_layout.setContentsMargins(16, 12, 16, 10)
-        root_layout.setSpacing(10)
+        # Edge to edge, like a Finder window: each screen sets its own inner margins.
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
         outer_layout.addLayout(root_layout, 1)
 
-        self.banner = AnimatedBanner(self)
-        root_layout.addWidget(self.banner)
+        # Results show as a small note over the bottom of the window, with Undo.
+        self.banner = AnimatedBanner(central, floating=True)
 
         self.progress_hud = SortingProgressHUD(self)
         root_layout.addWidget(self.progress_hud)
@@ -1871,6 +1871,7 @@ class MainWindow(QMainWindow):
         self.folders_tab.tidy_requested.connect(self._on_sort_now)
         self.folders_tab.tidy_plan_requested.connect(self._on_tidy_plan)
         self.folders_tab.refile_requested.connect(self._on_refile)
+        self.folders_tab.recycle_requested.connect(lambda paths: self._delete_watch_files(list(paths)))
 
         self._home_tab = self._build_home_tab()
         self._rules_tab = self._build_rules_tab()
@@ -1886,17 +1887,12 @@ class MainWindow(QMainWindow):
         self._sync_header_for_tab()  # the header is built before the tabs; sync it now too
         root_layout.addWidget(self.tabs, 1)
 
-        footer_row = QHBoxLayout()
-        footer_row.setContentsMargins(0, 0, 0, 0)
-        footer_row.setSpacing(10)
-        self.lbl_footer = QLabel("")
+        # No status line: results show as a note with Undo, and the version is in
+        # Settings › Backup and updates. lbl_footer still records the last message
+        # for screen readers and tests.
+        self.lbl_footer = QLabel("", central)
         self.lbl_footer.setObjectName("MutedText")
-        self.lbl_footer_version = QLabel(f"v{__version__}")
-        self.lbl_footer_version.setStyleSheet("color: #8E8E93; font-size: 11px; font-weight: 600;")
-        self.lbl_footer_version.setToolTip(f"Download Sorter v{__version__}")
-        footer_row.addWidget(self.lbl_footer, 1)
-        footer_row.addWidget(self.lbl_footer_version)
-        root_layout.addLayout(footer_row)
+        self.lbl_footer.setVisible(False)
 
         self.moves_received.connect(self._on_background_moves_received)
         self.refresh_all()
@@ -1913,75 +1909,49 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(14, 6, 14, 6)
         row.setSpacing(10)
 
-        self.header_mascot = SortyMascotWidget(size=34, parent=bar)
+        self.header_mascot = SortyMascotWidget(size=30, parent=bar)
         self.header_mascot.setToolTip("Click Sorty for a tip & cute animation!")
         self.header_mascot.clicked.connect(self._on_sorty_clicked)
         self.header_mascot.easter_egg_triggered.connect(self.trigger_easter_egg)
         row.addWidget(self.header_mascot)
 
-        brand_col = QVBoxLayout()
-        brand_col.setSpacing(2)
-
-        brand_top = QHBoxLayout()
-        brand_top.setSpacing(8)
-        title = QLabel("Download Sorter")
-        title.setObjectName("AppTitle")
-        self.lbl_version_badge = QLabel(f"v{__version__}")
+        # Kept for code that still sets them; the bar itself shows none of them.
+        # The version lives in Settings › Backup and updates, and the Sorting switch
+        # says whether sorting is on.
+        self.lbl_version_badge = QLabel(f"v{__version__}", bar)
         self.lbl_version_badge.setObjectName("VersionBadge")
-        self.lbl_version_badge.setToolTip(f"Download Sorter v{__version__}")
-        self.lbl_version_badge.setStyleSheet(
-            "color: #64D2FF; background-color: rgba(10, 132, 255, 0.16); "
-            "border: 1px solid rgba(100, 210, 255, 0.38); border-radius: 6px; "
-            "padding: 1px 7px; font-size: 11px; font-weight: 700;"
-        )
-        self.lbl_status_dot = QLabel("●")
-        self.lbl_status_dot.setStyleSheet("color: #30D158; font-size: 11px;")
+        self.lbl_status_dot = QLabel("●", bar)
         self.lbl_status_badge = _make_badge("WATCHER ACTIVE", "success")
-        # Hidden in a narrow window (see resizeEvent); the dot and the Auto-Sort
-        # button say the same thing.
-        self.lbl_status_badge.setMinimumWidth(1)
-        # The version shows once, at the bottom of the window.
-        self.lbl_version_badge.setVisible(False)
-        self.lbl_status_badge.setVisible(False)
-        brand_top.addWidget(title)
-        brand_top.addStretch(1)
-        brand_col.addLayout(brand_top)
+        self.lbl_status_badge.setParent(bar)
+        for hidden in (self.lbl_version_badge, self.lbl_status_dot, self.lbl_status_badge):
+            hidden.setVisible(False)
 
-        watch_row = QHBoxLayout()
-        watch_row.setContentsMargins(0, 0, 0, 0)
-        watch_row.setSpacing(6)
-        self.lbl_watch_path = ElidedLabel(
-            "",
-            mode=Qt.TextElideMode.ElideMiddle,
-            tooltip="Automatically organizes loose top-level files in this folder into subfolders.",
-        )
-        self.lbl_watch_path.setStyleSheet("color: #8E8E93; font-size: 11.5px;")
-        self.btn_watch_switcher = QPushButton("Watched folders ▾")
-        self.btn_watch_switcher.setToolTip(
-            "See which folders are kept tidy, add another folder (like Desktop), or stop watching one"
-        )
+        # The watched folder's name, like a Finder window title. Click it to open the
+        # folder, watch another one, or reopen the guide.
+        self.btn_watch_switcher = QPushButton("Downloads  ▾", bar)
+        self.btn_watch_switcher.setObjectName("PlaceButton")
+        self.btn_watch_switcher.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_watch_switcher.setAccessibleName("Watched folders")
-        self.btn_watch_switcher.setStyleSheet(
-            "QPushButton { border: none; background: transparent; color: #0A84FF; font-size: 11px; font-weight: 600; padding: 0 4px; }"
-            "QPushButton:hover { color: #64D2FF; }"
+        self.btn_watch_switcher.setToolTip(
+            "Open this folder, keep another folder tidy (like Desktop), or stop watching one"
         )
         self.btn_watch_switcher.clicked.connect(self._open_watch_switcher_menu)
-        watch_row.addWidget(self.lbl_status_dot)
-        watch_row.addWidget(self.lbl_watch_path, 1)
-        watch_row.addWidget(self.btn_watch_switcher)
-        brand_col.addLayout(watch_row)
-        row.addLayout(brand_col, 1)
+        row.addWidget(self.btn_watch_switcher, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        row.addStretch(1)
         row.addWidget(self._build_section_switcher(bar), 0, Qt.AlignmentFlag.AlignVCenter)
         row.addStretch(1)
 
-        self.btn_pause = CollapsibleRibbonBtn(
-            "Auto-Sort: ON",
-            make_vector_icon("pause", "#30D158", 14),
-        )
-        self.btn_pause.setToolTip("Pause or resume automatic background sorting of Downloads")
-        self.btn_pause.clicked.connect(self._toggle_pause)
-        row.addWidget(self.btn_pause)
+        # One switch says whether new downloads are sorted on their own.
+        self.lbl_sorting = QLabel("Sorting on", bar)
+        self.lbl_sorting.setObjectName("SortingLabel")
+        self.switch_sorting = MacToggle(parent=bar)
+        self.switch_sorting.setChecked(not self.service.paused)
+        self.switch_sorting.setAccessibleName("Sort new downloads automatically")
+        self.switch_sorting.setToolTip("Sort new downloads automatically. Turn off to pause.")
+        self.switch_sorting.toggled.connect(self._on_sorting_switch)
+        row.addWidget(self.lbl_sorting, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.switch_sorting, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_file_held = CollapsibleRibbonBtn(
             "Move Held .3MF",
@@ -1992,35 +1962,7 @@ class MainWindow(QMainWindow):
         self.btn_file_held.setVisible(False)  # Folders › Waiting has "File them now"
         row.addWidget(self.btn_file_held)
 
-        div_left = QFrame()
-        div_left.setObjectName("RibbonDivider")
-        row.addWidget(div_left)
-
-        self.btn_undo_last = CollapsibleRibbonBtn(
-            "Undo",
-            make_vector_icon("undo", "#F5F5F7", 14),
-        )
-        self.btn_undo_last.setToolTip("Undo Last Sort")
-        self.btn_undo_last.clicked.connect(self._on_undo_last)
-        row.addWidget(self.btn_undo_last)
-
-        self.btn_open_downloads = CollapsibleRibbonBtn(
-            "Open Folder",
-            make_vector_icon("folder", "#F5F5F7", 14),
-        )
-        self.btn_open_downloads.setToolTip("Open Downloads Folder")
-        self.btn_open_downloads.clicked.connect(self._open_downloads_folder)
-        row.addWidget(self.btn_open_downloads)
-
-        self.btn_walkthrough = CollapsibleRibbonBtn(
-            "Guide",
-            make_vector_icon("help", "#98989D", 14),
-        )
-        self.btn_walkthrough.setObjectName("GhostButton")
-        self.btn_walkthrough.setToolTip("Open Walkthrough")
-        self.btn_walkthrough.clicked.connect(self.open_walkthrough)
-        row.addWidget(self.btn_walkthrough)
-
+        # Tidy lives at the bottom of the Folders screen; this copy is never shown.
         self.btn_sort_now = InteractiveRibbonBtn(
             "Tidy",
             make_vector_icon("bolt", "#FFFFFF", 14),
@@ -2028,11 +1970,12 @@ class MainWindow(QMainWindow):
         self.btn_sort_now.setObjectName("PrimaryButton")
         self.btn_sort_now.setToolTip("Sort all settled top-level files in Downloads right now")
         self.btn_sort_now.clicked.connect(self._on_sort_now)
-        row.addWidget(self.btn_sort_now)
+        self.btn_sort_now.setParent(bar)
+        self.btn_sort_now.setVisible(False)
 
-        attach_press_feedback(self.btn_undo_last, "#5AC8FA")
-        attach_press_feedback(self.btn_open_downloads, "#0A84FF")
-        attach_press_feedback(self.btn_sort_now, "#0A84FF")
+        # Undo is the note after each sort, Ctrl+Z, and every change in Activity.
+        self._undo_shortcut = QShortcut(QKeySequence.StandardKey.Undo, self)
+        self._undo_shortcut.activated.connect(self._on_undo_last)
         self._sync_header_for_tab()
         return bar
 
@@ -2057,10 +2000,21 @@ class MainWindow(QMainWindow):
         return card
 
     def _build_home_tab(self) -> QWidget:
+        """Activity: a plain history of changes, grouped by day, each with Undo.
+
+        The older cards (how it works, last change, Still in Downloads table) are
+        still built, because other code keeps them current, but they live in a
+        hidden holder: the Folders screen already shows what is still in Downloads,
+        and every change here has its own Undo.
+        """
         tab = QWidget()
-        layout = QVBoxLayout(tab)
-        layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(14)
+        page = QVBoxLayout(tab)
+        page.setContentsMargins(28, 20, 28, 16)
+        page.setSpacing(12)
+        self._activity_hidden = QWidget(tab)
+        self._activity_hidden.hide()
+        layout = QVBoxLayout(self._activity_hidden)
+        layout.setContentsMargins(0, 0, 0, 0)
 
         # Collapsible Onboarding Card (hidden completely once walkthrough completes)
         self.instructions_widget = QFrame()
@@ -2311,10 +2265,45 @@ class MainWindow(QMainWindow):
         self.btn_view_changes.clicked.connect(lambda: _view(0))
         self.btn_view_files.clicked.connect(lambda: _view(1))
         _view(0)
-        # What changed comes first; the files still waiting sit below it.
         layout.addWidget(act_card, 3)
         layout.addWidget(sim_card, 2)
+
+        # What shows: a title, the two views, one More menu, and the history.
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel("Activity")
+        title.setObjectName("PageTitle")
+        head.addWidget(title)
+        head.addStretch(1)
+        views = QFrame(tab)
+        views.setObjectName("SegControl")
+        views_row = QHBoxLayout(views)
+        views_row.setContentsMargins(3, 3, 3, 3)
+        views_row.setSpacing(2)
+        for b in (self.btn_view_changes, self.btn_view_files):
+            b.setParent(views)
+            b.setObjectName("SegButton")
+            views_row.addWidget(b)
+            _fit_bold_text(b)
+        head.addWidget(views)
+        self.btn_activity_more = QPushButton("More  ▾")
+        self.btn_activity_more.setObjectName("GhostButton")
+        self.btn_activity_more.setToolTip("Old Files, search, duplicates and tidying files inside folders")
+        self.btn_activity_more.setAccessibleName("More activity tools")
+        self.btn_activity_more.clicked.connect(self._open_activity_more_menu)
+        head.addWidget(self.btn_activity_more)
+        page.addLayout(head)
+        self.activity_stack.setParent(tab)
+        page.addWidget(self.activity_stack, 1)
         return tab
+
+    def _open_activity_more_menu(self) -> None:
+        menu = QMenu(self.btn_activity_more)
+        menu.addAction("Search sorted files…").triggered.connect(self._open_quick_search)
+        menu.addAction("Old Files…").triggered.connect(self._open_detox_dialog)
+        menu.addAction("Duplicates…").triggered.connect(self._open_duplicates_dialog)
+        menu.addAction("Tidy files inside folders").triggered.connect(self._on_sort_tiers_now)
+        menu.exec(self.btn_activity_more.mapToGlobal(self.btn_activity_more.rect().bottomLeft()))
 
     # ------------------------------------------------------------------
     # Tab 2: Custom Rules & Quick File Tester
@@ -2478,7 +2467,7 @@ class MainWindow(QMainWindow):
         container = QWidget()
         container.setObjectName("PreferencesRoot")
         root_h = QHBoxLayout(container)
-        root_h.setContentsMargins(2, 6, 2, 6)
+        root_h.setContentsMargins(12, 12, 12, 12)
         root_h.setSpacing(14)
 
         # ------------------------------------------------------------------
@@ -2856,7 +2845,7 @@ class MainWindow(QMainWindow):
         self.btn_preview_ribbon = InteractiveRibbonBtn("Show a Sample")
         self.btn_preview_ribbon.setToolTip("Display a sample alert in the top-right corner")
         self.btn_preview_ribbon.clicked.connect(self._on_preview_ribbon)
-        self.btn_close_ribbons = InteractiveRibbonBtn("Close Alerts")
+        self.btn_close_ribbons = InteractiveRibbonBtn("Close alerts")
         self.btn_close_ribbons.setObjectName("GhostButton")
         self.btn_close_ribbons.setToolTip("Close every alert that is showing now")
         self.btn_close_ribbons.clicked.connect(self._on_close_all_ribbons)
@@ -2950,10 +2939,10 @@ class MainWindow(QMainWindow):
             "Connects the app, opens Chrome's Extensions page and the extension folder, all in one click"
         )
         self.btn_add_to_chrome.clicked.connect(self.open_chrome_setup)
-        self.btn_chrome_guide = InteractiveRibbonBtn("Picture Guide", make_vector_icon("help", "#69E6AD", 14))
+        self.btn_chrome_guide = InteractiveRibbonBtn("Picture guide", make_vector_icon("help", "#69E6AD", 14))
         self.btn_chrome_guide.setToolTip("Step-by-step pictures of adding the extension by hand")
         self.btn_chrome_guide.clicked.connect(self.open_chrome_walkthrough)
-        self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension Folder", make_vector_icon("folder", "#F5F5F7", 13))
+        self.btn_open_chrome_ext = InteractiveRibbonBtn("Extension folder", make_vector_icon("folder", "#F5F5F7", 13))
         self.btn_open_chrome_ext.setObjectName("GhostButton")
         self.btn_open_chrome_ext.setToolTip("Open the folder Chrome asks for when you add the extension by hand")
         self.btn_open_chrome_ext.clicked.connect(self._on_open_chrome_extension)
@@ -3058,10 +3047,27 @@ class MainWindow(QMainWindow):
             "Backup and updates",
             "Keep the app up to date, and take your setup to another PC.",
         )
+        card_about = SettingCard("About")
+        self.lbl_footer_version = QLabel(f"v{__version__}")
+        self.lbl_footer_version.setObjectName("MutedText")
+        self.lbl_footer_version.setToolTip(f"Download Sorter v{__version__}")
+        self.btn_settings_guide = InteractiveRibbonBtn("Show the guide", make_vector_icon("help", "#F5F5F7", 13))
+        self.btn_settings_guide.setToolTip("Walk through how Download Sorter works again")
+        self.btn_settings_guide.clicked.connect(self.open_walkthrough)
+        card_about.add_row(
+            SettingRow(
+                "Download Sorter",
+                "The version you have, and the guide from your first day.",
+                controls=[self.lbl_footer_version, self.btn_settings_guide],
+                search_words="version about guide help walkthrough",
+            )
+        )
+        lay_backup.addWidget(card_about)
+
         card_updates = SettingCard("Updates")
         self.chk_check_updates = MacToggle()
         self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
-        self.btn_check_updates = InteractiveRibbonBtn("Check Now", make_vector_icon("refresh", "#F5F5F7", 13))
+        self.btn_check_updates = InteractiveRibbonBtn("Check now", make_vector_icon("refresh", "#F5F5F7", 13))
         self.btn_check_updates.clicked.connect(self._on_check_updates_now)
         card_updates.add_row(
             SettingRow(
@@ -3074,7 +3080,7 @@ class MainWindow(QMainWindow):
         lay_backup.addWidget(card_updates)
 
         card_setup = SettingCard("Your setup")
-        self.btn_export_setup = InteractiveRibbonBtn("Save...", make_vector_icon("folder", "#F5F5F7", 13))
+        self.btn_export_setup = InteractiveRibbonBtn("Save…", make_vector_icon("folder", "#F5F5F7", 13))
         self.btn_export_setup.setToolTip("Save your folders, rules and settings to one file")
         self.btn_export_setup.clicked.connect(self._export_current_setup)
         card_setup.add_row(
@@ -3085,7 +3091,7 @@ class MainWindow(QMainWindow):
                 search_words="export backup json",
             )
         )
-        self.btn_carry_over_settings = InteractiveRibbonBtn("Bring In...", make_vector_icon("layers", "#F5F5F7", 13))
+        self.btn_carry_over_settings = InteractiveRibbonBtn("Bring in…", make_vector_icon("layers", "#F5F5F7", 13))
         self.btn_carry_over_settings.setToolTip("Bring in a saved setup, or one from an earlier version of Download Sorter")
         self.btn_carry_over_settings.clicked.connect(self.open_carry_over_dialog)
         card_setup.add_row(
@@ -3099,7 +3105,7 @@ class MainWindow(QMainWindow):
         lay_backup.addWidget(card_setup)
 
         card_remove = SettingCard("Remove Download Sorter")
-        self.btn_uninstall = InteractiveRibbonBtn("Uninstall...", make_vector_icon("trash", "#FF453A", 13))
+        self.btn_uninstall = InteractiveRibbonBtn("Uninstall…", make_vector_icon("trash", "#FF453A", 13))
         self.btn_uninstall.setObjectName("DangerButton")
         self.btn_uninstall.clicked.connect(self._on_uninstall_clicked)
         self._uninstaller = find_uninstaller()
@@ -3341,10 +3347,6 @@ class MainWindow(QMainWindow):
     def _announce_egg(self, msg: str, egg: str) -> None:
         """Show the Easter egg's line, offering its new look the first time it is found."""
         look = self._on_egg_found(egg)
-        wearing = skin_for_egg(egg)
-        if wearing is not None and self.service.config.sorty_skin == wearing.id:
-            # Wearing the matching look: a little extra.
-            self._confetti.burst(duration_ms=2200)
         if look is None:
             self.banner.show_message(msg, kind="success")
         else:
@@ -3486,10 +3488,9 @@ class MainWindow(QMainWindow):
         self._sync_header_for_tab()
 
     def _sync_header_for_tab(self) -> None:
-        """The Folders screen has its own Tidy button, so hide the header's copy there."""
-        if not hasattr(self, "btn_sort_now") or not hasattr(self, "folders_tab"):
-            return
-        self.btn_sort_now.setVisible(self.tabs.currentWidget() is not self.folders_tab)
+        """Tidy lives on the Folders screen only, so the header's copy stays hidden."""
+        if hasattr(self, "btn_sort_now"):
+            self.btn_sort_now.setVisible(False)
 
     def _on_background_moves_received(self, _batch_id: str, moves: list[dict[str, Any]]) -> None:
         def _after_refresh() -> None:
@@ -3513,7 +3514,6 @@ class MainWindow(QMainWindow):
         if paused:
             self.header_mascot.set_pose("sleeping")
             self.lbl_status_dot.setStyleSheet("color: #FF9F0A; font-size: 11px;")
-            breathe(self.lbl_status_dot, False)
             self.lbl_status_badge.setText("PAUSED")
             self.lbl_status_badge.setProperty("variant", "warning")
             _refresh_style(self.lbl_status_badge)
@@ -3532,7 +3532,6 @@ class MainWindow(QMainWindow):
             if self.header_mascot.pose != "celebrating":
                 self.header_mascot.set_pose("safe" if held_exists else "smart")
             self.lbl_status_dot.setStyleSheet("color: #30D158; font-size: 11px;")
-            breathe(self.lbl_status_dot, True)
             self.lbl_status_badge.setText("PROTECTED HOLD" if held_exists else "WATCHER ACTIVE")
             self.lbl_status_badge.setProperty("variant", "primary" if held_exists else "success")
             _refresh_style(self.lbl_status_badge)
@@ -3548,7 +3547,13 @@ class MainWindow(QMainWindow):
             )
             self.lbl_autosort_explain.setStyleSheet("color: #30D158; font-weight: 500; font-size: 12px;")
 
-        for btn in (self.btn_pause, self.btn_home_autosort):
+        if hasattr(self, "switch_sorting"):
+            self.lbl_sorting.setText("Sorting paused" if paused else "Sorting on")
+            if self.switch_sorting.isChecked() == paused:
+                self.switch_sorting.blockSignals(True)
+                self.switch_sorting.setChecked(not paused)
+                self.switch_sorting.blockSignals(False)
+        for btn in (self.btn_home_autosort,):
             btn.setText(toggle_text)
             btn.setIcon(toggle_icon)
             btn.setStyleSheet(toggle_style)
@@ -3637,7 +3642,7 @@ class MainWindow(QMainWindow):
         held_count = int(snap["held_count"])
         self._held_count = held_count
         self._sync_autosort_controls(bool(snap["paused"]), held_count > 0)
-        self.lbl_watch_path.setText(str(snap["watch_dir"]))
+        self._show_watch_folder(Path(str(snap["watch_dir"])))
 
         self.btn_file_held.setText(
             f"Move Held .3MF ({held_count})" if held_count else "Move Held .3MF"
@@ -3950,6 +3955,8 @@ class MainWindow(QMainWindow):
                 )
             )
         entries.sort(key=lambda e: e[0], reverse=True)
+        for when, ch in entries:
+            ch.when = when
         if hasattr(self, "recent_changes"):
             self.recent_changes.set_changes([c for _t, c in entries[:30]])
         self._show_newest_change(entries[0][1] if entries else None)
@@ -4322,12 +4329,11 @@ class MainWindow(QMainWindow):
             return
         self.refresh_all()
         if new_paused:
-            self.banner.show_message("Automatic sorting paused.", kind="warning")
-        else:
             self.banner.show_message(
-                "Automatic sorting turned ON — watching Downloads in the background.",
-                kind="success",
+                "Sorting is paused. New downloads stay put until you turn it back on.", kind="warning"
             )
+        else:
+            self.banner.show_message("Sorting is on. New downloads are sorted as they finish.", kind="success")
 
     def _on_preview_ribbon(self) -> None:
         watch_root = self.service.config.resolved_watch_folder(self.service.paths)
@@ -4394,7 +4400,7 @@ class MainWindow(QMainWindow):
             lambda res: self.refresh_all(then=lambda: self._after_sort_now(res)),
             busy_text="Sorting Downloads...",
             pass_progress=True,
-            finish_text="Sorting Complete",
+            finish_text="Done",
         )
 
     def _on_tidy_plan(self, plan: dict[str, str]) -> None:
@@ -4404,7 +4410,7 @@ class MainWindow(QMainWindow):
             lambda res: self.refresh_all(then=lambda: self._after_sort_now(res)),
             busy_text="Tidying Downloads...",
             pass_progress=True,
-            finish_text="Tidy Complete",
+            finish_text="Done",
         )
 
     def _after_sort_now(self, res: dict[str, Any]) -> None:
@@ -4416,8 +4422,10 @@ class MainWindow(QMainWindow):
                 list(range(min(moved_n, self.tbl_activity.rowCount()))),
                 "#30D158",
             )
-            msg = f"Cleaned up Downloads: moved {moved_n} file(s)."
-            self.progress_hud.finish(msg, detail="All eligible files organized", kind="success")
+            from download_sorter.activity import moved_sentence
+
+            msg = moved_sentence(list(res["moved"]), self.service.watch_root) + "."
+            self.progress_hud.finish(msg, kind="success")
             self.banner.show_message(
                 msg,
                 kind="success",
@@ -4433,7 +4441,7 @@ class MainWindow(QMainWindow):
                 detail=f"0 moved ({hold_part}{res['left']} left)",
                 kind="success",
             )
-            self.banner.show_message("Downloads looks clean — nothing needed moving right now.", kind="info")
+            self.banner.show_message("Downloads is already tidy. Nothing needed moving.", kind="info")
             self.lbl_footer.setText(
                 f"Everything looks clean: 0 moved ({hold_part}{res['left']} left in Downloads)."
             )
@@ -4523,7 +4531,7 @@ class MainWindow(QMainWindow):
             _done,
             busy_text="Undoing...",
             pass_progress=True,
-            finish_text="Undo Complete",
+            finish_text="Undone",
         )
 
     def _after_undo_last(self, res: dict[str, Any]) -> None:
@@ -5039,7 +5047,10 @@ class MainWindow(QMainWindow):
             self._delete_selected_sim_files(confirm=True)
 
     def _delete_selected_sim_files(self, *, confirm: bool = True) -> None:
-        paths = self._selected_sim_paths()
+        self._delete_watch_files(self._selected_sim_paths(), confirm=confirm)
+
+    def _delete_watch_files(self, paths: list[Path], *, confirm: bool = True) -> None:
+        """Send files in Downloads to the Recycle Bin, after one question."""
         if not paths:
             return
         total_bytes = 0
@@ -5055,8 +5066,8 @@ class MainWindow(QMainWindow):
                 preview_names += f"\n• ...and {len(paths) - 6} more"
             ans = QMessageBox.question(
                 self,
-                "Move Selected Files to Recycle Bin",
-                f"Move {len(paths)} selected file(s) ({_format_bytes(total_bytes)}) to the Windows Recycle Bin?\n\n"
+                "Move to Recycle Bin",
+                f"Move {len(paths)} file(s) ({_format_bytes(total_bytes)}) to the Windows Recycle Bin?\n\n"
                 f"{preview_names}",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
@@ -5196,18 +5207,24 @@ class MainWindow(QMainWindow):
         from download_sorter import repairs
 
         cfg = self.service.config
-        if not (repairs.needs_type_subfolder_repair(cfg) or repairs.needs_own_type_folder_repair(cfg)):
+        if not repairs.needs_any_repair(cfg):
             return
 
         def _done(res: dict[str, Any]) -> None:
             restored = list(res.get("restored") or [])
             own_types = list(res.get("own_types") or [])
-            if not restored and not own_types:
+            new_types = list(res.get("new_types") or [])
+            if not restored and not own_types and not new_types:
                 return
             self.refresh_all()
             if hasattr(self, "folders_tab"):
                 QTimer.singleShot(0, self.folders_tab.refresh)
                 QTimer.singleShot(0, self.folders_tab.scan_disk)
+            if not restored and not own_types:
+                shown = " ".join(new_types[:4])
+                more_types = f" and {len(new_types) - 4} more" if len(new_types) > 4 else ""
+                self._on_folders_notice(f"New file types now go to your folders instead of Other: {shown}{more_types}", None)
+                return
             if not restored:
                 shown = " ".join(own_types[:4])
                 self._on_folders_notice(f"{shown} files now go only to your own folder for them", None)
@@ -5262,10 +5279,8 @@ class MainWindow(QMainWindow):
 
         self._run_service_action(_work, _done, busy_text="Checking your folders…", finish_text="Checked")
 
-    # Narrow window: below the first width the header drops its status badge and
-    # Undo / Open Folder / Guide show only their icons; below the second, Auto-Sort
-    # and Move Held do too.
-    HEADER_COMPACT_WIDTH = 1240
+    # Narrow window: below the first width the Sorting switch drops its words.
+    HEADER_COMPACT_WIDTH = 1000
     HEADER_TIGHT_WIDTH = 1000
     # Short window: Home hides its "How Download Sorter Works" card, and the
     # filename tester on Custom Rules hides its step-by-step list.
@@ -5279,10 +5294,9 @@ class MainWindow(QMainWindow):
             self.lbl_status_badge.setVisible(False)
             # The widths were tuned for 100% text; bigger text needs room sooner.
             compact, tight = scaled_px(self.HEADER_COMPACT_WIDTH), scaled_px(self.HEADER_TIGHT_WIDTH)
-            for btn in (self.btn_undo_last, self.btn_open_downloads, self.btn_walkthrough):
-                btn.set_collapsed(width < compact)
-            for btn in (self.btn_pause, self.btn_file_held):
-                btn.set_collapsed(width < tight)
+            # A narrow window keeps the switch and drops its words.
+            self.lbl_sorting.setVisible(width >= compact)
+            self.btn_file_held.set_collapsed(width < tight)
             for btn in (getattr(self, "btn_detox", None), getattr(self, "btn_quick_search", None)):
                 if btn is not None:
                     btn.set_collapsed(width < scaled_px(1200))
@@ -5314,23 +5328,42 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event) -> None:  # noqa: ANN001
         super().resizeEvent(event)
         self._fit_to_window()
+        if hasattr(self, "banner") and self.banner.isVisible():
+            self.banner.place()
         if hasattr(self, "_confetti") and self._confetti.isVisible():
             self._confetti.setGeometry(self.rect())
         if hasattr(self, "_sorty_stage") and self._sorty_stage.isVisible():
             self._sorty_stage.setGeometry(self.rect())
 
     def closeEvent(self, event) -> None:
-        breathe(self.lbl_status_dot, False)
         self._preview_toast_mgr.close_all()
         super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # Sorting Flow Integration (v4)
     # ------------------------------------------------------------------
+    def _on_sorting_switch(self, on: bool) -> None:
+        """The toolbar's Sorting switch: on sorts new downloads, off pauses."""
+        if on == (not self.service.paused):
+            return
+        self._toggle_pause()
+
+    def _show_watch_folder(self, folder: Path) -> None:
+        """Name the watched folder in the toolbar; the full path is in its tooltip."""
+        name = folder.name or str(folder)
+        metrics = QFontMetrics(self.btn_watch_switcher.font())
+        shown = metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, scaled_px(180))
+        self.btn_watch_switcher.setText(f"{shown}  ▾")
+        self.btn_watch_switcher.setToolTip(
+            f"{folder}\nOpen it, keep another folder tidy (like Desktop), or stop watching one"
+        )
+
     def _open_watch_switcher_menu(self) -> None:
         """List the folders the app keeps tidy, and add or stop watching one."""
         menu = QMenu(self.btn_watch_switcher)
         primary = self.service.watch_root
+        menu.addAction("Open in File Explorer").triggered.connect(lambda: self._open_path(primary))
+        menu.addSeparator()
         head = menu.addAction("Keeping these folders tidy, with the same rules:")
         head.setEnabled(False)
         act_primary = menu.addAction(f"{primary.name or 'Downloads'}  (main)")
@@ -5345,6 +5378,8 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Watch another folder…").triggered.connect(self._watch_another_folder)
         menu.addAction("Change the main folder…").triggered.connect(self._open_watch_folder_setting)
+        menu.addSeparator()
+        menu.addAction("Show the guide").triggered.connect(self.open_walkthrough)
         menu.exec(self.btn_watch_switcher.mapToGlobal(self.btn_watch_switcher.rect().bottomLeft()))
 
     def _open_path(self, path: Path) -> None:

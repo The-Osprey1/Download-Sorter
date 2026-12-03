@@ -375,7 +375,25 @@ REPAIR_TYPE_SUBFOLDERS = "type-subfolders-1"
 # A type the person has their own folder for (like Code\\G-Code) stops being listed
 # under the built-in folder (3D Models) too.
 REPAIR_OWN_TYPE_FOLDERS = "own-type-folders-1"
-KNOWN_REPAIRS: tuple[str, ...] = (REPAIR_TYPE_SUBFOLDERS, REPAIR_OWN_TYPE_FOLDERS)
+# The first subfolder repair could mark itself done and still leave folders out of the
+# saved tree, so the next edit dropped them. This one brings those back.
+REPAIR_LOST_SUBFOLDERS = "type-subfolders-2"
+# File types added to the built-in list after a setup was saved.
+REPAIR_NEW_TYPES = "new-types-1"
+KNOWN_REPAIRS: tuple[str, ...] = (
+    REPAIR_TYPE_SUBFOLDERS,
+    REPAIR_OWN_TYPE_FOLDERS,
+    REPAIR_LOST_SUBFOLDERS,
+    REPAIR_NEW_TYPES,
+)
+# Types the built-in list gained between 3.0 and 4.0. Fixed on purpose: a type that is
+# missing from a saved setup but not listed here was taken off by the person.
+TYPES_ADDED_SINCE_V3: tuple[str, ...] = (
+    ".3gp", ".appx", ".arw", ".avif", ".bbsflmt", ".chitubox", ".cnc", ".cr2", ".cr3", ".dmg",
+    ".dng", ".fcstd", ".heif", ".ics", ".ino", ".jfif", ".lac", ".lbrn", ".lbrn2", ".lys",
+    ".m", ".m4b", ".m4r", ".mid", ".midi", ".mks", ".mpeg", ".mpg", ".nef", ".opus",
+    ".orf", ".pkg", ".psd", ".raf", ".rw2", ".scad", ".uf2",
+)  # fmt: skip
 
 
 @dataclass

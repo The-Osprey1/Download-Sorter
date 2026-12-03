@@ -433,23 +433,28 @@ class SorterService:
 
         with self._lock:
             cfg = self.config
-        out: dict[str, Any] = {"restored": [], "batch_id": "", "moved_count": 0, "own_types": []}
+        out: dict[str, Any] = {"restored": [], "batch_id": "", "moved_count": 0, "own_types": [], "new_types": []}
+        root = self.watch_root
+
+        def _on_disk(rel: str) -> bool:
+            parts = [p for p in rel.split("\\") if p]
+            return bool(parts) and root.joinpath(*parts).is_dir()
+
+        def _not_on_disk(rel: str) -> bool:
+            parts = [p for p in rel.split("\\") if p]
+            return bool(parts) and not root.joinpath(*parts).exists()
+
         if repairs.needs_own_type_folder_repair(cfg):
-            root = self.watch_root
-
-            def _not_on_disk(rel: str) -> bool:
-                parts = [p for p in rel.split("\\") if p]
-                return bool(parts) and not root.joinpath(*parts).exists()
-
             # Settings only: files already sorted stay where they are.
             fixed_own, own_types = repairs.use_own_type_folders(cfg, can_drop=_not_on_disk)
             self.update_config(fixed_own)
             out["own_types"] = own_types
             cfg = fixed_own
-        if not repairs.needs_type_subfolder_repair(cfg):
-            return out
-        fixed, restored = repairs.restore_type_subfolders(cfg)
-        self.update_config(fixed)
+        fixed, restored = repairs.restore_type_subfolders(cfg, on_disk=_on_disk)
+        # After the subfolders are back, so a new type can join the one it belongs in.
+        fixed, out["new_types"] = repairs.add_new_types(fixed)
+        if fixed != cfg:
+            self.update_config(fixed)
         # Settings only. Loading an older setup never moves files by itself: the
         # files that now have a type folder again are offered as a separate step
         # the person previews first (``plan_repair_moves``).

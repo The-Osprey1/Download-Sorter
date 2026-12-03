@@ -21,12 +21,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from download_sorter.activity import RecentChange, headline
+from download_sorter.activity import RecentChange, day_label, headline, time_label
 
 _STYLE = """
 QListWidget#ChangeList { background: transparent; border: none; font-size: 13px; }
-QListWidget#ChangeList::item { padding: 8px 10px; border-radius: 8px; color: #F5F5F7; }
-QListWidget#ChangeList::item:selected { background: #0F3A66; }
+QListWidget#ChangeList::item { padding: 7px 10px; border-radius: 7px; color: #F5F5F7; }
+QListWidget#ChangeList::item:selected { background: #0A84FF; color: #FFFFFF; }
 QLabel#ChangeHeadline { font-size: 18px; font-weight: 700; color: #F5F5F7; }
 QLabel#ChangeSection { font-size: 14px; font-weight: 700; color: #F5F5F7; }
 QTreeWidget#RestoreTable { background: #141416; border: 1px solid #2C2C2E; border-radius: 10px; font-size: 13px; }
@@ -49,10 +49,12 @@ class RecentChangesPanel(QWidget):
         self.list = QListWidget(self)
         self.list.setObjectName("ChangeList")
         self.list.setAccessibleName("Recent changes")
-        self.list.setMinimumWidth(200)
-        self.list.setMaximumWidth(280)
-        self.list.currentRowChanged.connect(self._show)
-        row.addWidget(self.list, 2)
+        self.list.setMinimumWidth(240)
+        self.list.setMaximumWidth(380)
+        self.list.currentRowChanged.connect(self._on_row)
+        # List row -> index in self._changes (day headings map to -1).
+        self._row_change: list[int] = []
+        row.addWidget(self.list, 3)
 
         detail = QWidget(self)
         col = QVBoxLayout(detail)
@@ -96,26 +98,48 @@ class RecentChangesPanel(QWidget):
         self._show(-1)
 
     def set_changes(self, changes: list[RecentChange]) -> None:
+        """Newest first, grouped under Today, Yesterday and earlier days."""
         keep = self.current().key if self.current() is not None else ""
         self._changes = list(changes)
+        self._row_change = []
         self.list.blockSignals(True)
         self.list.clear()
-        pick = 0
+        pick_row = -1
+        last_day = None
+        heading_font = self.list.font()
+        heading_font.setBold(True)
         for i, ch in enumerate(self._changes):
-            item = QListWidgetItem(f"{ch.title}\n{ch.subtitle}")
+            day = day_label(ch.when)
+            if day != last_day:
+                head = QListWidgetItem(day)
+                head.setFlags(Qt.ItemFlag.NoItemFlags)
+                head.setFont(heading_font)
+                head.setForeground(Qt.GlobalColor.gray)
+                self.list.addItem(head)
+                self._row_change.append(-1)
+                last_day = day
+            when = time_label(ch.when)
+            item = QListWidgetItem(f"{headline(ch)}\n{when}" if when else headline(ch))
             item.setToolTip(headline(ch))
             self.list.addItem(item)
-            if ch.key == keep:
-                pick = i
+            self._row_change.append(i)
+            if ch.key == keep or (pick_row < 0 and not keep):
+                pick_row = self.list.count() - 1
         self.list.blockSignals(False)
         if self._changes:
-            self.list.setCurrentRow(pick)
-            self._show(pick)
+            if pick_row < 0:
+                pick_row = self._row_change.index(0)
+            self.list.setCurrentRow(pick_row)
+            self._show(self._row_change[pick_row])
         else:
             self._show(-1)
 
+    def _on_row(self, row: int) -> None:
+        self._show(self._row_change[row] if 0 <= row < len(self._row_change) else -1)
+
     def current(self) -> RecentChange | None:
-        i = self.list.currentRow() if hasattr(self, "list") else -1
+        row = self.list.currentRow() if hasattr(self, "list") else -1
+        i = self._row_change[row] if 0 <= row < len(getattr(self, "_row_change", [])) else -1
         return self._changes[i] if 0 <= i < len(self._changes) else None
 
     def _show(self, index: int) -> None:

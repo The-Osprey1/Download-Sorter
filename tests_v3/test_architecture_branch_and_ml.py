@@ -206,11 +206,9 @@ def test_fade_in_detaches_opacity_effect_and_version_badges_visible(
         assert expected_v in win.windowTitle()
         assert win.lbl_version_badge.text() == expected_v
         assert win.lbl_footer_version.text() == expected_v
-        # The version shows once, at the bottom, even when the window shrinks narrow
+        # The version shows once, in Settings › Backup and updates, not in the toolbar.
         assert not win.lbl_version_badge.isVisibleTo(win)
-        win.resize(900, 600)
-        v3_qapp.processEvents()
-        assert win.lbl_footer_version.isVisibleTo(win)
+        assert win._settings_tab.isAncestorOf(win.lbl_footer_version)
     finally:
         win.close()
         svc.stop(timeout=1.0)
