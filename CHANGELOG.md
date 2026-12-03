@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-rc.3] - 2026-12-03
+
+The third and last release candidate before 4.0.0. It brings the cleaner, quieter window and fixes for Undo and for setups saved by 3.x. Like rc.1 and rc.2, it is a test release that no one is offered automatically.
+
 ### Changed
 - **A cleaner, quieter window.** The top bar now holds only the watched folder's name (click it to open the folder, watch another one or reopen the guide), the three sections, and one Sorting switch. Undo, Open Folder and Guide left the bar: after each sort a small note says what moved, with Undo next to it, and Ctrl+Z undoes the last change too.
 - **Folder pages without boxes.** "What goes here" is one plain sentence, like "Gets documents (.pdf, .docx, .txt and 30 more)", with a Change link. Files waiting to go there are a simple list, folders inside show as folder icons, and Show in File Explorer sits under the name.
