@@ -27,7 +27,7 @@ def win(v3_qapp, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_sections_are_plain_and_in_order(win: MainWindow) -> None:
-    assert win._prefs_nav_keys == ("general", "sorting", "rules", "special", "alerts", "chrome", "backup")
+    assert win._prefs_nav_keys == ("general", "sorting", "rules", "special", "alerts", "chrome", "claude", "backup")
     labels = [win._prefs_nav_buttons[k].text() for k in win._prefs_nav_keys]
     assert labels == [
         "General",
@@ -36,6 +36,7 @@ def test_sections_are_plain_and_in_order(win: MainWindow) -> None:
         "ZIP and 3D files",
         "Alerts and shortcuts",
         "Chrome",
+        "Claude connection",
         "Backup and updates",
     ]
     assert win.current_preferences_section() == "general"
