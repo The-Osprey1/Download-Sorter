@@ -9,8 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0-rc.3] - 2026-12-03
+
+The third and last release candidate before 4.0.0. It brings the cleaner, quieter window and fixes for Undo and for setups saved by 3.x. Like rc.1 and rc.2, it is a test release that no one is offered automatically.
+
+### Changed
+- **A cleaner, quieter window.** The top bar now holds only the watched folder's name (click it to open the folder, watch another one or reopen the guide), the three sections, and one Sorting switch. Undo, Open Folder and Guide left the bar: after each sort a small note says what moved, with Undo next to it, and Ctrl+Z undoes the last change too.
+- **Folder pages without boxes.** "What goes here" is one plain sentence, like "Gets documents (.pdf, .docx, .txt and 30 more)", with a Change link. Files waiting to go there are a simple list, folders inside show as folder icons, and Show in File Explorer sits under the name.
+- **One meaning per colour.** Every real folder has the same blue folder icon; only folders not made yet are dashed. Blue means selected or a button to press, projects are orange, and a yellow dot marks a folder to check.
+- **A calmer sidebar.** "Where would a file go?" is a search field, headings are in sentence case, counts are plain grey numbers, and Everything else, Duplicates and Waiting fold into one "Handled for you" row.
+- **Activity is a history.** Changes are grouped by day (Today, Yesterday, …) with the time, and each one shows its Undo preview. Search, Old Files, Duplicates and tidying files inside folders are under More. The "How it works" card and the second Still in Downloads table are gone; the Folders screen already shows those files.
+- **No status line and plain words.** The line at the bottom of the window is gone, the version moved to Settings › Backup and updates › About, buttons use sentence case, and Tidy ends with "Moved 9 files into 4 folders" instead of a banner across the window. Confetti only appears for the hidden party Easter egg.
+
 ### Fixed
 - **Undo now sticks while Auto-Sort is on.** The file went back to Downloads, and Auto-Sort moved it away again within a second. A file you undo now stays where Undo put it, also after a restart or an edit, until you press Tidy. A new download with the same name is sorted as usual.
+- **Type folders stopped working after an edit.** Setups saved by 3.x could lose folders like Images › PNG or Documents › Text the first time anything changed on the Folders screen, so new files landed loose in the main folder. They now stay, and a setup that already lost them gets back the ones that are really in Downloads. No files are moved.
+- **Newer file types went to Other on existing setups.** Types the app learned since 3.0 (calendar files, MATLAB, camera raw photos and others) now go to the main folders you already have. No new folders are made.
+- **"Start when I sign in to Windows" could start an old copy.** The switch showed On even when Windows started another copy of the app. The installed app now points that entry at itself when it opens.
 
 ## [4.0.0-rc.2] - 2026-12-02
 

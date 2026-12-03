@@ -62,9 +62,8 @@ def test_selecting_a_folder_shows_its_sentence_and_preview(app_paths: AppPaths, 
         page = tab.page_folder
         assert page.path == "Documents"
         assert page.title.text() == "Documents"
-        tokens = [page.sentence.itemAt(i).widget() for i in range(page.sentence.count())]
-        texts = [w.text() for w in tokens if w is not None]
-        assert "Put" in texts and any("Documents" in t for t in texts)
+        sentence = page.sentence_label.text()
+        assert sentence.startswith("Gets documents") and "Change</a>" in sentence
         landing, _clash = tab.preview_for("Documents")
         assert "Lease_2026.pdf" in landing
         assert "photo.png" not in landing
@@ -244,9 +243,10 @@ def test_startup_shows_counts_selects_a_folder_and_hides_repeated_buttons(app_pa
         assert tab._page == PAGE_FOLDER and tab.selected_path()
         assert not win.btn_sort_now.isVisible()
         assert not win.btn_file_held.isVisible()
+        # Tidy lives only at the bottom of the Folders screen.
         win.tabs.setCurrentIndex(1)
         v3_qapp.processEvents()
-        assert win.btn_sort_now.isVisible()
+        assert not win.btn_sort_now.isVisible()
     finally:
         win.close()
         svc.stop(timeout=1.0)

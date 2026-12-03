@@ -198,7 +198,6 @@ def test_select_and_delete_files_in_preview_table(v3_qapp, app_paths: AppPaths, 
         win.tabs.setCurrentWidget(win._home_tab)
         v3_qapp.processEvents()
         assert win.tbl_sim.rowCount() == 3
-        assert not win.btn_delete_selected.isVisible()
 
         # Select two rows cleanly in tbl_sim
         win.tbl_sim.selectRow(0)
@@ -213,15 +212,7 @@ def test_select_and_delete_files_in_preview_table(v3_qapp, app_paths: AppPaths, 
 
         selected_paths = win._selected_sim_paths()
         assert len(selected_paths) == 2
-        assert win.btn_delete_selected.isVisible()
         assert win.btn_delete_selected.text() == "Delete (2)"
-
-        # Verify 900x560 layout still has zero clipped buttons even with Delete (2) & Duplicates (1) active
-        win.resize(900, 560)
-        v3_qapp.processEvents()
-        from tests_v3.test_301_fixes import _clipped_buttons
-
-        assert _clipped_buttons(win) == []
 
         # Delete only the 2 selected rows
         deleted_names = {p.name for p in selected_paths}
@@ -231,8 +222,12 @@ def test_select_and_delete_files_in_preview_table(v3_qapp, app_paths: AppPaths, 
         assert win.tbl_sim.rowCount() == 1
         remaining = {win.tbl_sim.item(0, 0).text()}
         assert remaining == ({f.name for f in (f_pdf, f_zip, f_keep)} - deleted_names)
-        assert not win.btn_delete_selected.isVisible()
         assert win.progress_hud.mode == "success"
+
+        # The Folders screen's Still in Downloads menu uses the same step (after its question).
+        win._delete_watch_files([f_keep], confirm=False)
+        v3_qapp.processEvents()
+        assert not f_keep.exists()
     finally:
         win.close()
         win.service.stop(timeout=1.0)

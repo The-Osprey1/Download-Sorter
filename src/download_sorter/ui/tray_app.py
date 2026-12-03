@@ -401,6 +401,11 @@ def run_app(
                 sync_extension_folder(app_paths.data_dir)
         except Exception as exc:
             logging.debug("Could not sync Chrome Native Messaging host on startup: %s", exc)
+        if app_paths.data_dir == AppPaths.default().data_dir:
+            from download_sorter.windows_integration import point_startup_at_this_app
+
+            if point_startup_at_this_app():
+                logging.info("Sign-in entry started another copy of Download Sorter; it now starts this one")
     if show_window:
         _present_window(window)
         # Only when someone opened the app: never for the quiet start with Windows.
