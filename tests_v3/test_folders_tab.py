@@ -243,9 +243,10 @@ def test_startup_shows_counts_selects_a_folder_and_hides_repeated_buttons(app_pa
         assert tab._page == PAGE_FOLDER and tab.selected_path()
         assert not win.btn_sort_now.isVisible()
         assert not win.btn_file_held.isVisible()
+        # Tidy lives only at the bottom of the Folders screen.
         win.tabs.setCurrentIndex(1)
         v3_qapp.processEvents()
-        assert win.btn_sort_now.isVisible()
+        assert not win.btn_sort_now.isVisible()
     finally:
         win.close()
         svc.stop(timeout=1.0)

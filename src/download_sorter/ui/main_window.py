@@ -1871,6 +1871,7 @@ class MainWindow(QMainWindow):
         self.folders_tab.tidy_requested.connect(self._on_sort_now)
         self.folders_tab.tidy_plan_requested.connect(self._on_tidy_plan)
         self.folders_tab.refile_requested.connect(self._on_refile)
+        self.folders_tab.recycle_requested.connect(lambda paths: self._delete_watch_files(list(paths)))
 
         self._home_tab = self._build_home_tab()
         self._rules_tab = self._build_rules_tab()
@@ -4915,7 +4916,10 @@ class MainWindow(QMainWindow):
             self._delete_selected_sim_files(confirm=True)
 
     def _delete_selected_sim_files(self, *, confirm: bool = True) -> None:
-        paths = self._selected_sim_paths()
+        self._delete_watch_files(self._selected_sim_paths(), confirm=confirm)
+
+    def _delete_watch_files(self, paths: list[Path], *, confirm: bool = True) -> None:
+        """Send files in Downloads to the Recycle Bin, after one question."""
         if not paths:
             return
         total_bytes = 0
@@ -4931,8 +4935,8 @@ class MainWindow(QMainWindow):
                 preview_names += f"\n• ...and {len(paths) - 6} more"
             ans = QMessageBox.question(
                 self,
-                "Move Selected Files to Recycle Bin",
-                f"Move {len(paths)} selected file(s) ({_format_bytes(total_bytes)}) to the Windows Recycle Bin?\n\n"
+                "Move to Recycle Bin",
+                f"Move {len(paths)} file(s) ({_format_bytes(total_bytes)}) to the Windows Recycle Bin?\n\n"
                 f"{preview_names}",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,

@@ -2403,6 +2403,7 @@ class FoldersTab(QWidget):
     tidy_requested = Signal()
     tidy_plan_requested = Signal(object)  # {file path: folder} checked in the Tidy review
     refile_requested = Signal(object, str, str)  # ([paths], folder, original folder)
+    recycle_requested = Signal(object)  # [paths] in Downloads to send to the Recycle Bin, after a question
     easter_egg = Signal(str)  # a hidden word typed in the tester: "benchy" or "senpai"
     _scan_ready = Signal(object)
 
@@ -4108,6 +4109,8 @@ class FoldersTab(QWidget):
         now = self._dest_folder(dec) if dec is not None else ""
         menu = folder_menu(self, folders, now, lambda d: self.refile_requested.emit([path], d, now))
         menu.setTitle("Move to")
+        menu.addSeparator()
+        menu.addAction("Move to Recycle Bin…").triggered.connect(lambda: self.recycle_requested.emit([path]))
         menu.exec(global_pos or self.tray_list.mapToGlobal(self.tray_list.visualItemRect(item).bottomLeft()))
 
     def _move_once(self, path: Path, dest: str) -> None:

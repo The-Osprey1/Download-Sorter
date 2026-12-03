@@ -100,12 +100,12 @@ def test_activity_groups_changes_by_day(v3_qapp) -> None:  # noqa: ANN001
     assert day_label(dt.datetime(2026, 11, 20).timestamp(), now) == "Nov 20"
     assert time_label(now) == "3:42 PM"
 
-    today = dt.datetime.now().timestamp()
+    today = dt.datetime.combine(dt.date.today(), dt.time(0, 1)).timestamp()
     panel = RecentChangesPanel()
     panel.set_changes(
         [
             RecentChange("a", "Documents", "Moved 2 files", batch_id="a", undoable=2, when=today),
-            RecentChange("b", "Images", "Moved 3 files", batch_id="b", undoable=3, when=today - 86400 * 1.2),
+            RecentChange("b", "Images", "Moved 3 files", batch_id="b", undoable=3, when=today - 3600),
         ]
     )
     rows = [panel.list.item(i).text().split("\n")[0] for i in range(panel.list.count())]
