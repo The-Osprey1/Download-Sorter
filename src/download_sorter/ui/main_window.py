@@ -3894,6 +3894,7 @@ class MainWindow(QMainWindow):
             watch_dir = self.service.watch_root
         self.lbl_activity_empty.setVisible(len(rows) == 0)
         self.tbl_activity.setRowCount(len(rows))
+        fix_width = 0
         for r_idx, rec in enumerate(rows):
             ts = datetime.fromtimestamp(float(rec["moved_at"])).strftime("%Y-%m-%d %H:%M:%S")
             dest_rel = str(rec["dest_path"])
@@ -3924,7 +3925,16 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _=False, mid=move_id: self._on_undo_single(mid))
             cell_row.addWidget(btn_move)
             cell_row.addWidget(btn)
+            # The Fix column sizes itself from its header text, not from these buttons,
+            # so a narrow column cut "Move to…" down to "ove t". Make room for them.
+            cell.setMinimumWidth(cell.sizeHint().width())
             self.tbl_activity.setCellWidget(r_idx, 4, cell)
+            fix_width = max(fix_width, cell.sizeHint().width() + 4)
+            if self.tbl_activity.rowHeight(r_idx) < cell.sizeHint().height():
+                self.tbl_activity.setRowHeight(r_idx, cell.sizeHint().height())
+        if fix_width and self.tbl_activity.columnWidth(4) < fix_width:
+            self.tbl_activity.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+            self.tbl_activity.setColumnWidth(4, fix_width)
 
     def _refresh_recent_changes(self, batches: list[tuple[str, list[dict[str, Any]]]], watch_dir: Path) -> None:
         from download_sorter.activity import RecentChange, describe_batch
@@ -5219,12 +5229,20 @@ class MainWindow(QMainWindow):
             restored = list(res.get("restored") or [])
             own_types = list(res.get("own_types") or [])
             new_types = list(res.get("new_types") or [])
-            if not restored and not own_types and not new_types:
+            cad_folded = list(res.get("cad_folded") or [])
+            if not restored and not own_types and not new_types and not cad_folded:
                 return
             self.refresh_all()
             if hasattr(self, "folders_tab"):
                 QTimer.singleShot(0, self.folders_tab.refresh)
                 QTimer.singleShot(0, self.folders_tab.scan_disk)
+            if cad_folded and not restored and not own_types and not new_types:
+                self._on_folders_notice(
+                    "CAD files now go to your folders inside 3D Models (STEP, Fusion 360, SolidWorks). "
+                    "The old CAD folder isn't used any more. No files were moved",
+                    None,
+                )
+                return
             if not restored and not own_types:
                 shown = " ".join(new_types[:4])
                 more_types = f" and {len(new_types) - 4} more" if len(new_types) > 4 else ""

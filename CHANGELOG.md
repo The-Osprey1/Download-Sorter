@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.1] - 2026-12-04
+
+### Fixed
+- **No more empty CAD folder inside 3D Models.** Setups made before 4.0 still had 3D Models › CAD › STEP, Fusion 360, SolidWorks and 2D Drawings next to your real STEP, Fusion 360 and SolidWorks folders. When the CAD folder holds no files, those types now go to your folders inside 3D Models and CAD leaves the list. No files are moved.
+- **Light mode menus.** Right-click menus and the Downloads menu drew dark text on black in light mode. They now match the window.
+- **"Move to…" in Activity** no longer gets cut off.
+
+### Changed
+- **Still in Downloads says the same number as Tidy**, for example "8 to tidy, 2 staying".
+- **Activity before anything is sorted** shows a short note in the middle instead of an empty list.
+- pypdf 7.2.0 or newer.
+
 ## [4.0.0] - 2026-12-03
 
 Download Sorter 4 is a new app on top of the same safe sorting. You see and shape your folders on one screen, fix a wrong sort in one step, and every move can still be undone. This sums up what changed since 3.6.1. Every change is listed in [CHANGELOG.md](https://github.com/The-Osprey1/Download-Sorter/blob/main/CHANGELOG.md).
