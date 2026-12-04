@@ -1,6 +1,6 @@
 """Sorty's bigger moments: the opening animation and two hidden Easter eggs.
 
-``StartupSplash`` covers the main window for about two seconds when the app is
+``StartupSplash`` covers the main window for about three and a half seconds when the app is
 opened by hand: the logo's arrow drops into its folder, Sorty hops up and
 catches three files, and "Download Sorter" slides in before it all fades away.
 A click or any key skips it. It never plays when animations are off.
@@ -132,12 +132,16 @@ def _draw_sparkles(p: QPainter, points: list[tuple[float, float]], r: float) -> 
 
 
 class StartupSplash(QWidget):
-    """About two seconds of Sorty and the logo over the window. Click or any key skips."""
+    """About three and a half seconds of Sorty and the logo over the window. Click or any key skips."""
 
     finished = Signal()
 
+    # The timings below are in design time. PACE stretches them on screen: 1.75 turns the
+    # 2.1 second design into about 3.7 seconds, slow enough to follow (testers found
+    # 2.1 seconds too quick to see).
+    PACE = 1.75
     DURATION_MS = 2100
-    SKIP_FADE_MS = 160
+    SKIP_FADE_MS = 100  # about 0.18 s on screen
     DESIGN_W = 800.0
     DESIGN_H = 500.0
     WORDMARK = "Download Sorter"
@@ -200,7 +204,7 @@ class StartupSplash(QWidget):
         if not self._clock.isValid():
             self.update()
             return
-        self._ms = float(self._clock.elapsed())
+        self._ms = float(self._clock.elapsed()) / self.PACE
         ended = self._ms >= self.DURATION_MS or (
             self._skip_at is not None and self._ms >= self._skip_at + self.SKIP_FADE_MS
         )

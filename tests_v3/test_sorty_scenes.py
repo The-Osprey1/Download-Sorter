@@ -129,3 +129,11 @@ def test_benchy_in_tester_and_konami_play_eggs(v3_qapp, app_paths: AppPaths, mon
         win._konami.feed(key)
     assert win._sorty_stage.played == ["benchy", "flip"]
     assert "backflip" in win.banner.text()
+
+
+def test_splash_plays_at_a_pace_people_can_follow(v3_qapp) -> None:
+    """Testers found 2.1 seconds too quick to see: the splash now runs about 3.7 seconds."""
+    on_screen_ms = StartupSplash.DURATION_MS * StartupSplash.PACE
+    assert 3000 <= on_screen_ms <= 4500
+    # Skipping still clears the window quickly.
+    assert StartupSplash.SKIP_FADE_MS * StartupSplash.PACE <= 250
