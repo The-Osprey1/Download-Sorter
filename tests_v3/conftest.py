@@ -49,6 +49,16 @@ def v3_qapp():
 
 
 @pytest.fixture(autouse=True)
+def _daytime_for_sorty(monkeypatch):
+    """Clicking Sorty between midnight and 4 AM finds the Night Owl secret, so a
+    test run at night (CI runs on UTC) would see "owl" instead of a tip. Tests
+    run at 2 PM unless they set the hour themselves."""
+    from download_sorter.ui.motion import SortyMascotWidget
+
+    monkeypatch.setattr(SortyMascotWidget, "_hour", staticmethod(lambda: 14))
+
+
+@pytest.fixture(autouse=True)
 def _cleanup_qt_widgets(v3_qapp):
     yield
     for w in list(v3_qapp.topLevelWidgets()):
