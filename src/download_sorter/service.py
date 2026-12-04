@@ -433,12 +433,24 @@ class SorterService:
 
         with self._lock:
             cfg = self.config
-        out: dict[str, Any] = {"restored": [], "batch_id": "", "moved_count": 0, "own_types": [], "new_types": []}
+        out: dict[str, Any] = {
+            "restored": [], "batch_id": "", "moved_count": 0, "own_types": [], "new_types": [], "cad_folded": []
+        }
         root = self.watch_root
 
         def _on_disk(rel: str) -> bool:
             parts = [p for p in rel.split("\\") if p]
             return bool(parts) and root.joinpath(*parts).is_dir()
+
+        def _has_files(rel: str) -> bool:
+            parts = [p for p in rel.split("\\") if p]
+            folder = root.joinpath(*parts) if parts else None
+            if folder is None or not folder.is_dir():
+                return False
+            try:
+                return any(e.is_file() for e in folder.iterdir())
+            except OSError:
+                return True  # can't look: leave it alone
 
         def _not_on_disk(rel: str) -> bool:
             parts = [p for p in rel.split("\\") if p]
@@ -450,6 +462,11 @@ class SorterService:
             self.update_config(fixed_own)
             out["own_types"] = own_types
             cfg = fixed_own
+        if repairs.needs_cad_repair(cfg):
+            # Settings only: an unused 3D Models\\CAD from before rc.2 folds into 3D Models.
+            fixed_cad, out["cad_folded"] = repairs.put_cad_inside_3d_models(cfg, has_files=_has_files)
+            self.update_config(fixed_cad)
+            cfg = fixed_cad
         fixed, restored = repairs.restore_type_subfolders(cfg, on_disk=_on_disk)
         # After the subfolders are back, so a new type can join the one it belongs in.
         fixed, out["new_types"] = repairs.add_new_types(fixed)

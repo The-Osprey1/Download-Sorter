@@ -531,6 +531,35 @@ QLabel[securitySpec="true"] {
     background: transparent;
 }
 
+/* === MENUS (right-click, Move to, watched folders) ===
+   Drawn here, not left to Windows: with the transparent QWidget background above,
+   a plain QMenu paints black, which in light mode put dark text on black. */
+QMenu {
+    background-color: #1C1C1E;
+    color: #F5F5F7;
+    border: 1px solid #3D3D41;
+    border-radius: 8px;
+    padding: 4px;
+}
+QMenu::item {
+    background-color: transparent;
+    color: #F5F5F7;
+    padding: 6px 22px 6px 12px;
+    border-radius: 5px;
+}
+QMenu::item:selected {
+    background-color: #0A84FF;
+    color: #FFFFFF;
+}
+QMenu::item:disabled {
+    color: #8E8E93;
+}
+QMenu::separator {
+    height: 1px;
+    background-color: #3D3D41;
+    margin: 4px 8px;
+}
+
 /* === TOOLTIPS === */
 QToolTip {
     background-color: #1C1C1E;
