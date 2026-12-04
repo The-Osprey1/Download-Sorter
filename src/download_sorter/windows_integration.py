@@ -6,6 +6,8 @@ import ntpath
 from pathlib import Path
 import sys
 
+from download_sorter.store_edition import path_for_other_programs
+
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "DownloadSorter"
 SORT_MENU_KEY = r"Software\Classes\Directory\shell\DownloadSorter"
@@ -17,7 +19,8 @@ def resolve_executable(exe_path: str | None = None) -> str:
     if exe_path:
         return str(Path(exe_path).resolve())
     if getattr(sys, "frozen", False):
-        return str(Path(sys.executable).resolve())
+        # The Store copy's folder changes with every update; its shortcut does not.
+        return str(path_for_other_programs(Path(sys.executable).resolve()))
     return str(Path(sys.executable).resolve())
 
 
