@@ -670,6 +670,8 @@ class Config:
     found_eggs: list[str] = field(default_factory=list)
     sorty_skin: str = "classic"
     customization_seen: bool = False
+    # The Folders screen's drag hint shows once, then never again.
+    folder_tip_seen: bool = False
     skin_hints: bool = True
     # Folder Architecture and Sort Lower Tiers. Setups saved before this existed keep them.
     show_advanced_tools: bool = True
@@ -719,6 +721,7 @@ class Config:
         self.found_eggs = normalize_eggs(self.found_eggs)
         self.sorty_skin = normalize_skin(self.sorty_skin, self.found_eggs)
         self.customization_seen = bool(self.customization_seen)
+        self.folder_tip_seen = bool(self.folder_tip_seen)
         self.skin_hints = bool(self.skin_hints)
         self.show_advanced_tools = bool(self.show_advanced_tools)
         self.rules = [r if isinstance(r, Rule) else Rule.from_dict(r) for r in self.rules]
@@ -852,6 +855,7 @@ class Config:
             "found_eggs": list(self.found_eggs),
             "sorty_skin": self.sorty_skin,
             "customization_seen": self.customization_seen,
+            "folder_tip_seen": self.folder_tip_seen,
             "skin_hints": self.skin_hints,
             "show_advanced_tools": self.show_advanced_tools,
             "rules": [r.to_dict() for r in self.rules],
@@ -901,6 +905,7 @@ class Config:
             found_eggs=list(data.get("found_eggs") or []),
             sorty_skin=str(data.get("sorty_skin") or "classic"),
             customization_seen=bool(data.get("customization_seen", False)),
+            folder_tip_seen=bool(data.get("folder_tip_seen", False)),
             skin_hints=bool(data.get("skin_hints", True)),
             show_advanced_tools=bool(data.get("show_advanced_tools", True)),
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],

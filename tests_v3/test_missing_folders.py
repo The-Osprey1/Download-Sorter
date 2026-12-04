@@ -141,80 +141,35 @@ def _row(tab, path: str):  # noqa: ANN001, ANN202
     raise AssertionError(path)
 
 
-def test_missing_folders_look_different_and_create_all_makes_them(app_paths: AppPaths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
-    from download_sorter.ui.folders.folders_tab import MISSING_TIP, ROLE_MISSING
-
+def test_folders_not_made_yet_are_not_listed(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    """The list mirrors Downloads: a folder that isn't there yet has no row, grey or otherwise."""
     cfg = Config.with_starter_defaults()
     cfg = fd.add_folder(cfg, "Receipts", "", fd.FolderCues(keywords=["receipt"])).config
     cfg = fd.add_folder(cfg, "Fonts", "", fd.FolderCues(extensions=[".ttf", ".otf"])).config
     (app_paths.downloads_dir / "Documents").mkdir()
-    (app_paths.downloads_dir / "Receipt_42.pdf").write_bytes(b"x")
-    old = time.time() - 60
-    import os
-
-    os.utime(app_paths.downloads_dir / "Receipt_42.pdf", (old, old))
     win, svc = _window(app_paths, v3_qapp, cfg)
     tab = win.folders_tab
-    monkeypatch.setattr(win, "confirm_move_plan", lambda *_a, **_k: True)
     try:
         _scan(tab, v3_qapp)
-        receipts, documents = _row(tab, "Receipts"), _row(tab, "Documents")
-        assert receipts.data(0, ROLE_MISSING) is True
-        assert MISSING_TIP in receipts.toolTip(0)
-        assert not documents.data(0, ROLE_MISSING)
+        rows = _all_rows(tab)
+        assert "documents" in rows
+        assert "receipts" not in rows and "fonts" not in rows and "images" not in rows
         missing = tab.missing_folders()
         assert "Receipts" in missing and "Fonts" in missing and "Documents" not in missing
-        # The top folders not made yet fold into one "Not made yet" row with Create all.
-        from download_sorter.ui.folders.folders_tab import ROLE_SECTION, SECTION_MISSING
+        assert not hasattr(tab, "missing_bar")  # no "Create all folders": nothing is made unasked
 
-        group = receipts.parent()
-        assert group is not None and group.data(0, ROLE_SECTION) == SECTION_MISSING
-        assert group.text(0) == "Not made yet"
-        assert tab.missing_bar.isHidden()  # the row carries Create all instead
-        assert tab.missing_btn.text() == "Create all folders"
-        assert tab.drag_tip.isHidden()
-
-        # The folder page says so too.
+        # A search can still open its page, which says it isn't made yet.
         tab.select_path("Fonts")
         v3_qapp.processEvents()
+        assert tab.page_folder.path == "Fonts"
         assert not tab.page_folder.missing_pill.isHidden()
+        assert "fonts" not in _all_rows(tab)
 
-        tab.missing_btn.click()
-        deadline = time.monotonic() + 15.0
-        want = [app_paths.downloads_dir / p.replace("\\", "/") for p in missing]
-        while time.monotonic() < deadline and not (
-            all(p.is_dir() for p in want) and (app_paths.downloads_dir / "Receipts" / "Receipt_42.pdf").exists()
-        ):
-            v3_qapp.processEvents()
-        assert all(p.is_dir() for p in want)
-        assert (app_paths.downloads_dir / "Receipts" / "Receipt_42.pdf").is_file()
-
+        # Once it is in Downloads, it is listed like any other folder.
+        (app_paths.downloads_dir / "Fonts").mkdir()
         _scan(tab, v3_qapp)
-        assert not _row(tab, "Receipts").data(0, ROLE_MISSING)
-        assert tab.missing_folders() == [], (missing, tab.missing_folders())
-        assert tab.missing_bar.isHidden()
-        tab.select_path("Fonts")
-        v3_qapp.processEvents()
-        assert tab.page_folder.missing_pill.isHidden()
-    finally:
-        win.close()
-        svc.stop(timeout=1.0)
-
-
-def test_one_missing_folder_shows_no_create_all(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
-    cfg = Config.with_starter_defaults()
-    win, svc = _window(app_paths, v3_qapp, cfg)
-    tab = win.folders_tab
-    try:
-        for p in fd.working_architecture(cfg).all_target_folders():
-            (app_paths.downloads_dir / p.replace("\\", "/")).mkdir(parents=True, exist_ok=True)
-        _scan(tab, v3_qapp)
-        only = [p for p in tab.missing_folders()]
-        for p in only[1:]:
-            (app_paths.downloads_dir / p.replace("\\", "/")).mkdir(parents=True, exist_ok=True)
-        _scan(tab, v3_qapp)
-        assert len(tab.missing_folders()) <= 1
-        assert tab.missing_bar.isHidden()
+        assert "fonts" in _all_rows(tab)
+        assert "Fonts" not in tab.missing_folders()
     finally:
         win.close()
         svc.stop(timeout=1.0)
@@ -262,7 +217,7 @@ def test_real_folders_show_even_when_not_set_up(app_paths: AppPaths, v3_qapp, mo
         v3_qapp.processEvents()
         assert tab._stack_index() == PAGE_UNLISTED  # noqa: SLF001
         page = tab.page_unlisted
-        assert "isn't one of your folders" in page.text.text()
+        assert "Only files you put here yourself" in page.text.text()
         assert page.target.currentData() == "3D Models\\CAD\\STEP"
 
         # Move its files: the file lands in CAD\STEP and the stray folder goes away.
