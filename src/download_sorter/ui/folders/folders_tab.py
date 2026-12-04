@@ -4019,7 +4019,17 @@ class FoldersTab(QWidget):
             self.tray_list.addItem(item)
         n = len(decisions)
         arrow = "▾" if self.tray_list.isVisible() else "▸"
-        self.tray_toggle.setText(f"{arrow}  Still in Downloads  ·  {n}" if n else f"{arrow}  Downloads is tidy")
+        # Say the same number Tidy says: how many it would move, then the rest.
+        rest = n - movable
+        if not n:
+            label = f"{arrow}  Downloads is tidy"
+        elif not rest:
+            label = f"{arrow}  Still in Downloads  ·  {n}"
+        elif not movable:
+            label = f"{arrow}  Still in Downloads  ·  {n} staying"
+        else:
+            label = f"{arrow}  Still in Downloads  ·  {movable} to tidy, {rest} staying"
+        self.tray_toggle.setText(label)
         self.btn_tidy.setText(f"Tidy {movable} file{'s' if movable != 1 else ''}" if movable else "Tidy")
         self.btn_tidy.setEnabled(movable > 0)
 
