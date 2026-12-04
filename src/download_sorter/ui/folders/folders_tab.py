@@ -3692,6 +3692,9 @@ class FoldersTab(QWidget):
                 if chosen and self.apply(lambda cfg: fd.adopt_existing_folders(cfg, scanned, chosen)):
                     self._selected = chosen[0]
                     self.show_page(PAGE_FOLDER)
+                if sheet.wants_tidy:
+                    # Set it up: show where the loose files would go. Nothing moves until they agree.
+                    QTimer.singleShot(0, self._tidy_after_setup)
             if sheet.wants_chrome and add_to_chrome is not None:
                 QTimer.singleShot(0, add_to_chrome)
 
@@ -3701,6 +3704,13 @@ class FoldersTab(QWidget):
             lambda err: self.notice.emit(f"Could not read your Downloads: {err}", None),
             parent=self,
         )
+
+    def _tidy_after_setup(self, tries: int = 0) -> None:
+        """Open Tidy's review once Downloads has been looked at, so it lists every loose file."""
+        if (not self._scanned or self._scan_running) and tries < 60:
+            QTimer.singleShot(150, lambda: self._tidy_after_setup(tries + 1))
+            return
+        self.review_and_tidy()
 
     def use_existing_folders(self, when_none: str = "") -> None:
         """Offer the folders already in Downloads as sorting folders. Nothing moves.
