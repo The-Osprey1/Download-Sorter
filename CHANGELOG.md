@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [4.0.1] - 2026-12-04
+## [4.1.0] - 2026-12-05
 
 ### Fixed
 - **No more empty CAD folder inside 3D Models.** Setups made before 4.0 still had 3D Models › CAD › STEP, Fusion 360, SolidWorks and 2D Drawings next to your real STEP, Fusion 360 and SolidWorks folders. When the CAD folder holds no files, those types now go to your folders inside 3D Models and CAD leaves the list. No files are moved.
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **"Move to…" in Activity** no longer gets cut off.
 
 ### Changed
+- **The opening animation plays slower** (about 3.7 seconds instead of 2), so you can see Sorty's hello. A click or any key still skips it.
 - **Still in Downloads says the same number as Tidy**, for example "8 to tidy, 2 staying".
 - **Activity before anything is sorted** shows a short note in the middle instead of an empty list.
 - pypdf 7.2.0 or newer.
