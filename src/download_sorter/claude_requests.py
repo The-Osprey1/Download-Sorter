@@ -250,6 +250,7 @@ _FOLDER_ACTIONS = (
     "remove_folder",
     "make_project",
     "project_done",
+    "move_my_folder",
 )
 # These move a whole project folder on disk, and the settings change only once it
 # has moved, so each one goes in a request of its own.
@@ -363,11 +364,65 @@ def _rewrite_path(path: str, old: str, new: str) -> str:
     return p
 
 
-def _one_folder_change(cfg: Config, raw: dict[str, Any]) -> tuple[fd.Change, CardLine]:
+def _disk_dir(root: Path, rel: str) -> Path | None:
+    """``root``\\``rel`` when that is a real folder inside ``root`` (no links), else None."""
+    folder = root.joinpath(*rel.split("\\")) if rel else root
+    try:
+        if folder.is_symlink() or not folder.is_dir():
+            return None
+        folder.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return folder
+
+
+def _my_folder_change(cfg: Config, raw: dict[str, Any], why: str, root: Path | None) -> tuple[fd.Change, CardLine]:
+    """Move one of the person's own folders (a real one the settings don't list) somewhere else.
+
+    The folder moves whole, with its files and folders inside. It can only go into a
+    folder that is really there; if a folder with its name is already there, the two
+    are combined (a file never replaces another). Settings don't change.
+    """
+    if root is None:
+        raise RequestError("Download Sorter could not find the Downloads folder.")
+    path = clean_rel(raw.get("path"))
+    into = clean_rel(raw.get("into"))
+    if not path:
+        raise RequestError("move_my_folder needs path: the folder to move, as get_folder_tree lists it.")
+    if fd.find_node(fd.working_architecture(cfg), path) is not None:
+        raise RequestError(f"{path} is one of the folders Download Sorter sorts into. Use move_folder or merge_folder.")
+    if fd.in_projects_area(path) or fd.in_projects_area(into):
+        raise RequestError("Projects move with make_project and project_done.")
+    top = path.split("\\")[0].lower()
+    if top in ("duplicates", "_duplicates") or top.startswith((".", "$")):
+        raise RequestError(f"{path} is kept by Download Sorter and can't be moved.")
+    if _disk_dir(root, path) is None:
+        raise RequestError(f"There is no folder called {path} in Downloads. See get_folder_tree.")
+    if into and _disk_dir(root, into) is None:
+        raise RequestError(f"There is no folder called {into} to move it into. Folders are never made for a move.")
+    low, into_low = path.lower(), into.lower()
+    if into_low == low or into_low.startswith(low + "\\"):
+        raise RequestError("A folder can't go inside itself.")
+    leaf = path.split("\\")[-1]
+    new = fd.norm_path(f"{into}\\{leaf}" if into else leaf)
+    if new.lower() == low:
+        raise RequestError(f"{path} is already there.")
+    joined = _disk_dir(root, new) is not None
+    target = move_plan.crumb(into) if into else "the top of Downloads"
+    detail = "Its files and folders go with it."
+    if joined:
+        detail = f"A folder called {leaf} is already there, so the two are combined. A file never replaces another."
+    change = fd.Change(copy.deepcopy(cfg), f"Moved “{leaf}” into {target}", disk_moves=[(path, new)], selected_path=new)
+    return change, CardLine(f"Move your folder: {move_plan.crumb(path)} into {target}", detail, why)
+
+
+def _one_folder_change(cfg: Config, raw: dict[str, Any], root: Path | None = None) -> tuple[fd.Change, CardLine]:
     action = str(raw.get("action") or "").strip().lower()
     why = _text(raw.get("why"), 200)
     if action not in _FOLDER_ACTIONS:
         raise RequestError(f"Unknown change “{action}”. Use one of: {', '.join(_FOLDER_ACTIONS)}.")
+    if action == "move_my_folder":
+        return _my_folder_change(cfg, raw, why, root)
     try:
         if action == "add_folder":
             name = _text(raw.get("name"), 80)
@@ -422,7 +477,7 @@ def _one_folder_change(cfg: Config, raw: dict[str, Any]) -> tuple[fd.Change, Car
         raise RequestError(str(exc)) from exc
 
 
-def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any]) -> ClaudeRequest:
+def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any], root: Path | None = None) -> ClaudeRequest:
     """Check folder changes and join them into one edit with one Undo. Changes no settings yet."""
     items = raw.get("changes")
     if not isinstance(items, list) or not items:
@@ -439,7 +494,7 @@ def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any]) -> C
         if not isinstance(item, dict):
             raise RequestError("Each change must be an object with an action.")
         try:
-            change, line = _one_folder_change(work, item)
+            change, line = _one_folder_change(work, item, root)
         except RequestError as exc:
             raise RequestError(f"Change {n}: {exc}") from exc
         if change.project_move:

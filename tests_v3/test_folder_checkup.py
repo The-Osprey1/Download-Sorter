@@ -231,9 +231,11 @@ def test_empty_and_unnamed_folders_are_notes_only(tmp_path: Path) -> None:
     assert not any(f.can_apply for f in result.info)
 
 
-def test_ask_claude_lists_only_what_the_checkup_is_unsure_about(tmp_path: Path) -> None:
+def test_ask_claude_asks_for_a_tidy_and_adds_only_what_the_checkup_is_unsure_about(tmp_path: Path) -> None:
     _make(tmp_path, "receipt.pdf")
-    assert ck.claude_request(ck.run_checkup(tmp_path, Config(), now=NOW)) == ""
+    plain = ck.claude_request(ck.run_checkup(tmp_path, Config(), now=NOW))
+    assert "get_folder_tree" in plain and "approve" in plain and "don't make folders" in plain
+    assert "wasn't sure" not in plain and "receipt" not in plain
     _make(tmp_path, "Videos/clip.mp4")
     _make(tmp_path, "Movies/script.pdf")
     _make(tmp_path, "New folder/a.txt")
@@ -241,7 +243,15 @@ def test_ask_claude_lists_only_what_the_checkup_is_unsure_about(tmp_path: Path) 
     assert "Movies and Videos sound alike" in text
     assert "New folder has no real name" in text
     assert "receipt" not in text
-    assert "approve" in text and "Don't make folders" in text
+
+
+def test_the_claude_link_opens_a_new_chat_with_the_text_filled_in() -> None:
+    link = ck.claude_link("Tidy my folders & keep 3D Models")
+    assert link.startswith("claude://claude.ai/new?q=")
+    assert " " not in link and "&" not in link.split("?q=", 1)[1]
+    from urllib.parse import unquote
+
+    assert unquote(link.split("?q=", 1)[1]) == "Tidy my folders & keep 3D Models"
 
 
 # --- safety --------------------------------------------------------------------
@@ -414,3 +424,66 @@ def test_a_folder_of_games_or_programs_is_not_called_empty(tmp_path: Path) -> No
     _make(tmp_path, "Extracted/Tool/data/x.pak")
     result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
     assert not [f for f in result.findings if f.kind == ck.EMPTY], [f.title for f in result.findings]
+
+
+# --- Claude's view of the real folders and moving the person's own folders ------
+
+
+def test_claude_sees_every_real_folder_at_every_level(tmp_path: Path) -> None:
+    _make(tmp_path, "3D Models/3D Printing/_Archive/2023/Models/a.stl", NOW - 400 * 86400)
+    _make(tmp_path, "Documents/PDF/b.pdf")
+    (tmp_path / "Code" / "Tool" / ".git").mkdir(parents=True)
+    tree = ck.folder_tree(tmp_path, Config())
+    rows = {r["path"]: r for r in tree["folders"]}
+    assert "3D Models\\3D Printing\\_Archive\\2023\\Models" in rows
+    deep = rows["3D Models\\3D Printing\\_Archive\\2023\\Models"]
+    assert deep["files"] == 1 and deep["kinds"] == ["3D Models"] and deep["sorted_into"] is False
+    assert rows["Documents\\PDF"]["sorted_into"] is True
+    assert rows["Code\\Tool"]["program_folder"] is True
+    part = ck.folder_tree(tmp_path, Config(), under="Documents", limit=1)
+    assert [r["path"] for r in part["folders"]] == ["Documents"] and part["total"] == 2 and "more" in part
+
+
+def _move_mine(root: Path, path: str, into: str, cfg: Config | None = None):
+    from download_sorter.claude_requests import build_folder_request
+
+    raw = {"changes": [{"action": "move_my_folder", "path": path, "into": into, "why": "test"}]}
+    return build_folder_request(cfg or Config(), "r1", raw, root=root)
+
+
+def test_claude_can_ask_to_move_a_folder_of_the_persons_own(tmp_path: Path) -> None:
+    _make(tmp_path, "3D Models/Cast in Steel/axe.stl")
+    _make(tmp_path, "3D Models/3D Printing/Projects/Gate/gate.stl")
+    req = _move_mine(tmp_path, "3D Models\\Cast in Steel", "3D Models\\3D Printing\\Projects")
+    assert req.change.disk_moves == [("3D Models\\Cast in Steel", "3D Models\\3D Printing\\Projects\\Cast in Steel")]
+    assert req.change.config.rules == Config().rules  # settings don't change
+    assert "Cast in Steel" in req.lines[0].title
+    assert (tmp_path / "3D Models" / "Cast in Steel" / "axe.stl").exists()  # nothing moved yet
+
+
+def test_moving_into_a_folder_with_the_same_name_says_they_are_combined(tmp_path: Path) -> None:
+    _make(tmp_path, "Old/Renders/a.png")
+    _make(tmp_path, "Art/Renders/b.png")
+    req = _move_mine(tmp_path, "Old\\Renders", "Art")
+    assert "combined" in req.lines[0].detail
+
+
+@pytest.mark.parametrize(
+    "path,into,message",
+    [
+        ("Documents", "Art", "sorts into"),
+        ("Mine", "Nowhere", "never made"),
+        ("Mine", "Mine\\Inner", "inside itself"),
+        ("Mine", "Projects", "Projects"),
+        ("Duplicates", "Art", "kept by Download Sorter"),
+        ("Missing", "Art", "no folder called Missing"),
+        ("..\\Desktop", "Art", "leaves"),
+    ],
+)
+def test_moving_a_folder_of_ones_own_is_checked(tmp_path: Path, path: str, into: str, message: str) -> None:
+    from download_sorter.claude_requests import RequestError
+
+    for rel in ("Documents/a.pdf", "Art/b.png", "Mine/Inner/c.txt", "Duplicates/d.txt", "Projects/x.txt"):
+        _make(tmp_path, rel)
+    with pytest.raises(RequestError, match=message):
+        _move_mine(tmp_path, path, into)

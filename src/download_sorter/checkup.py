@@ -799,6 +799,45 @@ def _without_overlap(findings: list[Finding]) -> list[Finding]:
     return out
 
 
+def folder_tree(root: Path, cfg: Config, *, under: str = "", limit: int = 600, max_files: int = MAX_FILES) -> dict:
+    """Every real folder in ``root`` (or inside ``under``), for Claude to read. Reads the disk; changes nothing."""
+    root = Path(root)
+    if not root.is_dir():
+        return {"folders": [], "shown": 0, "total": 0}
+    folders, files_seen, capped = _scan(root, max_files)
+    typed = _type_folders(cfg)
+    project_paths = {_norm(p.folder).lower() for p in getattr(cfg, "projects", []) or []}
+    rows: list[dict] = []
+    keys = sorted((k for k in folders if k and (not under or _under(k, under))), key=str.lower)
+    for rel in keys:
+        f = folders[rel]
+        kinds = [k for k, _n in f.kinds.most_common(3) if k != "?"]
+        row: dict = {"path": rel, "files": f.total, "files_directly_inside": len(f.files)}
+        if kinds:
+            row["kinds"] = kinds
+        if f.newest:
+            row["last_file"] = time.strftime("%Y-%m-%d", time.localtime(f.newest))
+        row["sorted_into"] = rel.lower() in typed or rel.lower() in project_paths
+        if rel.lower() in project_paths:
+            row["project"] = True
+        if f.bundle:
+            row["program_folder"] = True
+        rows.append(row)
+    shown = rows[: max(1, int(limit))]
+    out: dict = {
+        "root": str(root),
+        "files_seen": files_seen,
+        "folders": shown,
+        "shown": len(shown),
+        "total": len(rows),
+    }
+    if len(rows) > len(shown):
+        out["more"] = "Ask again with folder set to one part of the tree to see the rest."
+    if capped:
+        out["stopped_early"] = True
+    return out
+
+
 def summary_line(result: CheckupResult) -> str:
     folders = result.folders_seen
     return (
@@ -808,30 +847,41 @@ def summary_line(result: CheckupResult) -> str:
     )
 
 
-def claude_request(result: CheckupResult) -> str:
-    """Words to send Claude for the findings the checkup is not sure about ("" when there are none).
+def claude_request(result: CheckupResult | None = None) -> str:
+    """What Ask Claude sends: tidy my folders, with anything the checkup was unsure about.
 
-    Claude reads Downloads through the Claude connection and sends any change back
-    as a request the person approves in the app.
+    Claude reads Downloads through the Claude connection (get_checkup, get_folder_tree,
+    list_files) and sends every change back as a request the person approves in the
+    app. The person sees this text in the Claude app before it is sent.
     """
-    unsure = result.unsure + [f for f in result.info if f.kind == ODD_NAME]
-    if not unsure:
-        return ""
     lines = [
-        "Download Sorter's folder checkup wasn't sure about these. Please look at them with the "
-        "Download Sorter tools and suggest changes that make my Downloads easier to find things in. "
-        "Don't make folders I didn't ask for, and send every change as a request I can approve.",
-        "",
+        "Please help me tidy my Downloads folders with the Download Sorter tools. Start with get_checkup "
+        "and get_folder_tree to see what is really there, and look inside folders with list_files.",
+        "Suggest changes that make things easier to find: fewer places to look, clear names, finished "
+        "things put away. Keep my own way of filing where it already works, keep program and code "
+        "folders whole, don't make folders I didn't ask for, and send every change as a request I can "
+        "approve. Tell me briefly why before you send each request.",
     ]
-    for f in unsure:
-        where = ", ".join(_crumb(p) for p in f.folders)
-        extra = f" ({where})" if where else ""
-        sample = ""
-        if f.files:
-            names = [p.rsplit("\\", 1)[-1] for p in f.files[:5]]
-            sample = " Files: " + ", ".join(names) + (" and more" if len(f.files) > 5 else "") + "."
-        lines.append(f"- {f.title}{extra}. {f.why}{sample}")
+    if result is not None:
+        unsure = result.unsure + [f for f in result.info if f.kind == ODD_NAME]
+        if unsure:
+            lines += ["", "The app's own checkup wasn't sure about these:"]
+            for f in unsure:
+                where = ", ".join(_crumb(p) for p in f.folders)
+                extra = f" ({where})" if where else ""
+                sample = ""
+                if f.files:
+                    names = [p.rsplit("\\", 1)[-1] for p in f.files[:5]]
+                    sample = " Files: " + ", ".join(names) + (" and more" if len(f.files) > 5 else "") + "."
+                lines.append(f"- {f.title}{extra}. {f.why}{sample}")
     return "\n".join(lines)
+
+
+def claude_link(text: str) -> str:
+    """A link that opens a new chat in the Claude app with ``text`` filled in, for the person to send."""
+    from urllib.parse import quote
+
+    return "claude://claude.ai/new?q=" + quote(text[:12000], safe="")
 
 
 __all__ = [
@@ -851,7 +901,9 @@ __all__ = [
     "UNSURE",
     "CheckupResult",
     "Finding",
+    "claude_link",
     "claude_request",
+    "folder_tree",
     "name_key",
     "run_checkup",
     "summary_line",

@@ -41,6 +41,7 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 # How long a request waits for the person's answer before Claude is told to check back.
 APPROVAL_WAIT_SECONDS = 45.0
 LIST_LIMIT = 300
+TREE_LIMIT = 600
 MAX_SORT = 200
 
 OFF_MESSAGE = (
@@ -384,6 +385,24 @@ def _submit(backend: Backend, kind: str, args: dict[str, Any]) -> dict[str, Any]
     return _wait_for_answer(backend, str(resp["request_id"]), backend.wait_seconds)
 
 
+def tool_get_folder_tree(backend: Backend, args: dict[str, Any]) -> dict[str, Any]:
+    """Every real folder in Downloads, at every level: what the person really has, not only the settings."""
+    from download_sorter import checkup
+
+    cfg = backend.config()
+    root = _watch_root(backend, cfg)
+    under = ""
+    if args.get("folder"):
+        from download_sorter.claude_requests import RequestError, clean_rel
+
+        try:
+            under = clean_rel(args.get("folder"))
+        except RequestError as exc:
+            raise ToolError(str(exc)) from exc
+    limit = max(1, min(TREE_LIMIT, int(args.get("limit") or TREE_LIMIT)))
+    return checkup.folder_tree(root, cfg, under=under, limit=limit)
+
+
 def tool_get_checkup(backend: Backend, _args: dict[str, Any]) -> dict[str, Any]:
     """The folder checkup, read-only: what it is sure about and what it left for Claude."""
     from download_sorter import checkup
@@ -526,6 +545,7 @@ _FOLDER_CHANGE = {
                 "remove_folder",
                 "make_project",
                 "project_done",
+                "move_my_folder",
             ],
             "description": (
                 "add_folder: a new folder. set_folder: change what a folder catches. add_project: a new project. "
@@ -533,7 +553,10 @@ _FOLDER_CHANGE = {
                 "folder inside another one (or at the top). merge_folder: combine a folder into another one. "
                 "remove_folder: stop using a folder; its files move up to the folder above, nothing is deleted. "
                 "make_project: turn a folder into a project in Projects. project_done: put a finished project away "
-                "in Projects\\Done (done=false brings it back). make_project and project_done must be sent alone."
+                "in Projects\\Done (done=false brings it back). make_project and project_done must be sent alone. "
+                "move_my_folder: move one of the person's own folders (a real folder get_folder_tree shows with "
+                "sorted_into=false) into another folder that is really there (into; empty for the top of Downloads). "
+                "It moves whole; if a folder with its name is already there the two are combined."
             ),
         },
         "why": {"type": "string", "description": "One short reason the person will read."},
@@ -542,7 +565,7 @@ _FOLDER_CHANGE = {
         "types": {"type": "array", "items": {"type": "string"}, "description": "add_folder: file types it catches, like [\".step\", \".stp\"]. A type lives in one folder, so it is taken from any other type folder."},
         "words": {"type": "array", "items": {"type": "string"}, "description": "add_folder / add_project: words in file names it catches."},
         "sites": {"type": "array", "items": {"type": "string"}, "description": "add_folder: websites it catches, like [\"printables.com\"]."},
-        "path": {"type": "string", "description": "Every action except add_folder and add_project: the folder, exactly as get_folders lists it."},
+        "path": {"type": "string", "description": "Every action except add_folder and add_project: the folder, exactly as get_folders (or get_folder_tree for move_my_folder) lists it."},
         "new_name": {"type": "string", "description": "rename_folder: the new name (no slashes)."},
         "into": {"type": "string", "description": "move_folder / merge_folder: the folder it goes into, exactly as get_folders lists it. move_folder: empty for the top of Downloads."},
         "done": {"type": "boolean", "description": "project_done: true puts the project away, false brings it back."},
@@ -617,6 +640,25 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}},
         "annotations": _READ_ONLY,
         "_run": tool_get_recent_activity,
+    },
+    {
+        "name": "get_folder_tree",
+        "title": "Real folder tree",
+        "description": (
+            "Every folder that is really in Downloads, at every level, with how many files each holds, the kinds "
+            "of files, when a file last arrived, whether Download Sorter sorts into it (sorted_into) and whether it "
+            "is a program or code folder to keep whole (program_folder). Use this to understand the person's own "
+            "filing before suggesting changes. Optional folder: only that part of the tree."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "folder": {"type": "string", "description": "Only folders inside this one, like \"3D Models\". Empty for all."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": TREE_LIMIT},
+            },
+        },
+        "annotations": _READ_ONLY,
+        "_run": tool_get_folder_tree,
     },
     {
         "name": "get_checkup",
