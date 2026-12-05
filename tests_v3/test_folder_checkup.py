@@ -405,3 +405,12 @@ def test_a_folder_holding_only_empty_folders_is_listed_once(tmp_path: Path) -> N
     empty = [f for f in result.findings if f.kind == ck.EMPTY]
     assert [f.folders for f in empty] == [("3D Models\\CAD",)]
     assert "only empty folders" in empty[0].why
+
+
+def test_a_folder_of_games_or_programs_is_not_called_empty(tmp_path: Path) -> None:
+    """Program folders aren't looked inside, so their files must not make the folder above look empty."""
+    _make(tmp_path, "Games/SomeGame/game.exe")
+    _make(tmp_path, "Extracted/Tool/tool.exe")
+    _make(tmp_path, "Extracted/Tool/data/x.pak")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    assert not [f for f in result.findings if f.kind == ck.EMPTY], [f.title for f in result.findings]

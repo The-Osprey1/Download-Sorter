@@ -172,6 +172,7 @@ class _Folder:
     total: int = 0  # files in the whole subtree
     newest: float = 0.0  # newest file change time in the subtree
     bundle: bool = False  # a program or code folder: look, don't touch
+    holds_bundle: bool = False  # a program folder is somewhere inside (its files were not counted)
 
 
 @dataclass
@@ -328,6 +329,8 @@ def _scan(root: Path, max_files: int) -> tuple[dict[str, _Folder], int, bool]:
             info.children.append(sub_rel)
             order.append(sub_rel)
             # Program and code folders are listed but never looked inside or changed.
+            if child.bundle:
+                info.holds_bundle = True
             if not child.bundle and depth + 1 < MAX_DEPTH:
                 stack.append((sub_path, sub_rel, depth + 1))
     # Roll totals up from the deepest folders.
@@ -340,6 +343,7 @@ def _scan(root: Path, max_files: int) -> tuple[dict[str, _Folder], int, bool]:
         p.kinds.update(f.kinds)
         p.exts.update(f.exts)
         p.newest = max(p.newest, f.newest)
+        p.holds_bundle = p.holds_bundle or f.holds_bundle or f.bundle
     return folders, files_seen, capped
 
 
@@ -701,7 +705,7 @@ def _check_info(folders: dict[str, _Folder], cfg: Config) -> list[Finding]:
             continue
         leaf = _leaf(rel)
         parent = folders.get(rel.rsplit("\\", 1)[0] if "\\" in rel else "")
-        if f.total == 0 and parent is not None and (parent.total > 0 or not parent.rel):
+        if f.total == 0 and not f.holds_bundle and parent is not None and (parent.total > 0 or not parent.rel):
             # The highest folder with no files anywhere inside (its empty subfolders count with it).
             why = "No files inside" + (", only empty folders." if f.children else ".") + " Remove it yourself if you don't need it."
             out.append(Finding(EMPTY, INFO, f"{_crumb(rel)} is empty", why, folders=(rel,)))
