@@ -16,6 +16,8 @@ from pathlib import Path
 import shutil
 import sys
 
+from download_sorter.store_edition import path_for_other_programs
+
 ENTRY_NAME = "download-sorter"
 CONFIG_NAME = "claude_desktop_config.json"
 
@@ -32,7 +34,7 @@ def launch_command(data_dir: Path) -> tuple[str, list[str], dict[str, str]]:
     exe_dir = Path(sys.executable).resolve().parent
     frozen_cli = exe_dir / "DownloadSorter-cli.exe"
     if getattr(sys, "frozen", False) and frozen_cli.is_file():
-        return str(frozen_cli), ["--claude"], {}
+        return str(path_for_other_programs(frozen_cli)), ["--claude"], {}
     src_root = Path(__file__).resolve().parents[1]
     return str(Path(sys.executable).resolve()), ["-m", "download_sorter", "--claude"], {"PYTHONPATH": str(src_root)}
 

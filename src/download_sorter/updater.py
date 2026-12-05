@@ -31,6 +31,7 @@ import sys
 import time
 
 from download_sorter import update_check
+from download_sorter.store_edition import is_store_install
 
 CHUNK = 64 * 1024
 READ_TIMEOUT_SECONDS = 30.0
@@ -61,8 +62,8 @@ def install_dir() -> Path | None:
 def can_self_update() -> bool:
     """True in the installed app on Windows, in a folder it may write to."""
     folder = install_dir()
-    if sys.platform != "win32" or folder is None:
-        return False
+    if sys.platform != "win32" or folder is None or is_store_install():
+        return False  # the Microsoft Store installs the Store copy's updates
     return os.access(folder, os.W_OK)
 
 

@@ -81,6 +81,7 @@ from download_sorter.paths import AppPaths
 from download_sorter.quick_switcher import normalize_hotkey, parse_hotkey
 from download_sorter.service import SorterService
 from download_sorter import update_check, updater
+from download_sorter.store_edition import is_store_install
 from download_sorter.uninstall import find_uninstaller, start_uninstaller
 from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.folders import FoldersTab
@@ -3114,7 +3115,9 @@ class MainWindow(QMainWindow):
         if self._uninstaller is None:
             self.btn_uninstall.setEnabled(False)
             self.btn_uninstall.setToolTip(
-                "Only the installed app can uninstall itself. This copy was not set up with the installer."
+                "This copy came from the Microsoft Store. Remove it from Installed apps in Windows Settings."
+                if is_store_install()
+                else "Only the installed app can uninstall itself. This copy was not set up with the installer."
             )
         else:
             self.btn_uninstall.setToolTip("Remove Download Sorter from this PC. You are asked first.")
