@@ -16,6 +16,11 @@ version for free and the two can never drift apart:
 
 Which one shows follows Windows (Settings > Personalisation > Colours) unless
 the person picks Light or Dark in Settings.
+
+Space is a secret third look, unlocked by an Easter egg (see
+``sorty_skins.STAR_EGG``). It works the same way, from the dark styles: greys
+become deep night-sky blues, blue accents become violet, and cyan stays cyan.
+The main window also paints a few stars behind everything (:func:`draw_stars`).
 """
 
 from __future__ import annotations
@@ -25,7 +30,8 @@ import re
 from functools import lru_cache
 from typing import Any
 
-APPEARANCES = ("system", "light", "dark")
+APPEARANCES = ("system", "light", "dark", "space")
+MODES = ("light", "dark", "space")
 
 _mode = "dark"
 _installed = False
@@ -37,8 +43,12 @@ _RGB = re.compile(r"rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(,\s*[
 
 
 def mode() -> str:
-    """'light' or 'dark': what is showing now."""
+    """'light', 'dark' or 'space': what is showing now."""
     return _mode
+
+
+def is_space() -> bool:
+    return _mode == "space"
 
 
 def is_light() -> bool:
@@ -77,6 +87,51 @@ def light_rgb(r: int, g: int, b: int) -> tuple[int, int, int]:
     return (round(nr * 255), round(ng * 255), round(nb * 255))
 
 
+@lru_cache(maxsize=4096)
+def space_rgb(r: int, g: int, b: int) -> tuple[int, int, int]:
+    """The Space counterpart of one dark-mode colour."""
+    if (r, g, b) == (255, 255, 255):
+        return (r, g, b)
+    h, lightness, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+    if s < 0.22 or lightness < 0.02:
+        if lightness <= 0.12:
+            # Surfaces: the window and cards become a deep night-sky navy.
+            new_h, new_l, new_s = 0.64, _clamp(0.075 + (lightness - 0.07) * 1.25), 0.5
+        elif lightness < 0.45:
+            # Hover, borders and dividers: a dusky indigo.
+            new_h, new_l, new_s = 0.66, _clamp(lightness * 1.08), 0.3
+        else:
+            # Text keeps its brightness with a faint starlight lavender.
+            new_h, new_l, new_s = 0.67, lightness, min(0.35, 0.12 + s)
+    elif lightness < 0.3:
+        # A dark tinted wash: kept, nudged toward the night sky.
+        new_h, new_l, new_s = h, lightness, s
+    elif 0.555 <= h <= 0.65:
+        # Blue accents (buttons, selection, links) turn violet.
+        new_h, new_l, new_s = 0.705, _clamp(min(0.7, lightness + 0.1)), 0.95
+    else:
+        return (r, g, b)
+    nr, ng, nb = colorsys.hls_to_rgb(new_h, new_l, new_s)
+    return (round(nr * 255), round(ng * 255), round(nb * 255))
+
+
+def _hex_through(color: str, fn: Any) -> str:
+    text = color.lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    alpha = ""
+    if len(text) == 8:  # Qt's #AARRGGBB
+        alpha, text = text[:2], text[2:]
+    r, g, b = (int(text[i : i + 2], 16) for i in (0, 2, 4))
+    nr, ng, nb = fn(r, g, b)
+    return f"#{alpha}{nr:02X}{ng:02X}{nb:02X}"
+
+
+def space_hex(color: str) -> str:
+    """'#0A84FF' -> its Space counterpart."""
+    return _hex_through(color, space_rgb)
+
+
 def light_hex(color: str) -> str:
     """'#0A84FF' -> its light counterpart, same length and case style."""
     text = color.lstrip("#")
@@ -90,17 +145,16 @@ def light_hex(color: str) -> str:
     return f"#{alpha}{nr:02X}{ng:02X}{nb:02X}"
 
 
-def light_css(css: str) -> str:
-    """Every colour in a stylesheet turned into its light counterpart."""
+def _convert_css(css: str, fn: Any) -> str:
     if not css:
         return css
 
     def hex_sub(match: re.Match[str]) -> str:
-        return light_hex(match.group(0))
+        return _hex_through(match.group(0), fn)
 
     def rgb_sub(match: re.Match[str]) -> str:
         r, g, b = (min(255, int(match.group(i))) for i in (1, 2, 3))
-        nr, ng, nb = light_rgb(r, g, b)
+        nr, ng, nb = fn(r, g, b)
         rest = match.group(4)
         if rest:
             return f"rgba({nr}, {ng}, {nb}{rest})"
@@ -109,14 +163,34 @@ def light_css(css: str) -> str:
     return _RGB.sub(rgb_sub, _HEX.sub(hex_sub, css))
 
 
+def light_css(css: str) -> str:
+    """Every colour in a stylesheet turned into its light counterpart."""
+    return _convert_css(css, light_rgb)
+
+
+def space_css(css: str) -> str:
+    """Every colour in a stylesheet turned into its Space counterpart."""
+    return _convert_css(css, space_rgb)
+
+
 def css(text: str) -> str:
     """A stylesheet for what is showing now."""
-    return light_css(text) if _mode == "light" else text
+    if _mode == "light":
+        return light_css(text)
+    if _mode == "space":
+        return space_css(text)
+    return text
 
 
 def c(color: str) -> str:
     """A colour for a painter, for what is showing now."""
-    return light_hex(color) if _mode == "light" and color.startswith("#") else color
+    if not color.startswith("#"):
+        return color
+    if _mode == "light":
+        return light_hex(color)
+    if _mode == "space":
+        return space_hex(color)
+    return color
 
 
 def qcolor(*args: Any) -> Any:
@@ -128,18 +202,18 @@ def qcolor(*args: Any) -> Any:
     from PySide6.QtGui import QColor
 
     color = QColor(*args)
-    if _mode != "light" or not color.isValid():
+    if _mode == "dark" or not color.isValid():
         return color
     r, g, b, a = color.red(), color.green(), color.blue(), color.alpha()
     if (r, g, b) == (0, 0, 0):
         return color
-    nr, ng, nb = light_rgb(r, g, b)
+    nr, ng, nb = (light_rgb if _mode == "light" else space_rgb)(r, g, b)
     return QColor(nr, ng, nb, a)
 
 
 def resolve(preference: str | None, app: Any = None) -> str:
-    """'light' or 'dark' for a saved preference ('system', 'light' or 'dark')."""
-    if preference in ("light", "dark"):
+    """The mode for a saved preference ('system', 'light', 'dark' or 'space')."""
+    if preference in MODES:
         return preference
     try:
         from PySide6.QtCore import Qt
@@ -203,10 +277,10 @@ def _follow_system() -> None:
 
 
 def apply(new_mode: str) -> None:
-    """Restyle every open widget for ``new_mode`` ('light' or 'dark')."""
+    """Restyle every open widget for ``new_mode`` ('light', 'dark' or 'space')."""
     global _mode
-    if new_mode not in ("light", "dark") or new_mode == _mode:
-        _mode = new_mode if new_mode in ("light", "dark") else _mode
+    if new_mode not in MODES or new_mode == _mode:
+        _mode = new_mode if new_mode in MODES else _mode
         return
     _mode = new_mode
     if _original_set_stylesheet is None:
@@ -224,3 +298,27 @@ def apply(new_mode: str) -> None:
             widget.update()
         except RuntimeError:
             continue
+
+
+# A fixed scatter of stars for the Space look: (x, y) as fractions of the
+# window, radius in pixels, brightness 0..1. Fixed so it never shifts.
+_STARS = tuple(
+    ((i * 0.6180339887) % 1.0, (i * 0.7548776662 + 0.13) % 1.0, 0.6 + (i * 37 % 10) / 14.0, 0.2 + (i * 53 % 10) / 22.0)
+    for i in range(1, 56)
+)
+
+
+def draw_stars(painter: Any, width: int, height: int) -> None:
+    """Space look: a quiet star field and a soft planet glow behind the window."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor, QRadialGradient
+    from PySide6.QtCore import Qt
+
+    glow = QRadialGradient(QPointF(width * 0.92, height * 1.02), max(width, height) * 0.55)
+    glow.setColorAt(0.0, QColor(94, 75, 216, 70))
+    glow.setColorAt(1.0, QColor(94, 75, 216, 0))
+    painter.fillRect(0, 0, width, height, glow)
+    painter.setPen(Qt.PenStyle.NoPen)
+    for fx, fy, r, bright in _STARS:
+        painter.setBrush(QColor(235, 238, 255, int(255 * min(1.0, bright))))
+        painter.drawEllipse(QPointF(fx * width, fy * height), r, r)

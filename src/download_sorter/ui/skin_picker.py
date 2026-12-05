@@ -3,16 +3,22 @@
 One card per look. Looks whose Easter egg is still a secret show a grey Sorty
 with a question mark and, if hints are on, a small clue. The cards wrap into as
 many columns as fit, so nothing clips in a narrow window.
+
+Once Space Cadet is found, a tiny twinkling star sits in the corner of its
+card. Clicking it is a secret of its own (the Space theme).
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QGridLayout, QLayout, QPushButton, QSizePolicy, QWidget
+import math
 
-from download_sorter.sorty_skins import SKINS, Skin, is_unlocked
-from download_sorter.ui.motion import SortyMascotWidget, draw_locked_sorty
+import shiboken6
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import QAbstractButton, QGridLayout, QLayout, QPushButton, QSizePolicy, QWidget
+
+from download_sorter.sorty_skins import SKINS, Skin, is_unlocked, star_shows
+from download_sorter.ui.motion import SortyMascotWidget, animations_enabled, draw_locked_sorty
 
 CARD_W = 118
 CARD_H = 174
@@ -133,10 +139,81 @@ class SkinCard(QPushButton):
         return self.skin.hint if self.show_hint else ""
 
 
+class SpaceStar(QAbstractButton):
+    """A tiny gold star that twinkles in the corner of the Space Cadet card."""
+
+    SIZE = 22
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("A tiny twinkling star")
+        self.setToolTip("Hmm, what's this?")
+        self._phase = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(70)
+        self._timer.timeout.connect(self._tick)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.SIZE, self.SIZE)
+
+    def showEvent(self, event) -> None:  # noqa: ANN001
+        super().showEvent(event)
+        if animations_enabled():
+            self._timer.start()
+
+    def hideEvent(self, event) -> None:  # noqa: ANN001
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _tick(self) -> None:
+        if not shiboken6.isValid(self):
+            return
+        self._phase = (self._phase + 0.07) % 1.0
+        self.update()
+
+    def twinkle(self) -> float:
+        """How bright the star is now, 0.45..1."""
+        return 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self._phase * math.pi * 2.0))
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            c = self.SIZE / 2.0
+            glow = 1.0 if self.underMouse() else self.twinkle()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 214, 10, int(70 * glow)))
+            p.drawEllipse(QPointF(c, c), c - 1, c - 1)
+            star = QPainterPath()
+            outer, inner = 6.5 + 1.0 * glow, 2.6
+            for i in range(10):
+                r = outer if i % 2 == 0 else inner
+                a = -math.pi / 2.0 + i * math.pi / 5.0
+                pt = QPointF(c + r * math.cos(a), c + r * math.sin(a))
+                if i == 0:
+                    star.moveTo(pt)
+                else:
+                    star.lineTo(pt)
+            star.closeSubpath()
+            color = QColor("#FFD60A")
+            color.setAlphaF(0.55 + 0.45 * glow)
+            p.setBrush(color)
+            p.drawPath(star)
+            if self.hasFocus():
+                p.setPen(QPen(QColor("#64D2FF"), 1.0, Qt.PenStyle.DotLine))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(c, c), c - 1, c - 1)
+        finally:
+            p.end()
+
+
 class SkinPicker(QWidget):
     """The cards for every look, wrapped into as many columns as fit."""
 
     skin_chosen = Signal(str)
+    star_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -151,6 +228,11 @@ class SkinPicker(QWidget):
             card = SkinCard(skin, self)
             card.clicked.connect(lambda _c=False, sid=skin.id: self._on_card(sid))
             self.cards[skin.id] = card
+        # The secret star rides in the corner of the Space Cadet card.
+        self.star = SpaceStar(self.cards["rocket"])
+        self.star.move(CARD_W - SpaceStar.SIZE - 6, 6)
+        self.star.hide()
+        self.star.clicked.connect(self.star_clicked.emit)
         self._columns = 0
         self._found: list[str] = []
         self._current = "classic"
@@ -164,6 +246,7 @@ class SkinPicker(QWidget):
         self._current = current
         for sid, card in self.cards.items():
             card.set_state(is_unlocked(sid, self._found), sid == current, show_hints)
+        self.star.setVisible(star_shows(self._found))
 
     def _on_card(self, skin_id: str) -> None:
         if not is_unlocked(skin_id, self._found):
