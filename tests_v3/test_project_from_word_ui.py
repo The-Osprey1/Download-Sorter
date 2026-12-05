@@ -182,15 +182,17 @@ def test_making_a_project_moves_only_the_ticked_files_and_undo_puts_them_back(
 def test_a_type_folder_with_a_word_gets_a_note_and_the_sidebar_points_to_it(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
     from download_sorter.ui.folders.folders_tab import ROLE_CHECK, ROLE_PATH, ROLE_SECTION
 
+    for name in ("Images", "Documents"):
+        (app_paths.downloads_dir / name).mkdir()
     win, svc = _window(app_paths, v3_qapp, _images_with_lamp())
     try:
         tab = win.folders_tab
+        tab.scan_disk()
+        v3_qapp.processEvents()
         heads = {str(tab.tree.topLevelItem(i).data(0, ROLE_SECTION)): tab.tree.topLevelItem(i) for i in range(tab.tree.topLevelItemCount())}
         assert heads["types"].text(0) == "Folders"
         assert heads["types"].data(0, ROLE_CHECK) == 1
         top = [heads["types"].child(j) for j in range(heads["types"].childCount())]
-        # Folders not in Downloads yet sit one step in, under "Not made yet".
-        top += [g.child(k) for g in top if g.data(0, ROLE_SECTION) for k in range(g.childCount())]
         rows = {str(item.data(0, ROLE_PATH)): item for item in top}
         assert rows["Images"].data(0, ROLE_CHECK) and not rows["Documents"].data(0, ROLE_CHECK)
         tab.open_next_check()

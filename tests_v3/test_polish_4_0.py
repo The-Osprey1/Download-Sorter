@@ -75,29 +75,33 @@ def test_appearance_setting_switches_now_and_is_saved(window) -> None:  # noqa: 
     assert appearance.mode() == "dark"
 
 
-def test_welcome_walks_three_steps_and_returns_the_ticked_folders(v3_qapp) -> None:  # noqa: ANN001
+def test_welcome_is_two_steps_and_set_it_up_keeps_every_folder(v3_qapp) -> None:  # noqa: ANN001
     from download_sorter.ui.welcome import WelcomeSheet
 
     sheet = WelcomeSheet(r"C:\Users\you\Downloads", [("Code › G-Code", "Code\\G-Code"), ("Old", "Old")], 10)
     assert sheet.step() == 0 and sheet.primary.text() == "Continue"
+    assert sheet.secondary.isHidden()
     sheet.primary.click()
-    assert sheet.step() == 1 and sheet.primary.text() == "Use these 2 folders"
-    sheet.folder_list.item(1).setCheckState(sheet.folder_list.item(1).checkState().Unchecked)
-    assert sheet.primary.text() == "Use this folder"
-    sheet.primary.click()
-    assert sheet.step() == 2 and sheet.primary.text() == "Open Folders"
+    assert sheet.step() == 1 and sheet.primary.text() == "Set it up"
+    assert sheet.lines == [
+        "Keep your 2 folders as they are",
+        "Sort new downloads from now on",
+        "Show where your 10 loose files would go",
+    ]
     sheet.primary.click()
     assert sheet.result() == sheet.DialogCode.Accepted
-    assert sheet.chosen_folders() == ["Code\\G-Code"]
+    assert sheet.chosen_folders() == ["Code\\G-Code", "Old"] and sheet.wants_tidy
 
 
-def test_welcome_skip_uses_no_folders(v3_qapp) -> None:  # noqa: ANN001
+def test_welcome_let_me_choose_changes_nothing(v3_qapp) -> None:  # noqa: ANN001
     from download_sorter.ui.welcome import WelcomeSheet
 
     sheet = WelcomeSheet("D", [("Old", "Old")], 0)
     sheet.primary.click()
+    assert sheet.lines == ["Keep your folder as it is", "Sort new downloads from now on"]
     sheet.secondary.click()
-    assert sheet.step() == 2 and sheet.chosen_folders() == []
+    assert sheet.result() == sheet.DialogCode.Accepted
+    assert sheet.chosen_folders() == [] and not sheet.wants_tidy
 
 
 def test_reduced_motion_folders_open_in_place(app_paths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001

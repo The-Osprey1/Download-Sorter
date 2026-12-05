@@ -1,6 +1,6 @@
 """Sorty's bigger moments: the opening animation and two hidden Easter eggs.
 
-``StartupSplash`` covers the main window for about two seconds when the app is
+``StartupSplash`` covers the main window for about three and a half seconds when the app is
 opened by hand: the logo's arrow drops into its folder, Sorty hops up and
 catches three files, and "Download Sorter" slides in before it all fades away.
 A click or any key skips it. It never plays when animations are off.
@@ -12,6 +12,12 @@ A click or any key skips it. It never plays when animations are off.
 * ``"senpai"``: Sorty bows politely while cherry blossom petals fall.
 * ``"owl"``: night falls, Sorty pops up in a nightcap and yawns under the stars.
 * ``"rocket"``: Sorty blasts off the top of the window and floats back on a parachute.
+* ``"snow"``: snow falls, Sorty pops up in a beanie and scarf, and three file
+  cards roll themselves into a little snowman.
+* ``"wizard"``: Sorty waves a wand, a messy file vanishes in a puff of sparkles
+  and pops out of the right folder.
+* ``"orbit"``: the window fills with stars and Sorty, in his space helmet,
+  circles a purple planet. It unlocks the Space theme.
 
 Both widgets draw everything themselves with ``QPainter`` and are never
 translucent windows. Each frame is a pure function of the time, so tests can
@@ -33,7 +39,7 @@ from download_sorter.ui.motion import SortyMascotWidget, animations_enabled, sor
 
 CARD_COLORS = (("#5AC8FA", "PDF"), ("#30D158", "PNG"), ("#FFD60A", "3MF"))
 # Looks with a hat or helmet, swapped out while the nozzle hat is on.
-HAT_SKINS = ("party", "captain", "school", "owl", "rocket")
+HAT_SKINS = ("party", "captain", "school", "owl", "rocket", "snow", "wizard")
 PETAL_COLORS = ("#FFB7C5", "#FFC8D6", "#FF9EB5", "#FFE1E8")
 RAIN_COLORS = ("#0A84FF", "#30D158", "#FFD60A", "#FF9F0A", "#BF5AF2", "#64D2FF")
 KONAMI: tuple[int, ...] = tuple(
@@ -132,12 +138,16 @@ def _draw_sparkles(p: QPainter, points: list[tuple[float, float]], r: float) -> 
 
 
 class StartupSplash(QWidget):
-    """About two seconds of Sorty and the logo over the window. Click or any key skips."""
+    """About three and a half seconds of Sorty and the logo over the window. Click or any key skips."""
 
     finished = Signal()
 
+    # The timings below are in design time. PACE stretches them on screen: 1.75 turns the
+    # 2.1 second design into about 3.7 seconds, slow enough to follow (testers found
+    # 2.1 seconds too quick to see).
+    PACE = 1.75
     DURATION_MS = 2100
-    SKIP_FADE_MS = 160
+    SKIP_FADE_MS = 100  # about 0.18 s on screen
     DESIGN_W = 800.0
     DESIGN_H = 500.0
     WORDMARK = "Download Sorter"
@@ -200,7 +210,7 @@ class StartupSplash(QWidget):
         if not self._clock.isValid():
             self.update()
             return
-        self._ms = float(self._clock.elapsed())
+        self._ms = float(self._clock.elapsed()) / self.PACE
         ended = self._ms >= self.DURATION_MS or (
             self._skip_at is not None and self._ms >= self._skip_at + self.SKIP_FADE_MS
         )
@@ -417,7 +427,16 @@ class StartupSplash(QWidget):
 class SortyStageOverlay(QWidget):
     """Click-through overlay that plays Sorty's Easter eggs over the window."""
 
-    SCENES = {"benchy": 3900, "flip": 2600, "senpai": 3400, "owl": 3800, "rocket": 4200}
+    SCENES = {
+        "benchy": 3900,
+        "flip": 2600,
+        "senpai": 3400,
+        "owl": 3800,
+        "rocket": 4200,
+        "snow": 4300,
+        "wizard": 3900,
+        "orbit": 4400,
+    }
     BENCHY_LAYERS = 30
 
     def __init__(self, parent: QWidget) -> None:
@@ -445,6 +464,10 @@ class SortyStageOverlay(QWidget):
             for _ in range(40)
         ]
         self._puffs = [(rng.uniform(-1, 1), rng.uniform(0, 500), rng.uniform(14, 26)) for _ in range(14)]
+        self._flakes = [
+            (rng.random(), rng.uniform(0, 2600), rng.uniform(0, 6.3), rng.uniform(1.6, 3.6)) for _ in range(60)
+        ]
+        self._glitter = [(rng.uniform(0, 6.3), rng.uniform(18, 70), rng.uniform(1.5, 3.2)) for _ in range(16)]
         self.played: list[str] = []
         self.hide()
 
@@ -514,6 +537,12 @@ class SortyStageOverlay(QWidget):
             self._draw_owl(p, ms, fade, width, height)
         elif scene == "rocket":
             self._draw_rocket(p, ms, fade, width, height)
+        elif scene == "snow":
+            self._draw_snow(p, ms, fade, width, height)
+        elif scene == "wizard":
+            self._draw_wizard(p, ms, fade, width, height)
+        elif scene == "orbit":
+            self._draw_orbit(p, ms, fade, width, height)
 
     def _draw_benchy(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
         # A small card near the bottom of the window, like a print bed in a window.
@@ -832,6 +861,279 @@ class SortyStageOverlay(QWidget):
                 p.drawLine(QPointF(ax, top + 50), QPointF(bx, 10))
             p.setOpacity(fade)
         p.translate(-size / 2.0, 0)
+        self._puppet.draw(p, size, happy=True, skin="rocket")
+        p.restore()
+
+
+    # ------------------------------------------------------------------
+    # Snow Day: "let it snow" typed in the tester
+    # ------------------------------------------------------------------
+    SNOWMAN_PARTS = ((0.0, 34.0, "#5AC8FA", "PDF"), (-52.0, 25.0, "#30D158", "PNG"), (-92.0, 18.0, "#FFD60A", "3MF"))
+
+    def _draw_snow(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        # A cold blue hush settles over the window and a snow bank rises along the bottom.
+        chill = _seg(ms, 0, 600)
+        p.setOpacity(fade * chill)
+        p.fillRect(QRectF(0, 0, width, height), QColor(24, 44, 82, 170))
+        ground = height - 30.0
+        bank = _out_cubic(_seg(ms, 200, 1200))
+        drift = QPainterPath()
+        drift.moveTo(0, height)
+        drift.lineTo(0, ground + 18 - 18 * bank)
+        drift.cubicTo(width * 0.3, ground - 14 * bank, width * 0.6, ground + 10 - 22 * bank, width, ground - 6 * bank)
+        drift.lineTo(width, height)
+        drift.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#EEF3FA"))
+        p.drawPath(drift)
+        # Flakes drift down all the way through, swaying gently.
+        p.setBrush(QColor("#FFFFFF"))
+        for fx, delay, phase, r in self._flakes:
+            t = ((ms + delay) % 2600.0) / 2600.0
+            x = fx * width + 16.0 * math.sin(t * math.pi * 2.0 + phase)
+            y = -10 + (height + 20) * t
+            p.setOpacity(fade * chill * (0.55 + 0.45 * (r / 3.6)))
+            p.drawEllipse(QPointF(x, y), r, r)
+        p.setOpacity(fade)
+        # Sorty pops up in his beanie and scarf and catches a flake.
+        size = 64 * 1.6
+        cx = width / 2.0 - 120.0
+        rise = _out_back(_seg(ms, 300, 800))
+        base_y = ground - size + 8 + (1.0 - rise) * (size + 40)
+        catch = _seg(ms, 900, 1500)
+        p.save()
+        p.translate(cx - size / 2.0, base_y)
+        self._puppet.draw(p, size, happy=catch >= 1.0, skin="snow")
+        p.restore()
+        if 0.0 < catch < 1.0:
+            # One big flake floats down onto the top of his hat.
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(QPointF(cx + 30 * (1.0 - catch), base_y - 60 + 60 * _out_cubic(catch)), 5.0, 5.0)
+        elif catch >= 1.0 and ms < 1900:
+            _draw_sparkles(p, [(cx, base_y - 6)], 8.0 * math.sin(_seg(ms, 1500, 1900) * math.pi))
+        # Three file cards roll in from the right and turn into a snowman, biggest first.
+        sx = width / 2.0 + 140.0
+        for i, (dy, r, color, label) in enumerate(self.SNOWMAN_PARTS):
+            k = _seg(ms, 1300 + i * 450, 1800 + i * 450)
+            if k <= 0.0:
+                continue
+            target = QPointF(sx, ground - r + dy - 4)
+            if i == 0:
+                target = QPointF(sx, ground - r + 2)
+            elif i == 1:
+                target = QPointF(sx, ground - 2 * 34.0 - r + 8)
+            else:
+                target = QPointF(sx, ground - 2 * 34.0 - 2 * 25.0 - r + 14)
+            start = QPointF(width + 40.0, target.y())
+            pos = start + (target - start) * _out_cubic(k)
+            p.save()
+            p.translate(pos)
+            if k < 0.55:
+                # Still a file card, tumbling as it rolls.
+                p.rotate(-540.0 * k)
+                grow = 1.0 + k
+                p.scale(grow, grow)
+                _draw_card(p, color, label)
+            else:
+                m = _seg(k, 0.55, 1.0)
+                p.setOpacity(fade * (1.0 - m))
+                p.save()
+                p.scale(2.0, 2.0)
+                _draw_card(p, color, label)
+                p.restore()
+                p.setOpacity(fade)
+                p.setPen(QPen(QColor("#C9D6E8"), 1.5))
+                p.setBrush(QColor("#FFFFFF"))
+                p.drawEllipse(QPointF(0, 0), r * m, r * m)
+            p.restore()
+        face = _seg(ms, 2800, 3100)
+        if face > 0.0:
+            head = QPointF(sx, ground - 2 * 34.0 - 2 * 25.0 - 18.0 + 14)
+            p.setOpacity(fade * face)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#1C1C1E"))
+            p.drawEllipse(head + QPointF(-6, -4), 2.2, 2.2)
+            p.drawEllipse(head + QPointF(6, -4), 2.2, 2.2)
+            nose = QPainterPath()
+            nose.moveTo(head + QPointF(0, 0))
+            nose.lineTo(head + QPointF(16, 3))
+            nose.lineTo(head + QPointF(0, 4))
+            nose.closeSubpath()
+            p.setBrush(QColor("#FF9F0A"))
+            p.drawPath(nose)
+            # Buttons that are tiny file icons, of course.
+            body = QPointF(sx, ground - 2 * 34.0 - 25.0 + 8)
+            for j in range(2):
+                p.setBrush(QColor(("#5AC8FA", "#30D158")[j]))
+                p.drawRoundedRect(QRectF(body.x() - 3.5, body.y() - 9 + j * 12, 7, 9), 1.5, 1.5)
+        k = _seg(ms, 3000, 3300)
+        if k > 0.0:
+            p.setOpacity(fade * k)
+            colors = ("#9CC4F2", "#F4F9FF", "#123A6B")
+            self._bubble(p, "Snow day! Even files get to play.", max(12.0, cx - size * 0.6), base_y - 62, colors)
+        p.restore()
+
+    # ------------------------------------------------------------------
+    # Sorty the Wise: "abracadabra" typed in the tester
+    # ------------------------------------------------------------------
+    def _draw_wizard(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        dim = _seg(ms, 0, 500)
+        p.setOpacity(fade * dim)
+        p.fillRect(QRectF(0, 0, width, height), QColor(42, 26, 78, 175))
+        p.setOpacity(fade)
+        ground = height - 34.0
+        size = 64 * 1.7
+        cx = width / 2.0 - 130.0
+        rise = _out_back(_seg(ms, 200, 700))
+        base_y = ground - size + (1.0 - rise) * (size + 40)
+        # The wand: a short wave, then a flick toward the messy file.
+        wave = math.sin(_seg(ms, 800, 1500) * math.pi * 3.0) * (1.0 - _seg(ms, 1400, 1500))
+        flick = _out_back(_seg(ms, 1400, 1600))
+        angle = -40.0 + 18.0 * wave + 25.0 * flick
+        hand = QPointF(cx + size * 0.42, base_y + size * 0.62)
+        p.save()
+        p.translate(cx - size / 2.0, base_y)
+        self._puppet.draw(p, size, happy=ms > 2600, skin="wizard")
+        p.restore()
+        p.save()
+        p.translate(hand)
+        p.rotate(angle)
+        p.setPen(QPen(QColor("#5B3A1E"), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(0, 0), QPointF(58, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QPointF(60, 0), 5.0, 5.0)
+        p.restore()
+        tip_angle = math.radians(angle)
+        tip = hand + QPointF(60 * math.cos(tip_angle), 60 * math.sin(tip_angle))
+        if 800 < ms < 1600:
+            _draw_sparkles(p, [(tip.x(), tip.y())], 6.0 + 3.0 * math.sin(ms / 60.0))
+        # The messy file: wobbling, then gone in a puff of sparkles.
+        fx, fy = width / 2.0 + 150.0, ground - 150.0
+        if ms < 1700:
+            p.save()
+            p.translate(fx, fy)
+            p.rotate(12.0 * math.sin(ms / 90.0) * _seg(ms, 300, 600))
+            p.scale(2.0, 2.0)
+            _draw_card(p, "#AEAEB2", "???")
+            p.restore()
+        if 1500 < ms < 2300:
+            k = _seg(ms, 1500, 2300)
+            p.setPen(Qt.PenStyle.NoPen)
+            for a, dist, r in self._glitter:
+                p.setOpacity(fade * (1.0 - k))
+                p.setBrush(QColor("#FFD60A" if r > 2.3 else "#E9D8FF"))
+                d = dist * _out_cubic(k) * 1.4
+                p.drawEllipse(QPointF(fx + d * math.cos(a), fy + d * math.sin(a)), r, r)
+            p.setOpacity(fade * (1.0 - k))
+            p.setBrush(QColor(233, 216, 255, 150))
+            p.drawEllipse(QPointF(fx, fy), 34 * _out_cubic(k) + 6, 30 * _out_cubic(k) + 6)
+            p.setOpacity(fade)
+        # The right folder appears, and the file pops out of it, all sorted.
+        show = _out_back(_seg(ms, 1900, 2300))
+        if show > 0.0:
+            folder = QRectF(fx - 62, ground - 70, 124, 78)
+            p.save()
+            p.translate(folder.center())
+            p.scale(show, show)
+            p.translate(-folder.center())
+            pop = _seg(ms, 2300, 2900)
+            if pop > 0.0:
+                cy = folder.top() + 20 - 70 * math.sin(pop * math.pi * 0.5) + 40 * _seg(ms, 3000, 3400)
+                p.save()
+                p.translate(folder.center().x(), cy)
+                p.scale(1.8, 1.8)
+                _draw_card(p, "#30D158", "PNG")
+                p.restore()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#0071E3"))
+            p.drawRoundedRect(QRectF(folder.left(), folder.top() - 12, 50, 22), 6, 6)
+            p.setBrush(QColor("#0A84FF"))
+            p.drawRoundedRect(folder, 10, 10)
+            p.setPen(QColor("#FFFFFF"))
+            p.setFont(_ui_font(14, bold=True))
+            p.drawText(folder, Qt.AlignmentFlag.AlignCenter, "Images")
+            p.restore()
+        k = _seg(ms, 2600, 2900)
+        if k > 0.0:
+            p.setOpacity(fade * k)
+            _draw_sparkles(p, [(fx - 80, ground - 120), (fx + 78, ground - 140)], 9.0 * math.sin(k * math.pi * 0.5))
+            self._bubble(p, "Ta-da! Sorted by magic.", cx + size * 0.4, base_y - 38, ("#B9A6FF", "#F6F2FF", "#3B2C8F"))
+        p.restore()
+
+    # ------------------------------------------------------------------
+    # The star beside Space Cadet: Sorty goes into orbit (Space theme)
+    # ------------------------------------------------------------------
+    def _draw_orbit(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        dark = _seg(ms, 0, 700)
+        p.setOpacity(fade * dark)
+        sky = QRadialGradient(QPointF(width * 0.7, height * 0.2), max(width, height) * 0.9)
+        sky.setColorAt(0.0, QColor("#3B2A7A"))
+        sky.setColorAt(0.55, QColor("#121735"))
+        sky.setColorAt(1.0, QColor("#070914"))
+        p.fillRect(QRectF(0, 0, width, height), sky)
+        # Stars rush past for a moment, then settle and twinkle.
+        warp = 1.0 - _seg(ms, 300, 1300)
+        p.setPen(Qt.PenStyle.NoPen)
+        center = QPointF(width / 2.0, height / 2.0)
+        for fx, fy, phase, r in self._stars:
+            pt = QPointF(fx * width, fy * height * 1.8)
+            if warp > 0.0:
+                streak = (pt - center) * (0.25 * warp)
+                p.setOpacity(fade * dark * 0.9)
+                p.setPen(QPen(QColor("#E8ECFF"), r * 0.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(pt, pt + streak)
+                p.setPen(Qt.PenStyle.NoPen)
+            twinkle = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(ms / 240.0 + phase))
+            p.setOpacity(fade * dark * twinkle)
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(pt, r * 0.8, r * 0.8)
+        # A purple planet with a ring rises in the middle.
+        grow = _out_back(_seg(ms, 600, 1300))
+        planet = QPointF(width / 2.0, height / 2.0 + 20)
+        pr = 70.0 * grow
+        orbit_rx, orbit_ry = 190.0, 62.0
+        lap = _seg(ms, 1100, 3600)
+        theta = -math.pi / 2.0 + lap * math.pi * 2.0 * 1.25
+        sorty_pos = QPointF(planet.x() + orbit_rx * math.cos(theta), planet.y() + orbit_ry * math.sin(theta))
+        behind = math.sin(theta) < 0.0
+        size = 64 * 1.2
+        p.setOpacity(fade * dark)
+        if pr > 0.0:
+            p.setPen(QPen(QColor(157, 140, 255, 150), 3.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(planet, orbit_rx * grow, orbit_ry * grow)
+        if lap > 0.0 and behind:
+            self._draw_orbiting_sorty(p, sorty_pos, size, ms)
+        if pr > 0.0:
+            glow = QRadialGradient(planet - QPointF(pr * 0.35, pr * 0.35), pr * 1.4)
+            glow.setColorAt(0.0, QColor("#9D8CFF"))
+            glow.setColorAt(1.0, QColor("#4A36B8"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(planet, pr, pr)
+            p.setBrush(QColor(255, 255, 255, 40))
+            p.drawEllipse(planet + QPointF(pr * 0.3, pr * 0.15), pr * 0.22, pr * 0.14)
+            p.drawEllipse(planet + QPointF(-pr * 0.25, pr * 0.45), pr * 0.15, pr * 0.09)
+        if lap > 0.0 and not behind:
+            self._draw_orbiting_sorty(p, sorty_pos, size, ms)
+        k = _seg(ms, 3500, 3800)
+        if k > 0.0:
+            p.setOpacity(fade * k)
+            text = "Welcome to orbit. Space theme unlocked!"
+            p.setFont(_ui_font(15, bold=True))
+            tw = QFontMetricsF(p.font()).horizontalAdvance(text) + 28
+            self._bubble(p, text, width / 2.0 - tw / 2.0, 40.0, ("#9D8CFF", "#F2EEFF", "#2B206E"))
+        p.restore()
+
+    def _draw_orbiting_sorty(self, p: QPainter, pos: QPointF, size: float, ms: float) -> None:
+        p.save()
+        p.translate(pos)
+        p.rotate(10.0 * math.sin(ms / 300.0))
+        p.translate(-size / 2.0, -size / 2.0)
         self._puppet.draw(p, size, happy=True, skin="rocket")
         p.restore()
 

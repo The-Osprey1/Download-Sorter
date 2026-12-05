@@ -1,8 +1,10 @@
-"""The first-run welcome: three short steps, then the Folders screen.
+"""The first-run welcome: two short steps, then the Folders screen.
 
 1. Sorty says hello and names the folder it keeps tidy (with a way to pick another).
-2. The folders already in Downloads, ticked, to keep using. Nothing is renamed or moved.
-3. You're all set: how many files are waiting for Tidy, and the optional Chrome helper.
+2. Set it up: what Sorty found and will do, in three lines. One click keeps the folders
+   already in Downloads, sorts new downloads, and shows where the loose files would go
+   (Tidy's review, so nothing moves before the person sees it). "Let me choose myself"
+   changes nothing.
 
 The sheet only asks; the caller applies the answers, so nothing changes on disk here.
 """
@@ -17,8 +19,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -35,8 +35,8 @@ QLabel#WelcomeBody { color: #A1A1A6; font-size: 13px; }
 QFrame#WelcomeBox { background-color: #232326; border: 1px solid #333336; border-radius: 10px; }
 QLabel#WelcomeBoxLabel { color: #A1A1A6; font-size: 12px; font-weight: 600; }
 QLabel#WelcomePath { color: #F5F5F7; font-weight: 600; }
-QListWidget#WelcomeList { background-color: #232326; border: 1px solid #333336; border-radius: 10px; padding: 4px; }
-QListWidget#WelcomeList::item { height: 32px; color: #F5F5F7; border-bottom: 1px solid #2C2C2E; }
+QLabel#WelcomeTick { color: #30D158; font-size: 15px; font-weight: 700; }
+QLabel#WelcomeLineTitle { color: #F5F5F7; font-size: 14px; font-weight: 600; }
 QPushButton#WelcomePrimary {
     background-color: #0A84FF; border: 1px solid #0A84FF; color: #FFFFFF;
     border-radius: 10px; padding: 10px 18px; font-size: 14px; font-weight: 600;
@@ -52,7 +52,7 @@ QPushButton#WelcomeLink {
 QPushButton#WelcomeLink:hover { color: #6CB4FF; }
 """
 
-STEPS = 3
+STEPS = 2
 
 
 class _Dots(QWidget):
@@ -81,7 +81,7 @@ class _Dots(QWidget):
 
 
 class WelcomeSheet(QDialog):
-    """Three steps for a first launch. Read the answers with :meth:`chosen_folders`."""
+    """Two steps for a first launch. Read the answers with :meth:`chosen_folders` and :attr:`wants_tidy`."""
 
     def __init__(
         self,
@@ -101,8 +101,12 @@ class WelcomeSheet(QDialog):
         self.resize(440, 560)
         self._change_folder = change_folder
         self._add_to_chrome = add_to_chrome
+        self._existing = list(existing)
+        self._waiting = int(waiting)
         self.wants_chrome = False
         self.folder_changed = False
+        self.set_up = False  # True after "Set it up"
+        self.wants_tidy = False  # show where the loose files would go, right after
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 20)
@@ -117,15 +121,14 @@ class WelcomeSheet(QDialog):
         self.primary.setCursor(Qt.CursorShape.PointingHandCursor)
         self.primary.clicked.connect(self._next)
         lay.addWidget(self.primary)
-        self.secondary = QPushButton("Skip", self)
+        self.secondary = QPushButton("Let me choose myself", self)
         self.secondary.setObjectName("WelcomeQuiet")
-        self.secondary.setToolTip("Don't use these folders. You can add them later from the + in Folders.")
-        self.secondary.clicked.connect(self._skip_folders)
+        self.secondary.setToolTip("Change nothing now. You can set folders up yourself on the Folders screen.")
+        self.secondary.clicked.connect(self._choose_myself)
         lay.addWidget(self.secondary)
 
         self.pages.addWidget(self._hello_page(watch_folder))
-        self.pages.addWidget(self._folders_page(existing))
-        self.pages.addWidget(self._done_page(waiting))
+        self.pages.addWidget(self._setup_page())
         self._show(0)
 
     # -- pages ---------------------------------------------------------
@@ -187,64 +190,71 @@ class WelcomeSheet(QDialog):
         col.addStretch(1)
         return page
 
-    def _folders_page(self, existing: list[tuple[str, str]]) -> QWidget:
-        if existing:
-            body = (
-                "These folders are already in Downloads. Ticked ones get new files of their kind. "
-                "Nothing is renamed or moved."
-            )
-        else:
-            body = (
-                "There are no folders in Downloads yet. I'll make each folder the first time a file needs it, "
-                "and you can add your own on the Folders screen."
-            )
-        page, col = self._page(2, "Keep your folders?" if existing else "Your folders", body)
-        self.folder_list = QListWidget(page)
-        self.folder_list.setObjectName("WelcomeList")
-        self.folder_list.setAccessibleName("Folders already in Downloads")
-        for label, key in existing:
-            item = QListWidgetItem(label)
-            item.setData(Qt.ItemDataRole.UserRole, key)
-            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked)
-            self.folder_list.addItem(item)
-        self.folder_list.itemChanged.connect(lambda _it: self._sync_buttons())
-        self.folder_list.setVisible(bool(existing))
-        col.addWidget(self.folder_list, 1)
-        if not existing:
-            col.addStretch(1)
-        return page
+    def _line(self, parent: QWidget, title: str, body: str) -> QWidget:
+        row = QWidget(parent)
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 4, 0, 4)
+        rl.setSpacing(10)
+        tick = QLabel("✓", row)
+        tick.setObjectName("WelcomeTick")
+        rl.addWidget(tick, 0, Qt.AlignmentFlag.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        t = QLabel(title, row)
+        t.setObjectName("WelcomeLineTitle")
+        t.setWordWrap(True)
+        b = QLabel(body, row)
+        b.setObjectName("WelcomeBody")
+        b.setWordWrap(True)
+        col.addWidget(t)
+        col.addWidget(b)
+        rl.addLayout(col, 1)
+        return row
 
-    def _done_page(self, waiting: int) -> QWidget:
-        if waiting:
-            files = f"{waiting} file{'s are' if waiting != 1 else ' is'}"
-            body = (
-                f"New downloads are sorted from now on. {files} already sitting in Downloads; "
-                "Tidy shows where each would go before anything moves."
+    def _setup_page(self) -> QWidget:
+        page, col = self._page(
+            2,
+            "I looked through your Downloads",
+            "Here is how I'll set things up. No folder is made and no file moves until you see where each one goes.",
+        )
+        box = QFrame(page)
+        box.setObjectName("WelcomeBox")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(14, 8, 14, 8)
+        bl.setSpacing(0)
+        self.lines: list[str] = []
+        n = len(self._existing)
+        if n:
+            names = [label for label, _key in self._existing]
+            shown = ", ".join(names[:3]) + (f" and {n - 3} more" if n > 3 else "")
+            title = "Keep your folder as it is" if n == 1 else f"Keep your {n} folders as they are"
+            self.lines.append(title)
+            bl.addWidget(self._line(box, title, f"{shown}. New files of the same kind go into them. Nothing inside moves."))
+        title = "Sort new downloads from now on"
+        self.lines.append(title)
+        bl.addWidget(
+            self._line(
+                box,
+                title,
+                "Each new file goes into a folder for its kind, like Documents or Images. "
+                "A folder is made the first time a file needs it.",
             )
-        else:
-            body = "New downloads are sorted from now on. Downloads is already tidy."
-        page, col = self._page(3, "You're all set", body)
+        )
+        if self._waiting:
+            files = f"{self._waiting} loose file{'s' if self._waiting != 1 else ''}"
+            title = f"Show where your {files} would go"
+            self.lines.append(title)
+            bl.addWidget(
+                self._line(box, title, "Next you see every file and the folder it would go to, and you can change any before it moves.")
+            )
+        col.addWidget(box)
         if self._add_to_chrome is not None:
-            box = QFrame(page)
-            box.setObjectName("WelcomeBox")
-            bl = QVBoxLayout(box)
-            bl.setContentsMargins(14, 12, 14, 12)
-            bl.setSpacing(4)
-            head = QLabel("Optional: add the Chrome helper", box)
-            head.setObjectName("WelcomePath")
-            text = QLabel("Right-click any link and pick a folder before it downloads.", box)
-            text.setObjectName("WelcomeBody")
-            text.setWordWrap(True)
-            chrome = QPushButton("Add to Chrome", box)
+            chrome = QPushButton("Also add the Chrome helper", page)
             chrome.setObjectName("WelcomeLink")
-            chrome.setToolTip("Set up the Chrome helper after this window closes")
+            chrome.setToolTip("Right-click any link and pick a folder before it downloads")
             chrome.setCursor(Qt.CursorShape.PointingHandCursor)
             chrome.clicked.connect(self._on_chrome)
-            bl.addWidget(head)
-            bl.addWidget(text)
-            bl.addWidget(chrome, 0, Qt.AlignmentFlag.AlignLeft)
-            col.addWidget(box)
+            col.addWidget(chrome, 0, Qt.AlignmentFlag.AlignLeft)
         col.addStretch(1)
         return page
 
@@ -253,13 +263,8 @@ class WelcomeSheet(QDialog):
         return self.pages.currentIndex()
 
     def chosen_folders(self) -> list[str]:
-        """The ticked existing folders (empty after Skip)."""
-        out = []
-        for i in range(self.folder_list.count()):
-            item = self.folder_list.item(i)
-            if item.checkState() == Qt.CheckState.Checked:
-                out.append(str(item.data(Qt.ItemDataRole.UserRole)))
-        return out
+        """The folders already in Downloads to keep using: all of them after Set it up, else none."""
+        return [key for _label, key in self._existing] if self.set_up and not self.folder_changed else []
 
     def _show(self, step: int) -> None:
         self.pages.setCurrentIndex(step)
@@ -269,31 +274,22 @@ class WelcomeSheet(QDialog):
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
-        step = self.step()
-        self.secondary.setVisible(step == 1 and self.folder_list.count() > 0)
-        if step == 0:
-            self.primary.setText("Continue")
-        elif step == 1:
-            n = len(self.chosen_folders())
-            if not self.folder_list.count():
-                self.primary.setText("Continue")
-            elif n == 0:
-                self.primary.setText("Don't use any")
-            else:
-                self.primary.setText("Use this folder" if n == 1 else f"Use these {n} folders")
-        else:
-            self.primary.setText("Open Folders")
+        last = self.step() >= STEPS - 1
+        self.secondary.setVisible(last)
+        self.primary.setText("Set it up" if last else "Continue")
 
     def _next(self) -> None:
         if self.step() >= STEPS - 1:
+            self.set_up = True
+            self.wants_tidy = self._waiting > 0
             self.accept()
             return
         self._show(self.step() + 1)
 
-    def _skip_folders(self) -> None:
-        for i in range(self.folder_list.count()):
-            self.folder_list.item(i).setCheckState(Qt.CheckState.Unchecked)
-        self._show(2)
+    def _choose_myself(self) -> None:
+        self.set_up = False
+        self.wants_tidy = False
+        self.accept()
 
     def _on_change_folder(self) -> None:
         if self._change_folder is None:
@@ -301,14 +297,15 @@ class WelcomeSheet(QDialog):
         chosen = self._change_folder()
         if chosen:
             self.lbl_folder.setText(chosen)
-            # The folders listed came from the old place; the Folders screen offers the new one's.
+            # What was found came from the old place; the Folders screen offers the new one's.
             self.folder_changed = True
-            self.folder_list.clear()
-            self.folder_list.hide()
 
     def _on_chrome(self) -> None:
         self.wants_chrome = True
-        self.accept()
+        btn = self.sender()
+        if isinstance(btn, QPushButton):
+            btn.setText("The Chrome helper is next")
+            btn.setEnabled(False)
 
 
 __all__ = ["WelcomeSheet"]
