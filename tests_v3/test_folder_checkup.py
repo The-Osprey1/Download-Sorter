@@ -1,0 +1,336 @@
+"""Folder checkup: the read-only checks behind the "Check my folders" button.
+
+Each SURE finding must rest on a fact the app can check, never make a folder the
+person didn't ask for, and remove a place to look. Guesses go to UNSURE (for
+Claude), and nothing here may touch the disk.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import time
+
+import pytest
+
+from download_sorter import checkup as ck
+from download_sorter import folder_designer as fd
+from download_sorter.cli import main as cli_main
+from download_sorter.config import Config
+
+pytestmark = pytest.mark.shipped_defaults
+
+NOW = time.time()
+OLD = NOW - 3600
+
+
+def _make(root: Path, rel: str, mtime: float = OLD) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def _tree(root: Path) -> list[tuple[str, float]]:
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            p = Path(dirpath) / name
+            out.append((str(p.relative_to(root)), p.stat().st_mtime))
+    return sorted(out)
+
+
+def _kinds(result: ck.CheckupResult) -> list[tuple[str, str]]:
+    return [(f.level, f.kind) for f in result.findings]
+
+
+def _one(result: ck.CheckupResult, kind: str) -> ck.Finding:
+    found = [f for f in result.findings if f.kind == kind]
+    assert len(found) == 1, [f.title for f in result.findings]
+    return found[0]
+
+
+def _with_projects(*names: str) -> Config:
+    cfg = Config()
+    for name in names:
+        cfg = fd.add_project(cfg, name, [name.lower()]).config
+    return cfg
+
+
+# --- names ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        ("Pictures", "Images"),
+        ("PDFs", "PDF"),
+        ("pdf", "PDF Files"),
+        ("Videos", "Movies"),
+        ("Installers", "Setup"),
+        ("3D Models", "3D models"),
+        ("Docs", "Documents"),
+        ("Images (2)", "images"),
+        ("Images - Copy", "Images"),
+    ],
+)
+def test_names_that_mean_the_same_have_one_key(a: str, b: str) -> None:
+    assert ck.name_key(a) == ck.name_key(b)
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [("Photos", "Images"), ("Screenshots", "Images"), ("Documents", "Downloads"), ("3D Printing", "3D Models"), ("Class", "Glass")],
+)
+def test_different_names_stay_different(a: str, b: str) -> None:
+    assert ck.name_key(a) != ck.name_key(b)
+
+
+# --- look-alike folders --------------------------------------------------------
+
+
+def test_look_alikes_with_the_same_kind_of_file_are_sure(tmp_path: Path) -> None:
+    for i in range(4):
+        _make(tmp_path, f"Pictures/holiday{i}.jpg")
+    _make(tmp_path, "Images/PNG/shot.png")
+    _make(tmp_path, "Images/PNG/shot2.png")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    f = _one(result, ck.COMBINE)
+    assert f.level == ck.SURE and f.can_apply
+    # Images is where the rules send pictures, so Pictures goes into it.
+    assert f.folders == ("Pictures", "Images")
+    assert f.count == 4
+    assert "pictures" in f.why
+
+
+def test_type_folders_must_hold_the_same_type(tmp_path: Path) -> None:
+    for i in range(3):
+        _make(tmp_path, f"PDFs/bill{i}.pdf")
+    _make(tmp_path, "Documents/PDF/manual.pdf")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    f = _one(result, ck.COMBINE)
+    assert f.folders == ("PDFs", "Documents\\PDF")
+    assert "PDF" in f.why
+
+
+def test_same_name_different_contents_is_only_a_question(tmp_path: Path) -> None:
+    _make(tmp_path, "Videos/clip.mp4")
+    _make(tmp_path, "Movies/script.pdf")
+    _make(tmp_path, "Movies/notes.docx")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    assert not result.sure
+    f = _one(result, ck.ASK_SAME_NAME)
+    assert f.level == ck.UNSURE and not f.can_apply
+
+
+def test_different_names_with_the_same_files_are_left_alone(tmp_path: Path) -> None:
+    """People keep Screenshots apart from Images on purpose: no suggestion either way."""
+    for i in range(3):
+        _make(tmp_path, f"Screenshots/s{i}.png")
+        _make(tmp_path, f"Images/i{i}.png")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    assert not [f for f in result.findings if f.kind in (ck.COMBINE, ck.ASK_SAME_NAME)]
+
+
+def test_projects_other_and_program_folders_are_never_combined(tmp_path: Path) -> None:
+    _make(tmp_path, "Projects/Images/a.png")
+    _make(tmp_path, "Images/b.png")
+    _make(tmp_path, "Other/c.png")
+    _make(tmp_path, "Tools/Images/.git")
+    _make(tmp_path, "Tools/Images/d.png")
+    (tmp_path / "Tools" / "Images" / ".git").unlink()
+    (tmp_path / "Tools" / "Images" / ".git").mkdir()
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    assert not [f for f in result.findings if f.kind == ck.COMBINE]
+
+
+# --- projects ------------------------------------------------------------------
+
+
+def test_scattered_project_files_are_gathered_where_the_rules_put_them(tmp_path: Path) -> None:
+    _make(tmp_path, "Projects/Lamp/lamp_shade.stl")
+    _make(tmp_path, "3D Models/STL/lamp_base.stl")
+    _make(tmp_path, "Images/PNG/lamp-render.png")
+    _make(tmp_path, "clamp_spec.pdf")  # "lamp" inside another word
+    _make(tmp_path, "My own stuff/lamp_idea.png")  # a folder of the person's own: not looked in
+    cfg = _with_projects("Lamp")
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    f = _one(result, ck.GATHER)
+    assert f.level == ck.SURE
+    assert sorted(f.files) == ["3D Models\\STL\\lamp_base.stl", "Images\\PNG\\lamp-render.png"]
+    assert all(d.lower().startswith("projects\\lamp") for d in f.dests)
+
+
+def test_quiet_projects_are_offered_for_done_and_busy_ones_are_not(tmp_path: Path) -> None:
+    _make(tmp_path, "Projects/Lamp/lamp.stl", NOW - 200 * 86400)
+    _make(tmp_path, "Projects/Desk/desk.stl", NOW - 10 * 86400)
+    cfg = _with_projects("Lamp", "Desk")
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    f = _one(result, ck.DONE)
+    assert f.project == "Lamp" and "200 days" in f.why
+    # A shorter wait catches both.
+    assert len([x for x in ck.run_checkup(tmp_path, cfg, now=NOW, quiet_days=5).findings if x.kind == ck.DONE]) == 2
+
+
+def test_a_project_already_done_is_not_offered_again(tmp_path: Path) -> None:
+    _make(tmp_path, "Projects/Lamp/lamp.stl", NOW - 200 * 86400)
+    cfg = _with_projects("Lamp")
+    cfg = fd.set_project_done(cfg, cfg.projects[0].folder, True).config
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    assert not [f for f in result.findings if f.kind == ck.DONE]
+
+
+def test_a_file_is_in_one_change_only_and_the_project_wins(tmp_path: Path) -> None:
+    for i in range(3):
+        _make(tmp_path, f"Pictures/holiday{i}.jpg")
+    _make(tmp_path, "Images/PNG/x.png")
+    _make(tmp_path, "lamp_photo.jpg")
+    _make(tmp_path, "Projects/Lamp/lamp.stl")
+    cfg = _with_projects("Lamp")
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    gathered = {p.lower() for f in result.findings if f.kind == ck.GATHER for p in f.files}
+    assert "lamp_photo.jpg" in gathered
+    for f in result.findings:
+        if f.kind in (ck.COMBINE, ck.LOOSE):
+            assert not gathered & {p.lower() for p in f.files}
+
+
+# --- loose files ---------------------------------------------------------------
+
+
+def test_loose_files_count_only_what_the_rules_place_and_what_has_settled(tmp_path: Path) -> None:
+    _make(tmp_path, "receipt.pdf")
+    _make(tmp_path, "song.mp3")
+    _make(tmp_path, "mystery.qqq")  # no rule knows it
+    _make(tmp_path, "fresh.pdf", NOW - 5)  # may still be saving
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    f = _one(result, ck.LOOSE)
+    assert sorted(f.files) == ["receipt.pdf", "song.mp3"]
+    assert len(f.dests) == len(f.files)
+
+
+# --- guesses and notes ---------------------------------------------------------
+
+
+def test_a_mixed_folder_inside_a_type_folder_is_a_question(tmp_path: Path) -> None:
+    _make(tmp_path, "3D Models/Kit/kit.stl")
+    _make(tmp_path, "3D Models/Kit/kit.png")
+    _make(tmp_path, "3D Models/Kit/kit.pdf")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    f = _one(result, ck.ASK_PROJECT_FOLDER)
+    assert f.level == ck.UNSURE and f.folders == ("3D Models\\Kit",)
+
+
+def test_empty_and_unnamed_folders_are_notes_only(tmp_path: Path) -> None:
+    (tmp_path / "Old stuff").mkdir()
+    _make(tmp_path, "New folder (2)/a.txt")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    assert _one(result, ck.EMPTY).level == ck.INFO
+    assert _one(result, ck.ODD_NAME).level == ck.INFO
+    assert not any(f.can_apply for f in result.info)
+
+
+def test_ask_claude_lists_only_what_the_checkup_is_unsure_about(tmp_path: Path) -> None:
+    _make(tmp_path, "receipt.pdf")
+    assert ck.claude_request(ck.run_checkup(tmp_path, Config(), now=NOW)) == ""
+    _make(tmp_path, "Videos/clip.mp4")
+    _make(tmp_path, "Movies/script.pdf")
+    _make(tmp_path, "New folder/a.txt")
+    text = ck.claude_request(ck.run_checkup(tmp_path, Config(), now=NOW))
+    assert "Movies and Videos sound alike" in text
+    assert "New folder has no real name" in text
+    assert "receipt" not in text
+    assert "approve" in text and "Don't make folders" in text
+
+
+# --- safety --------------------------------------------------------------------
+
+
+def _messy(root: Path) -> Config:
+    for i in range(4):
+        _make(root, f"Pictures/p{i}.jpg")
+    _make(root, "Images/PNG/a.png")
+    _make(root, "PDFs/a.pdf")
+    _make(root, "Documents/PDF/b.pdf")
+    _make(root, "Projects/Lamp/lamp.stl", NOW - 100 * 86400)
+    _make(root, "3D Models/STL/lamp_base.stl")
+    _make(root, "receipt.pdf")
+    _make(root, "Videos/v.mp4")
+    _make(root, "Movies/m.pdf")
+    (root / "Empty").mkdir()
+    return _with_projects("Lamp")
+
+
+def test_the_checkup_changes_nothing_on_disk(tmp_path: Path) -> None:
+    cfg = _messy(tmp_path)
+    before = _tree(tmp_path)
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    assert result.sure  # it did find things to do
+    assert _tree(tmp_path) == before
+
+
+def test_the_same_folders_always_give_the_same_findings(tmp_path: Path) -> None:
+    cfg = _messy(tmp_path)
+    first = ck.run_checkup(tmp_path, cfg, now=NOW).findings
+    second = ck.run_checkup(tmp_path, cfg, now=NOW).findings
+    assert first == second
+
+
+def test_sure_changes_only_use_folders_that_exist_or_were_asked_for(tmp_path: Path) -> None:
+    cfg = _messy(tmp_path)
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    project_folders = {p.folder.lower() for p in cfg.projects}
+    for f in result.sure:
+        if f.kind == ck.COMBINE:
+            assert (tmp_path / f.folders[1].replace("\\", "/")).is_dir()
+        elif f.kind in (ck.GATHER, ck.DONE):
+            assert f.folders[0].lower() in project_folders
+
+
+def test_order_is_sure_then_unsure_then_notes(tmp_path: Path) -> None:
+    cfg = _messy(tmp_path)
+    levels = [lvl for lvl, _ in _kinds(ck.run_checkup(tmp_path, cfg, now=NOW))]
+    assert levels == sorted(levels, key=[ck.SURE, ck.UNSURE, ck.INFO].index)
+
+
+def test_a_huge_folder_stops_early_and_says_so(tmp_path: Path) -> None:
+    for i in range(30):
+        _make(tmp_path, f"f{i}.pdf")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, max_files=10)
+    assert result.capped and result.files_seen == 10
+    assert "stopped early" in ck.summary_line(result)
+
+
+def test_cli_checkup_prints_findings_and_moves_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root = tmp_path / "Downloads"
+    _messy(root)
+    before = _tree(root)
+    code = cli_main(["--checkup", "--watch-dir", str(root), "--data-dir", str(tmp_path / "data")])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Nothing was moved" in out and "Combine Pictures into Images" in out
+    assert _tree(root) == before
+
+
+def test_claude_can_read_the_checkup_and_sees_what_it_should_look_at(app_paths) -> None:
+    from download_sorter import claude_connection as cc
+    from download_sorter.config import load_config, save_config
+
+    root = app_paths.downloads_dir
+    _make(root, "Videos/clip.mp4")
+    _make(root, "Movies/script.pdf")
+    for i in range(3):
+        _make(root, f"Pictures/p{i}.jpg")
+    _make(root, "Images/a.png")
+    cfg = load_config(app_paths)
+    cfg.claude_connection_enabled = True
+    save_config(cfg, app_paths)
+    backend = cc.Backend(app_paths, sender=lambda _c, _p, _t: None, sleep=lambda _s: None, wait_seconds=0)
+    assert any(t["name"] == "get_checkup" and t["annotations"]["readOnlyHint"] for t in cc.public_tools())
+    before = _tree(root)
+    out = cc.call_tool(backend, "get_checkup", {})["structuredContent"]
+    assert [r["title"] for r in out["for_you_to_look_at"]] == ["Movies and Videos sound alike"]
+    assert [r["kind"] for r in out["the_app_handles_these"]] == [ck.COMBINE]
+    assert "approves" in out["how_to_help"]
+    assert _tree(root) == before

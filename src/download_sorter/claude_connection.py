@@ -384,6 +384,38 @@ def _submit(backend: Backend, kind: str, args: dict[str, Any]) -> dict[str, Any]
     return _wait_for_answer(backend, str(resp["request_id"]), backend.wait_seconds)
 
 
+def tool_get_checkup(backend: Backend, _args: dict[str, Any]) -> dict[str, Any]:
+    """The folder checkup, read-only: what it is sure about and what it left for Claude."""
+    from download_sorter import checkup
+
+    cfg = backend.config()
+    root = _watch_root(backend, cfg)
+    result = checkup.run_checkup(root, cfg, guess_projects=True)
+
+    def row(f: checkup.Finding) -> dict[str, Any]:
+        out: dict[str, Any] = {"kind": f.kind, "title": f.title, "why": f.why}
+        if f.folders:
+            out["folders"] = list(f.folders)
+        if f.files:
+            out["files"] = list(f.files[:50])
+            if len(f.files) > 50:
+                out["more_files"] = len(f.files) - 50
+        return out
+
+    return {
+        "summary": checkup.summary_line(result),
+        "for_you_to_look_at": [row(f) for f in result.unsure],
+        "notes": [row(f) for f in result.info],
+        "the_app_handles_these": [row(f) for f in result.sure],
+        "how_to_help": (
+            "Look at 'for_you_to_look_at' (and folder names in 'notes'). Use list_files to see what is inside. "
+            "Suggest changes with propose_folder_changes or propose_moves; the person approves each one. "
+            "Leave 'the_app_handles_these' alone: the checkup already offers them. Never make a folder the "
+            "person didn't ask for."
+        ),
+    }
+
+
 def tool_propose_moves(backend: Backend, args: dict[str, Any]) -> dict[str, Any]:
     return _submit(backend, "moves", args)
 
@@ -585,6 +617,18 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}},
         "annotations": _READ_ONLY,
         "_run": tool_get_recent_activity,
+    },
+    {
+        "name": "get_checkup",
+        "title": "Folder checkup",
+        "description": (
+            "Download Sorter's folder checkup, read-only: changes it is sure about (it offers those itself) and "
+            "things it was not sure about and left for you, like folders with names that sound alike, folders "
+            "that might be projects, and folders with no real name. Start here when asked to tidy the folders."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": _READ_ONLY,
+        "_run": tool_get_checkup,
     },
     {
         "name": "propose_moves",
