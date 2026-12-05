@@ -334,3 +334,74 @@ def test_claude_can_read_the_checkup_and_sees_what_it_should_look_at(app_paths) 
     assert [r["kind"] for r in out["the_app_handles_these"]] == [ck.COMBINE]
     assert "approves" in out["how_to_help"]
     assert _tree(root) == before
+
+
+# --- lessons from a real Downloads folder (dry run, Dec 5) ---------------------
+
+
+def test_year_and_archive_folders_are_never_combined_with_current_ones(tmp_path: Path) -> None:
+    for i in range(3):
+        _make(tmp_path, f"3D Models/3D Printing/Models/part{i}.stl")
+        _make(tmp_path, f"3D Models/3D Printing/_Archive/2023/Models/old{i}.stl")
+        _make(tmp_path, f"3D Models/3D Printing/_Archive/2024/Archives/a{i}.zip")
+    _make(tmp_path, "Archives/ZIP/x.zip")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW)
+    assert not [f for f in result.findings if f.kind in (ck.COMBINE, ck.ASK_SAME_NAME)]
+
+
+def test_place_names_like_projects_are_not_look_alikes_or_projects(tmp_path: Path) -> None:
+    _make(tmp_path, "3D Models/Projects/Clock/bom.xlsx")
+    _make(tmp_path, "3D Models/Projects/Gate/gate.stl")
+    _make(tmp_path, "3D Models/Projects/Shuttle/guide.pdf")
+    _make(tmp_path, "3D Models/3D Printing/Projects/Lamp/lamp.stl")
+    _make(tmp_path, "3D Models/3D Printing/Projects/Lamp/lamp.pdf")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    assert not [f for f in result.findings if f.level != ck.INFO], [f.title for f in result.findings]
+
+
+def test_folders_deep_inside_the_persons_own_folders_are_left_alone(tmp_path: Path) -> None:
+    """A docs folder inside a code project is not a second Documents folder."""
+    _make(tmp_path, "Documents/a.pdf")
+    _make(tmp_path, "Code/FerroWave/docs/guide.md")
+    _make(tmp_path, "Code/FerroWave/docs/index.md")
+    _make(tmp_path, "Code/FerroWave/main.cpp")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    assert not [f for f in result.findings if f.kind == ck.COMBINE]
+
+
+def test_program_folders_are_not_asked_about_and_their_empty_folders_are_not_listed(tmp_path: Path) -> None:
+    (tmp_path / "Code" / "Flipper-IRDB-main" / ".git").mkdir(parents=True)
+    (tmp_path / "Code" / "Flipper-IRDB-main" / "Sub-GHz" / "Tesla").mkdir(parents=True)
+    _make(tmp_path, "Code/Flipper-IRDB-main/readme.md")
+    _make(tmp_path, "Code/main.py")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    assert not [f for f in result.findings if "Flipper" in f.title], [f.title for f in result.findings]
+
+
+def test_empty_folders_are_only_listed_near_the_top(tmp_path: Path) -> None:
+    (tmp_path / "3D Models" / "OBJ").mkdir(parents=True)
+    (tmp_path / "3D Models" / "Kit" / "Parts" / "Left").mkdir(parents=True)
+    _make(tmp_path, "3D Models/Kit/kit.stl")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    assert [f.folders for f in result.findings if f.kind == ck.EMPTY] == [("3D Models\\OBJ",)]
+
+
+def test_a_big_collection_is_not_called_one_project(tmp_path: Path) -> None:
+    for name in ("Clock", "Gate", "Helmet", "Rover"):
+        _make(tmp_path, f"3D Models/3D Printing/{name}/{name}.stl")
+        _make(tmp_path, f"3D Models/3D Printing/{name}/{name}.pdf")
+    _make(tmp_path, "3D Models/Cast in Steel/axe.stl")
+    _make(tmp_path, "3D Models/Cast in Steel/axe.png")
+    _make(tmp_path, "3D Models/Cast in Steel/axe.pdf")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    assert [f.folders for f in result.findings if f.kind == ck.ASK_PROJECT_FOLDER] == [("3D Models\\Cast in Steel",)]
+
+
+def test_a_folder_holding_only_empty_folders_is_listed_once(tmp_path: Path) -> None:
+    for sub in ("STEP", "Fusion 360", "SolidWorks"):
+        (tmp_path / "3D Models" / "CAD" / sub).mkdir(parents=True)
+    _make(tmp_path, "3D Models/STL/a.stl")
+    result = ck.run_checkup(tmp_path, Config(), now=NOW, guess_projects=False)
+    empty = [f for f in result.findings if f.kind == ck.EMPTY]
+    assert [f.folders for f in empty] == [("3D Models\\CAD",)]
+    assert "only empty folders" in empty[0].why

@@ -70,6 +70,23 @@ SETTLE_SECONDS = 120
 # Never read more than this many files, so a huge Downloads folder can't hang the check.
 MAX_FILES = 50_000
 MAX_DEPTH = 6
+# Look-alike folders, possible projects and empty folders are only looked for this
+# near the top of Downloads. Deeper folders are the person's own filing (year
+# folders, project parts, code), which the checkup must not reshuffle.
+TOP_DEPTH = 2
+# Folder names that describe a place rather than a kind of file, and folders kept
+# on purpose for old things: never combined, never called a project.
+_PLACE_WORDS = frozenset(
+    {
+        "project", "projects", "archive", "_archive", "old", "backup", "backups",
+        "misc", "other", "stuff", "files", "file", "new", "temp", "tmp", "done", "finished",
+        "keep", "saved", "unsorted", "inbox", "sort", "to sort",
+    }
+)
+_YEAR = re.compile(r"^(19|20)\d{2}$")
+# A folder with more folders than this inside is a collection, not one project.
+PROJECT_MAX_CHILDREN = 3
+
 # At most this many new-project guesses go to Claude.
 MAX_PROJECT_GUESSES = 5
 
@@ -326,6 +343,15 @@ def _scan(root: Path, max_files: int) -> tuple[dict[str, _Folder], int, bool]:
     return folders, files_seen, capped
 
 
+def _inside_bundle(folders: dict[str, _Folder], rel: str) -> bool:
+    parts = _norm(rel).split("\\")
+    for i in range(1, len(parts)):
+        f = folders.get("\\".join(parts[:i]))
+        if f is not None and f.bundle:
+            return True
+    return False
+
+
 def _files_under(folders: dict[str, _Folder], rel: str) -> list[str]:
     out: list[str] = []
     for key, f in folders.items():
@@ -350,6 +376,16 @@ def _main_ext(f: _Folder) -> tuple[str, float]:
 
 
 # --- the checks ----------------------------------------------------------------
+
+
+def _is_place_name(name: str) -> bool:
+    low = str(name or "").strip().lower()
+    return low in _PLACE_WORDS or low.lstrip("_") in _PLACE_WORDS or bool(_YEAR.match(low))
+
+
+def _in_kept_place(rel: str) -> bool:
+    """True when any folder on the way (or the folder itself) is an archive, a year or the like."""
+    return any(_is_place_name(part) for part in _norm(rel).split("\\"))
 
 
 def _reserved(rel: str, cfg: Config) -> bool:
@@ -419,7 +455,9 @@ def _check_look_alikes(folders: dict[str, _Folder], cfg: Config) -> list[Finding
     """Folders whose names mean the same thing. SURE when they also hold the same kind of file."""
     groups: dict[str, list[_Folder]] = {}
     for rel, f in folders.items():
-        if _reserved(rel, cfg) or f.bundle:
+        if _reserved(rel, cfg) or f.bundle or f.depth > TOP_DEPTH or _in_kept_place(rel):
+            continue
+        if _inside_bundle(folders, rel):
             continue
         key = name_key(_leaf(rel))
         if key and not _ODD_NAMES.match(_leaf(rel)):
@@ -598,13 +636,15 @@ def _check_project_like(folders: dict[str, _Folder], cfg: Config) -> list[Findin
     for rel, f in folders.items():
         if not rel or "\\" not in rel or _reserved(rel, cfg):
             continue
-        if rel.lower() in typed:
-            continue  # a folder the settings sort into
+        if rel.lower() in typed or f.depth != TOP_DEPTH or f.bundle:
+            continue  # a folder the settings sort into, too deep, or a program folder
+        if _is_place_name(_leaf(rel)) or len(f.children) > PROJECT_MAX_CHILDREN:
+            continue  # "Projects", "_Archive", or a big collection of its own
         parent = rel.rsplit("\\", 1)[0]
         if parent.lower() not in typed:
             continue
         kinds = [k for k in f.kinds if k != "?"]
-        if f.bundle or (f.total >= 3 and len(kinds) >= 2):
+        if f.total >= 3 and len(kinds) >= 2:
             out.append(
                 Finding(
                     ASK_PROJECT_FOLDER,
@@ -657,11 +697,14 @@ def _inside(root: Path, path: Path) -> bool:
 def _check_info(folders: dict[str, _Folder], cfg: Config) -> list[Finding]:
     out: list[Finding] = []
     for rel, f in sorted(folders.items(), key=lambda kv: kv[0].lower()):
-        if not rel or _reserved(rel, cfg) or f.bundle:
+        if not rel or _reserved(rel, cfg) or f.bundle or f.depth > TOP_DEPTH or _inside_bundle(folders, rel):
             continue
         leaf = _leaf(rel)
-        if f.total == 0 and not f.children:
-            out.append(Finding(EMPTY, INFO, f"{_crumb(rel)} is empty", "Remove it yourself if you don't need it.", folders=(rel,)))
+        parent = folders.get(rel.rsplit("\\", 1)[0] if "\\" in rel else "")
+        if f.total == 0 and parent is not None and (parent.total > 0 or not parent.rel):
+            # The highest folder with no files anywhere inside (its empty subfolders count with it).
+            why = "No files inside" + (", only empty folders." if f.children else ".") + " Remove it yourself if you don't need it."
+            out.append(Finding(EMPTY, INFO, f"{_crumb(rel)} is empty", why, folders=(rel,)))
         elif _ODD_NAMES.match(leaf):
             out.append(
                 Finding(
