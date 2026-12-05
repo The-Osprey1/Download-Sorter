@@ -687,7 +687,9 @@ def test_new_install_sorts_nothing_until_the_welcome_steps_are_done(app_paths: A
         cfg = copy.deepcopy(svc.config)
         cfg.tutorial_completed = True
         svc.update_config(cfg)
-        assert _wait_for(lambda: not existing.exists() and not arriving.exists())
+        # Generous: on a busy laptop a virus scanner can hold a new file for a few
+        # seconds, and the app waits and retries rather than moving a file in use.
+        assert _wait_for(lambda: not existing.exists() and not arriving.exists(), timeout=30.0)
         assert svc.db.stats()["active_moves"] == 2
     finally:
         svc.stop(timeout=2.0)

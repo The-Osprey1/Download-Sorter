@@ -232,7 +232,8 @@ def test_settings_search_finds_the_new_switches(v3_qapp, app_paths: AppPaths, mo
         win.show()
         v3_qapp.processEvents()
         hello = match_settings(win._settings_search_entries(), "hello")
-        assert hello and hello[0].section == "general"
+        # Any hello row in General counts: another setting may mention "hello" too.
+        assert any(e.section == "general" and "hello" in e.title.lower() for e in hello), hello
         projects = match_settings(win._settings_search_entries(), "project")
         assert any(e.section == "rules" for e in projects)
     finally:

@@ -92,9 +92,14 @@ class RecentChangesPanel(QWidget):
         btn_row.addStretch(1)
         col.addLayout(btn_row)
         row.addWidget(detail, 5)
-        self.empty = QLabel("No changes yet.", self)
+        self.empty = QLabel(
+            "Nothing sorted yet.\nEach time files are moved, the change shows up here with an Undo button.",
+            self,
+        )
         self.empty.setObjectName("MutedText")
-        col.addWidget(self.empty)
+        self.empty.setWordWrap(True)
+        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        col.addWidget(self.empty, 1)
         self._show(-1)
 
     def set_changes(self, changes: list[RecentChange]) -> None:
@@ -148,6 +153,8 @@ class RecentChangesPanel(QWidget):
         for w in (self.headline, self.section, self.table, self.undo_btn, self.note):
             w.setVisible(has)
         self.empty.setVisible(not has)
+        # With no changes at all, the empty list goes too, so the note sits in the middle.
+        self.list.setVisible(bool(self._changes))
         if ch is None:
             return
         self.headline.setText(headline(ch))

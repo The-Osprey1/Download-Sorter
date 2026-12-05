@@ -33,6 +33,7 @@ from download_sorter.architecture import (
 )
 from download_sorter.config import (
     DEFAULT_CATEGORY_MAP,
+    REPAIR_CAD_INSIDE_3D_MODELS,
     DEFAULT_TYPE_SUBFOLDERS,
     REPAIR_LOST_SUBFOLDERS,
     REPAIR_NEW_TYPES,
@@ -62,8 +63,17 @@ def needs_new_types_repair(cfg: Config) -> bool:
     return REPAIR_NEW_TYPES not in cfg.repairs_done
 
 
+def needs_cad_repair(cfg: Config) -> bool:
+    return REPAIR_CAD_INSIDE_3D_MODELS not in cfg.repairs_done
+
+
 def needs_any_repair(cfg: Config) -> bool:
-    return needs_type_subfolder_repair(cfg) or needs_own_type_folder_repair(cfg) or needs_new_types_repair(cfg)
+    return (
+        needs_type_subfolder_repair(cfg)
+        or needs_own_type_folder_repair(cfg)
+        or needs_new_types_repair(cfg)
+        or needs_cad_repair(cfg)
+    )
 
 
 def needs_own_type_folder_repair(cfg: Config) -> bool:
@@ -259,14 +269,77 @@ def add_new_types(cfg: Config) -> tuple[Config, list[str]]:
     return fixed, added
 
 
+def put_cad_inside_3d_models(
+    cfg: Config,
+    has_files: Callable[[str], bool] | None = None,
+) -> tuple[Config, list[str]]:
+    """Fold an unused ``3D Models\\CAD`` into ``3D Models``. Settings only; runs once.
+
+    4.0.0-rc.2 made new setups keep CAD types straight inside 3D Models
+    (``3D Models\\STEP``, ``3D Models\\Fusion 360``). Setups saved before that kept
+    ``3D Models\\CAD\\STEP`` and friends, so the Folders screen showed an empty CAD
+    tree next to the person's real STEP, Fusion 360 and SolidWorks folders.
+
+    Each folder inside CAD joins the 3D Models folder of the same name (or moves up
+    into 3D Models when there is none), and CAD itself is dropped from the settings.
+    Nothing happens when CAD (or anything inside it) holds files (``has_files(path)``),
+    or sorts by name or website: then the person uses it. No file or folder on disk is
+    touched. Returns the new settings and the paths that were folded.
+    """
+    out = copy.deepcopy(cfg)
+    if REPAIR_CAD_INSIDE_3D_MODELS not in out.repairs_done:
+        out.repairs_done.append(REPAIR_CAD_INSIDE_3D_MODELS)
+    if not needs_cad_repair(cfg) or not (isinstance(cfg.architecture, dict) and cfg.architecture.get("nodes")):
+        return out, []
+    arch = architecture_from_config(cfg)
+    models = next((n for n in arch.nodes_in_tier(1) if _plain(n.name) == _plain("3D Models")), None)
+    if models is None:
+        return out, []
+    cad = next((c for c in arch.children_of(models.id) if _plain(c.name) == "cad"), None)
+    if cad is None or cad.keywords or cad.domains:
+        return out, []
+    subtree = [cad, *(n for n in arch.nodes if arch.is_descendant_of(n.id, cad.id))]
+    if any(n.keywords or n.domains for n in subtree):
+        return out, []
+    if has_files is not None and any(has_files(arch.node_relative_path(n.id)) for n in subtree):
+        return out, []
+    folded: list[str] = []
+    for child in list(arch.children_of(cad.id)):
+        path = arch.node_relative_path(child.id)
+        twin = next(
+            (c for c in arch.children_of(models.id) if c.id != cad.id and _plain(c.name) == _plain(child.name)),
+            None,
+        )
+        if twin is None:
+            if not arch.reparent_node(child.id, models.id):
+                return out, []
+        else:
+            if arch.children_of(child.id):
+                return out, []  # a deeper tree: leave it for the person to sort out
+            twin.extensions = list(dict.fromkeys([*twin.extensions, *child.extensions]))
+            arch.remove_node(child.id)
+        folded.append(path)
+    # Types listed on CAD itself go to whichever folder already takes them, or to 3D Models.
+    for ext in cad.extensions:
+        if not any(n.id != cad.id and ext in n.extensions for n in arch.nodes):
+            models.extensions.append(ext)
+    folded.append(arch.node_relative_path(cad.id))
+    arch.remove_node(cad.id)
+    fixed = apply_architecture_to_config(arch, out)
+    fixed.repairs_done = list(out.repairs_done)
+    return fixed, folded
+
+
 __all__ = [
     "RestoredFolder",
     "add_new_types",
     "needs_any_repair",
+    "needs_cad_repair",
     "needs_new_types_repair",
     "needs_own_type_folder_repair",
     "needs_type_subfolder_repair",
     "prefer_own_type_folders",
+    "put_cad_inside_3d_models",
     "restore_type_subfolders",
     "use_own_type_folders",
 ]

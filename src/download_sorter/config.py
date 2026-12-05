@@ -380,11 +380,15 @@ REPAIR_OWN_TYPE_FOLDERS = "own-type-folders-1"
 REPAIR_LOST_SUBFOLDERS = "type-subfolders-2"
 # File types added to the built-in list after a setup was saved.
 REPAIR_NEW_TYPES = "new-types-1"
+# 4.0.0-rc.2 put CAD types straight inside 3D Models (3D Models\\STEP), but only for
+# new setups. Older ones kept an empty 3D Models\\CAD next to the real type folders.
+REPAIR_CAD_INSIDE_3D_MODELS = "cad-inside-3d-models-1"
 KNOWN_REPAIRS: tuple[str, ...] = (
     REPAIR_TYPE_SUBFOLDERS,
     REPAIR_OWN_TYPE_FOLDERS,
     REPAIR_LOST_SUBFOLDERS,
     REPAIR_NEW_TYPES,
+    REPAIR_CAD_INSIDE_3D_MODELS,
 )
 # Types the built-in list gained between 3.0 and 4.0. Fixed on purpose: a type that is
 # missing from a saved setup but not listed here was taken off by the person.
