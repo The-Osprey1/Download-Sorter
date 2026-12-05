@@ -73,7 +73,7 @@ def test_the_folder_sentence_is_plain_words_with_a_change_link() -> None:
     assert empty.startswith("Only files you put here yourself.") and 'href="start"' in empty
 
 
-def test_folders_inside_are_folder_icons_and_handled_rows_fold(window, v3_qapp) -> None:  # noqa: ANN001
+def test_folders_inside_are_folder_icons_and_the_list_is_only_folders(window, v3_qapp) -> None:  # noqa: ANN001
     from PySide6.QtWidgets import QToolButton
 
     tab = window.folders_tab
@@ -83,11 +83,8 @@ def test_folders_inside_are_folder_icons_and_handled_rows_fold(window, v3_qapp) 
     v3_qapp.processEvents()
     tiles = [t for t in tab.page_folder.sub_host.findChildren(QToolButton) if t.objectName() == "SubTile"]
     assert [t.accessibleName() for t in tiles] == ["Math"]
-    # Everything else, Duplicates and Waiting sit under one folded row.
-    assert not tab.handled_box.isVisibleTo(tab)
-    tab.btn_handled.click()
-    assert tab.handled_box.isVisibleTo(tab)
-    assert tab.row_other.isVisibleTo(tab)
+    # No "Handled for you" box: the list holds only folders.
+    assert not hasattr(tab, "btn_handled") and not hasattr(tab, "handled_box")
 
 
 def test_activity_groups_changes_by_day(v3_qapp) -> None:  # noqa: ANN001

@@ -12,12 +12,14 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
     QPushButton,
+    QRadioButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -159,6 +161,28 @@ class RulesPage(QWidget):
         rl.addLayout(self.rule_rows)
         lay.addWidget(self.rule_card)
 
+        # Files no folder asks for: a choice, so it lives here rather than in the folder list.
+        self.else_card, el = self._card()
+        t3 = QLabel("Files no folder asks for", self.else_card)
+        t3.setObjectName("RulesHead")
+        s3 = QLabel("When no project, rule or folder wants a file, this decides where it goes.", self.else_card)
+        s3.setObjectName("RulesSub")
+        s3.setWordWrap(True)
+        el.addWidget(t3)
+        el.addWidget(s3)
+        self.r_other = QRadioButton("Put them in an “Other” folder", self.else_card)
+        self.r_other.setToolTip("Files no folder asks for go into a folder called Other")
+        self.r_leave = QRadioButton("Leave them in Downloads", self.else_card)
+        self.r_leave.setToolTip("Files no folder asks for stay where they are")
+        self._else_group = QButtonGroup(self)
+        self._else_group.addButton(self.r_other)
+        self._else_group.addButton(self.r_leave)
+        el.addWidget(self.r_other)
+        el.addWidget(self.r_leave)
+        self.r_other.toggled.connect(lambda on: on and self._set_fallback("other"))
+        self.r_leave.toggled.connect(lambda on: on and self._set_fallback("leave"))
+        lay.addWidget(self.else_card)
+
         foot = QLabel("Deleting a rule or project never moves files back. Use Undo in Activity for that.", self)
         foot.setObjectName("RulesSub")
         foot.setWordWrap(True)
@@ -208,6 +232,12 @@ class RulesPage(QWidget):
     # ------------------------------------------------------------------
     def refresh(self) -> None:
         cfg = self._get_config()
+        for b in (self.r_other, self.r_leave):
+            b.blockSignals(True)
+        self.r_other.setChecked(cfg.fallback_mode == "other")
+        self.r_leave.setChecked(cfg.fallback_mode == "leave")
+        for b in (self.r_other, self.r_leave):
+            b.blockSignals(False)
         _clear(self.proj_rows)
         _clear(self.rule_rows)
         if not cfg.projects:
@@ -244,6 +274,13 @@ class RulesPage(QWidget):
             delete.clicked.connect(lambda _c=False, rid=r.id: self._delete_rule(rid))
             buttons.append(delete)
             self.rule_rows.addWidget(self._row(self.rule_card, fixes.rule_sentence(r), note, buttons))
+
+    def _set_fallback(self, mode: str) -> None:
+        cfg = copy.deepcopy(self._get_config())
+        if cfg.fallback_mode == mode:
+            return
+        cfg.fallback_mode = mode
+        self._commit(cfg, "Files no folder asks for: " + ("put in “Other”" if mode == "other" else "left in Downloads"))
 
     # -- projects
     def _toggle_form(self) -> None:

@@ -37,11 +37,16 @@ def _tree_paths(tab) -> list[str]:  # noqa: ANN001
 
 
 def test_folders_is_the_first_tab_and_lists_folders(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    (app_paths.downloads_dir / "Documents").mkdir()
     win, svc = _window(app_paths, v3_qapp)
     try:
         assert win.tabs.widget(0) is win.folders_tab
         assert win.tabs.tabText(0) == "Folders"
-        assert "Documents" in _tree_paths(win.folders_tab)
+        win.folders_tab.scan_disk()
+        v3_qapp.processEvents()
+        paths = _tree_paths(win.folders_tab)
+        # The list mirrors Downloads: Documents is there, Images isn't made yet.
+        assert "Documents" in paths and "Images" not in paths
         # The v3 screens are gone for good.
         assert not hasattr(win, "flow_tab") and not hasattr(win, "arch_tab")
     finally:
@@ -75,6 +80,7 @@ def test_selecting_a_folder_shows_its_sentence_and_preview(app_paths: AppPaths, 
 
 
 def test_edits_commit_and_undo(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    (app_paths.downloads_dir / "School").mkdir()
     win, svc = _window(app_paths, v3_qapp)
     tab = win.folders_tab
     try:
@@ -127,6 +133,7 @@ def test_rename_moves_files_on_disk_and_undo_puts_them_back(app_paths: AppPaths,
 
 
 def test_drag_rules_refuse_loops(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    (app_paths.downloads_dir / "Documents").mkdir()
     win, svc = _window(app_paths, v3_qapp)
     tab = win.folders_tab
     try:
@@ -142,21 +149,44 @@ def test_drag_rules_refuse_loops(app_paths: AppPaths, v3_qapp) -> None:  # noqa:
         svc.stop(timeout=1.0)
 
 
-def test_handled_for_you_pages(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
-    from download_sorter.ui.folders.folders_tab import PAGE_OTHER, PAGE_WAITING
+def test_duplicates_and_other_are_folder_rows_and_waiting_is_in_the_tray(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    import time
 
+    from download_sorter.ui.folders.folders_tab import PAGE_DUPES, PAGE_OTHER, PAGE_WAITING, ROLE_PAGE
+
+    (app_paths.downloads_dir / "Duplicates").mkdir()
+    (app_paths.downloads_dir / "Other").mkdir()
     win, svc = _window(app_paths, v3_qapp)
     tab = win.folders_tab
     try:
-        tab.show_page(PAGE_OTHER)
+        assert not hasattr(tab, "btn_handled")  # no "Handled for you" box any more
+        tab.scan_disk()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and tab._page_row(PAGE_DUPES) is None:
+            v3_qapp.processEvents()
+        dupes, other = tab._page_row(PAGE_DUPES), tab._page_row(PAGE_OTHER)
+        assert dupes is not None and dupes.text(0) == "Duplicates"
+        assert other is not None and other.text(0) == "Other"
+        # Clicking a row opens its page and keeps the row picked.
+        tab.tree.setCurrentItem(other)
         v3_qapp.processEvents()
+        assert tab._page == PAGE_OTHER and tab.tree.currentItem() is other
+        assert other.data(0, ROLE_PAGE) == PAGE_OTHER
         tab.page_other.r_leave.setChecked(True)
         assert svc.config.fallback_mode == "leave"
         tab.page_other.r_other.setChecked(True)
         assert svc.config.fallback_mode == "other"
-        tab.show_page(PAGE_WAITING)
+        # The same choice is in Settings › Rules.
+        win.rules_page.refresh()
+        win.rules_page.r_leave.setChecked(True)
+        assert svc.config.fallback_mode == "leave"
+        # Files waiting for the slicer are shown where they are: in Downloads.
+        tab._waiting = [app_paths.downloads_dir / "benchy.3mf"]
+        tab._refresh_handled_rows()
+        assert tab.btn_waiting.text() == "1 waiting for your slicer" and not tab.btn_waiting.isHidden()
+        tab.btn_waiting.click()
         v3_qapp.processEvents()
-        assert tab.row_wait.isChecked()
+        assert tab._page == PAGE_WAITING
     finally:
         win.close()
         svc.stop(timeout=1.0)
