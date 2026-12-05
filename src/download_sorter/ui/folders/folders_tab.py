@@ -66,6 +66,7 @@ from download_sorter import folder_designer as fd
 from download_sorter.config import Config
 from download_sorter.fs_ops import DUPLICATES_DIR
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
+from download_sorter.sorty_skins import tester_egg
 from download_sorter.ui.motion import animations_enabled, crossfade_stacked_widget, fade_in, make_vector_icon
 from download_sorter.ui.settings_widgets import MacToggle
 from download_sorter.ui.workers import run_async
@@ -2359,7 +2360,7 @@ class FoldersTab(QWidget):
     tidy_plan_requested = Signal(object)  # {file path: folder} checked in the Tidy review
     refile_requested = Signal(object, str, str)  # ([paths], folder, original folder)
     recycle_requested = Signal(object)  # [paths] in Downloads to send to the Recycle Bin, after a question
-    easter_egg = Signal(str)  # a hidden word typed in the tester: "benchy" or "senpai"
+    easter_egg = Signal(str)  # a hidden word typed in the tester (see sorty_skins.tester_egg)
     _scan_ready = Signal(object)
 
     def __init__(
@@ -3537,8 +3538,9 @@ class FoldersTab(QWidget):
 
     def _on_tester(self, text: str) -> None:
         text = text.strip()
-        if text.lower() in ("benchy", "senpai"):
-            self.easter_egg.emit(text.lower())
+        egg = tester_egg(text)
+        if egg:
+            self.easter_egg.emit(egg)
         self._apply_search()
         self._sync_drag_tip()
         if not text or not self._looks_like_file(text):

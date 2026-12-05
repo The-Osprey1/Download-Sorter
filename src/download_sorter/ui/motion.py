@@ -889,7 +889,7 @@ class CollapsibleRibbonBtn(InteractiveRibbonBtn):
 _SORTY_SKIN = "classic"
 _LIVE_SORTIES: weakref.WeakSet[SortyMascotWidget] = weakref.WeakSet()
 # Looks that keep Sorty's reading glasses on in the resting pose.
-_SKINS_WITH_GLASSES = ("classic", "captain")
+_SKINS_WITH_GLASSES = ("classic", "captain", "wizard")
 
 
 def sorty_skin() -> str:
@@ -992,6 +992,88 @@ def _draw_space_helmet(p: QPainter) -> None:
     p.drawRoundedRect(QRectF(13, 57.5, 38, 5), 2.5, 2.5)
 
 
+def _draw_snow_beanie(p: QPainter) -> None:
+    """Snow Day: a red knit beanie with a white cuff and a fluffy pom-pom."""
+    dome = QPainterPath()
+    dome.moveTo(17, 13.5)
+    dome.quadTo(17, 3.5, 32, 3.2)
+    dome.quadTo(47, 3.5, 47, 13.5)
+    dome.closeSubpath()
+    p.setPen(_round_pen("#A3121F", 1.0))
+    p.setBrush(QColor("#E5484D"))
+    p.drawPath(dome)
+    # Knit ribs.
+    p.setPen(_round_pen("#C42A35", 1.0))
+    for x in (24.0, 32.0, 40.0):
+        p.drawLine(QPointF(x, 6.0 if x == 32.0 else 7.0), QPointF(x, 11.5))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#F5F5F7"))
+    p.drawRoundedRect(QRectF(15.5, 11.0, 33.0, 5.0), 2.4, 2.4)
+    p.drawEllipse(QPointF(32.0, 3.0), 3.0, 3.0)
+
+
+def _draw_snow_scarf(p: QPainter) -> None:
+    """Snow Day: a striped scarf wrapped along the bottom, one end hanging down."""
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#E5484D"))
+    p.drawRoundedRect(QRectF(8.8, 48.5, 46.4, 5.5), 2.5, 2.5)
+    tail = QPainterPath()
+    tail.moveTo(42, 50)
+    tail.lineTo(48, 50)
+    tail.lineTo(50.5, 62.5)
+    tail.lineTo(45, 63)
+    tail.closeSubpath()
+    p.drawPath(tail)
+    p.setBrush(QColor("#F5F5F7"))
+    for x in (16.0, 24.0, 34.0):
+        p.drawRect(QRectF(x, 48.5, 3.0, 5.5))
+    p.drawRect(QRectF(46.0, 56.0, 4.3, 2.2))
+    p.setPen(_round_pen("#F5F5F7", 1.0))
+    for x in (46.0, 48.0, 50.0):
+        p.drawLine(QPointF(x - 0.4, 63.0), QPointF(x - 0.2, 63.8))
+
+
+def _draw_wizard_hat(p: QPainter) -> None:
+    """Sorty the Wise: a tall, slightly bent purple wizard hat with a gold star."""
+    cone = QPainterPath()
+    cone.moveTo(16.5, 16.5)
+    cone.quadTo(26, 10, 29.5, 1.5)
+    cone.quadTo(36, -0.5, 41.5, 2.5)
+    cone.quadTo(37.5, 5.5, 38.5, 9.5)
+    cone.quadTo(42, 14, 47.5, 16.5)
+    cone.closeSubpath()
+    p.setPen(_round_pen("#21185E", 1.0))
+    p.setBrush(QColor("#4B3BB5"))
+    p.drawPath(cone)
+    # The brim, and a band just above it.
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#2B206E"))
+    p.drawEllipse(QPointF(32.0, 16.8), 20.0, 3.4)
+    p.setBrush(QColor("#FFD60A"))
+    band = QPainterPath()
+    band.moveTo(19.5, 14.2)
+    band.quadTo(32, 16.6, 44.5, 14.2)
+    band.lineTo(46.0, 15.6)
+    band.quadTo(32, 18.0, 18.0, 15.6)
+    band.closeSubpath()
+    p.drawPath(band)
+    # A five-point gold star and two specks of glitter.
+    star = QPainterPath()
+    cx, cy, ro, ri = 31.0, 8.8, 3.6, 1.5
+    for i in range(10):
+        r = ro if i % 2 == 0 else ri
+        a = -math.pi / 2.0 + i * math.pi / 5.0
+        pt = QPointF(cx + r * math.cos(a), cy + r * math.sin(a))
+        if i == 0:
+            star.moveTo(pt)
+        else:
+            star.lineTo(pt)
+    star.closeSubpath()
+    p.drawPath(star)
+    p.drawEllipse(QPointF(37.0, 11.5), 1.0, 1.0)
+    p.drawEllipse(QPointF(25.0, 12.5), 0.8, 0.8)
+
+
 def _draw_skin_behind(p: QPainter, skin_id: str) -> None:
     """Parts of a look that sit behind Sorty's body (the Stunt Star cape)."""
     if skin_id != "stunt":
@@ -1060,6 +1142,12 @@ def _draw_skin_front(p: QPainter, skin_id: str, *, party_mode: bool) -> None:
         _draw_night_cap(p)
     elif skin_id == "rocket" and not party_mode:
         _draw_space_helmet(p)
+    elif skin_id == "snow":
+        _draw_snow_scarf(p)
+        if not party_mode:
+            _draw_snow_beanie(p)
+    elif skin_id == "wizard" and not party_mode:
+        _draw_wizard_hat(p)
     elif skin_id == "school":
         collar = QPainterPath()
         collar.moveTo(8.8, 43)

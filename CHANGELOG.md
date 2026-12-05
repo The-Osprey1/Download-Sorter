@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Quieter rows.** File counts show only on the row you point at or have open, and the drag tip shows once.
 - **A folder of your own reads as yours:** "Only files you put here yourself", with a "Sort files here too" button.
 - **A one-screen setup on first run.** Sorty says what it found and what it will do; "Set it up" keeps your folders and opens Tidy's review, so nothing moves until you agree.
+- **Two new Easter eggs and a secret look.** Type "let it snow" or "abracadabra" in the Folders search box to meet Snow Day and Sorty the Wise. After finding Space Cadet, a star on its Customization card unlocks a Space appearance in Settings › General › Appearance.
 - **The opening animation plays slower** (about 3.7 seconds instead of 2), so you can see Sorty's hello. A click or any key still skips it.
 - **Still in Downloads says the same number as Tidy**, for example "8 to tidy, 2 staying".
 - **Activity before anything is sorted** shows a short note in the middle instead of an empty list.

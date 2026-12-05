@@ -17,7 +17,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -109,7 +109,7 @@ from download_sorter.ui.motion import (
     set_sorty_skin,
     slide_toggle,
 )
-from download_sorter.sorty_skins import EGGS, Skin, skin_for_egg
+from download_sorter.sorty_skins import ALL_EGGS, STAR_EGG, Skin, skin_for_egg, space_theme_unlocked
 from download_sorter.ui.theme import STYLESHEET
 from download_sorter.ui.settings_search import SettingsEntry, match_settings
 from download_sorter.ui.toasts import ToastManager
@@ -3143,6 +3143,7 @@ class MainWindow(QMainWindow):
         card_look = SettingCard("Sorty's look", header_right_widget=self.lbl_eggs_count)
         self.skin_picker = SkinPicker()
         self.skin_picker.skin_chosen.connect(self._wear_sorty_skin)
+        self.skin_picker.star_clicked.connect(lambda: self.play_sorty_egg(STAR_EGG))
         card_look.add_row(self.skin_picker)
         self.chk_skin_hints = MacToggle()
         card_look.add_row(
@@ -3313,8 +3314,30 @@ class MainWindow(QMainWindow):
         self.lbl_custom_new.setVisible(unlocked and not cfg.customization_seen)
         self.skin_picker.set_state(cfg.found_eggs, cfg.sorty_skin, cfg.skin_hints)
         self.chk_skin_hints.setChecked(cfg.skin_hints)
-        total = len(EGGS)
+        self._offer_space_appearance(space_theme_unlocked(cfg.found_eggs))
+        total = len(ALL_EGGS)
         self.lbl_eggs_count.setText(f"{len(cfg.found_eggs)} of {total} secrets found")
+
+    def _offer_space_appearance(self, unlocked: bool) -> None:
+        """Settings > General > Appearance gets a Space choice once its secret is found."""
+        if not hasattr(self, "combo_appearance"):
+            return
+        at = self.combo_appearance.findData("space")
+        if unlocked and at < 0:
+            self.combo_appearance.addItem("Space", "space")
+        elif not unlocked and at >= 0:
+            self.combo_appearance.removeItem(at)
+        want = self.combo_appearance.findData(self.service.config.appearance)
+        if want >= 0 and want != self.combo_appearance.currentIndex():
+            self.combo_appearance.setCurrentIndex(want)
+
+    def _use_space_theme(self) -> None:
+        """The "Turn it on" button after the star secret: switch to Space now and save."""
+        from download_sorter.ui import appearance
+
+        self._save_sorty_prefs(appearance="space")
+        appearance.set_preference("space")
+        self.update()
 
     def _save_sorty_prefs(self, **changes: Any) -> None:
         cfg = copy.deepcopy(self.service.config)
@@ -3340,16 +3363,24 @@ class MainWindow(QMainWindow):
 
     def _on_egg_found(self, egg: str) -> Skin | None:
         """Remember a found Easter egg. Returns the look it unlocks if it is new."""
-        look = skin_for_egg(egg)
-        if look is None or egg in self.service.config.found_eggs:
+        if egg not in ALL_EGGS or egg in self.service.config.found_eggs:
             return None
         self._save_sorty_prefs(found_eggs=[*self.service.config.found_eggs, egg])
-        return look
+        return skin_for_egg(egg)
 
     def _announce_egg(self, msg: str, egg: str) -> None:
         """Show the Easter egg's line, offering its new look the first time it is found."""
+        first_time = egg not in self.service.config.found_eggs
         look = self._on_egg_found(egg)
-        if look is None:
+        if egg == STAR_EGG and first_time and space_theme_unlocked(self.service.config.found_eggs):
+            self.banner.show_message(
+                f"{msg} Find it any time in Settings › General › Appearance.",
+                kind="success",
+                action_text="Turn it on",
+                action=self._use_space_theme,
+                timeout_ms=10000,
+            )
+        elif look is None:
             self.banner.show_message(msg, kind="success")
         else:
             self.banner.show_message(
@@ -4702,18 +4733,24 @@ class MainWindow(QMainWindow):
         "senpai": "Secret found! Senpai noticed you.",
         "owl": "Secret found! Sorty is a night owl too. Get some sleep soon.",
         "rocket": "Secret found! Sorty went to space and came back.",
+        "snow": "Secret found! Let it snow. Sorty built a snowman out of files.",
+        "wizard": "Secret found! Abracadabra. Sorty sorted a file by magic.",
+        STAR_EGG: "Secret found! Sorty went into orbit. Space theme unlocked.",
     }
 
     def play_sorty_egg(self, scene: str) -> None:
-        """Easter eggs: "benchy" and "senpai" (typed in the tester), "flip" (the arrow-key code),
-        "owl" (clicking Sorty late at night) and "rocket" (holding Sorty down)."""
+        """Easter eggs: "benchy", "senpai", "snow" ("let it snow") and "wizard" ("abracadabra"),
+        typed in the tester; "flip" (the arrow-key code); "owl" (clicking Sorty late at night);
+        "rocket" (holding Sorty down); and "star" (the star beside Space Cadet, which plays
+        the "orbit" scene and unlocks the Space theme)."""
         if self._splash is not None:
             return
         if not shiboken6.isValid(self._sorty_stage):
             return
-        self._sorty_stage.play(scene)
+        scene_name = "orbit" if scene == STAR_EGG else scene
+        self._sorty_stage.play(scene_name)
         if shiboken6.isValid(self.header_mascot):
-            self.header_mascot.celebrate(self._sorty_stage.SCENES.get(scene, 2600))
+            self.header_mascot.celebrate(self._sorty_stage.SCENES.get(scene_name, 2600))
         self._announce_egg(self._EGG_LINES.get(scene, "Secret found!"), scene)
 
     def trigger_easter_egg(self, *, from_tester: bool = False) -> None:
@@ -5344,6 +5381,20 @@ class MainWindow(QMainWindow):
 
         appearance.set_preference(str(self.combo_appearance.currentData() or "system"))
         self._autosave_settings()
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        super().paintEvent(event)
+        from download_sorter.ui import appearance
+
+        if not appearance.is_space():
+            return
+        p = QPainter(self)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            appearance.draw_stars(p, self.width(), self.height())
+        finally:
+            p.end()
 
     def _show_home_intro(self) -> bool:
         return not self.service.config.tutorial_completed and self.height() >= self.HOME_INTRO_MIN_HEIGHT

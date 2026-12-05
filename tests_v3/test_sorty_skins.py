@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QWidget
 from download_sorter.config import Config, load_config, save_config
 from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
-from download_sorter.sorty_skins import EGGS, SKIN_IDS, SKINS, normalize_eggs, normalize_skin, skin_for_egg
+from download_sorter.sorty_skins import ALL_EGGS, EGGS, SKIN_IDS, SKINS, normalize_eggs, normalize_skin, skin_for_egg
 from download_sorter.ui.main_window import MainWindow
 from download_sorter.ui.motion import SortyMascotWidget, set_sorty_skin, sorty_skin
 from download_sorter.ui.sorty_scenes import KONAMI, SortyStageOverlay
@@ -50,7 +50,7 @@ def _pixels(px: QPixmap) -> list[int]:
 
 def test_every_egg_has_its_own_look() -> None:
     assert SKIN_IDS[0] == "classic"
-    assert sorted(EGGS) == ["benchy", "flip", "owl", "party", "rocket", "senpai"]
+    assert sorted(EGGS) == ["benchy", "flip", "owl", "party", "rocket", "senpai", "snow", "wizard"]
     assert len({s.name for s in SKINS}) == len(SKINS)
     assert skin_for_egg("benchy").id == "captain"
     assert skin_for_egg("flip").id == "stunt"
@@ -120,7 +120,7 @@ def test_customization_hidden_until_first_secret(make_win) -> None:
     assert not win._prefs_nav_buttons["custom"].isHidden()
     assert not win.lbl_custom_new.isHidden()
     assert "Captain Benchy" in win.banner.text()
-    assert win.lbl_eggs_count.text() == f"1 of {len(EGGS)} secrets found"
+    assert win.lbl_eggs_count.text() == f"1 of {len(ALL_EGGS)} secrets found"
 
     win.select_preferences_section("custom")
     assert win.current_preferences_section() == "custom"

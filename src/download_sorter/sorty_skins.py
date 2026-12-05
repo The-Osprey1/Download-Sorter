@@ -70,11 +70,61 @@ SKINS: tuple[Skin, ...] = (
         "Hold on to Sorty and don't let go.",
         "A round glass space helmet with a little antenna.",
     ),
+    Skin(
+        "snow",
+        "Snow Day",
+        "snow",
+        "Type let it snow in the tester",
+        "Wish for a white winter in the tester.",
+        "A red knit beanie with a pom-pom and a striped scarf.",
+    ),
+    Skin(
+        "wizard",
+        "Sorty the Wise",
+        "wizard",
+        "Type abracadabra in the tester",
+        "Every magician knows the magic word. Type it in the tester.",
+        "A tall purple wizard hat with a gold star, and his reading glasses.",
+    ),
 )
 
 SKIN_IDS: tuple[str, ...] = tuple(s.id for s in SKINS)
 EGGS: tuple[str, ...] = tuple(s.egg for s in SKINS if s.egg)
 DEFAULT_SKIN = "classic"
+
+# Secrets that unlock something other than a look. "star": the tiny star that
+# shows beside Space Cadet once that look is found. Clicking it unlocks the
+# Space theme (Settings > General > Appearance).
+STAR_EGG = "star"
+THEME_EGGS: tuple[str, ...] = (STAR_EGG,)
+ALL_EGGS: tuple[str, ...] = EGGS + THEME_EGGS
+
+# Words typed in the Folders tester that are secrets, and the secret each finds.
+_TESTER_WORDS = {
+    "benchy": "benchy",
+    "senpai": "senpai",
+    "let it snow": "snow",
+    "abracadabra": "wizard",
+}
+
+
+def tester_egg(text: str) -> str | None:
+    """The secret a word typed in the tester finds, or None.
+
+    Case, extra spaces and a closing "!" or "." do not matter, so
+    "Let it snow!" works as well as "let it snow".
+    """
+    words = " ".join(str(text or "").lower().split()).rstrip("!. ")
+    return _TESTER_WORDS.get(words)
+
+
+def star_shows(found: list[str]) -> bool:
+    """The tiny star beside Space Cadet shows once Space Cadet is found."""
+    return "rocket" in found
+
+
+def space_theme_unlocked(found: list[str]) -> bool:
+    return STAR_EGG in found
 
 
 def skin(skin_id: str) -> Skin:
@@ -97,7 +147,7 @@ def normalize_eggs(values: object) -> list[str]:
     if isinstance(values, (list, tuple)):
         for v in values:
             v = str(v).strip().lower()
-            if v in EGGS and v not in out:
+            if v in ALL_EGGS and v not in out:
                 out.append(v)
     return out
 

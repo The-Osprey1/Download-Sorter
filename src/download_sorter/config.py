@@ -714,11 +714,13 @@ class Config:
         self.tutorial_completed = bool(self.tutorial_completed)
         self.check_for_updates = bool(self.check_for_updates)
         self.startup_animation = bool(self.startup_animation)
-        if self.appearance not in ("system", "light", "dark"):
-            self.appearance = "system"
-        from download_sorter.sorty_skins import normalize_eggs, normalize_skin
+        from download_sorter.sorty_skins import normalize_eggs, normalize_skin, space_theme_unlocked
 
         self.found_eggs = normalize_eggs(self.found_eggs)
+        if self.appearance == "space" and not space_theme_unlocked(self.found_eggs):
+            self.appearance = "system"
+        if self.appearance not in ("system", "light", "dark", "space"):
+            self.appearance = "system"
         self.sorty_skin = normalize_skin(self.sorty_skin, self.found_eggs)
         self.customization_seen = bool(self.customization_seen)
         self.folder_tip_seen = bool(self.folder_tip_seen)
