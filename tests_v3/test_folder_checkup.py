@@ -196,6 +196,34 @@ def test_a_file_is_in_one_change_only_and_the_project_wins(tmp_path: Path) -> No
             assert not gathered & {p.lower() for p in f.files}
 
 
+def test_a_folder_holding_project_files_is_combined_only_after_they_are_gathered(tmp_path: Path) -> None:
+    """Combining moves the whole folder on disk, so it would carry a project file along."""
+    for i in range(3):
+        _make(tmp_path, f"Pictures/holiday{i}.jpg")
+    _make(tmp_path, "Pictures/lamp_photo.jpg")
+    _make(tmp_path, "Images/PNG/x.png")
+    _make(tmp_path, "Projects/Lamp/lamp.stl")
+    cfg = fd.add_folder(_with_projects("Lamp"), "Pictures", "").config  # a folder the app sorts into
+    assert [f.kind for f in ck.run_checkup(tmp_path, cfg, now=NOW).sure] == [ck.GATHER]
+    (tmp_path / "Pictures" / "lamp_photo.jpg").rename(tmp_path / "Projects" / "Lamp" / "lamp_photo.jpg")
+    assert [f.kind for f in ck.run_checkup(tmp_path, cfg, now=NOW).sure] == [ck.COMBINE]
+
+
+def test_a_folder_the_app_sorts_into_is_never_combined_away_into_one_it_does_not(tmp_path: Path) -> None:
+    for i in range(3):
+        _make(tmp_path, f"Images/PNG/i{i}.png")
+        _make(tmp_path, f"Media/Pictures/p{i}.png")
+    for i in range(5):
+        _make(tmp_path, f"Pictures/x{i}.png")
+    cfg = Config()
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    for f in result.findings:
+        if f.kind == ck.COMBINE:
+            assert fd.find_node(fd.working_architecture(cfg), f.folders[0]) is None or fd.find_node(
+                fd.working_architecture(cfg), f.folders[1]
+            ) is not None
+
+
 # --- loose files ---------------------------------------------------------------
 
 
@@ -487,3 +515,187 @@ def test_moving_a_folder_of_ones_own_is_checked(tmp_path: Path, path: str, into:
         _make(tmp_path, rel)
     with pytest.raises(RequestError, match=message):
         _move_mine(tmp_path, path, into)
+
+
+# --- the "Check my folders" button and sheet ------------------------------------
+
+
+def _window(app_paths, v3_qapp, cfg: Config | None = None):  # noqa: ANN001, ANN202
+    from download_sorter.config import save_config
+    from download_sorter.service import SorterService
+    from download_sorter.ui.main_window import MainWindow
+
+    cfg = cfg or Config.with_starter_defaults()
+    cfg.settle_seconds = 0.0
+    save_config(cfg, app_paths)
+    svc = SorterService(app_paths)
+    win = MainWindow(svc)
+    win.show()
+    v3_qapp.processEvents()
+    return win, svc
+
+
+def _settle(v3_qapp, rounds: int = 30) -> None:  # noqa: ANN001
+    for _ in range(rounds):
+        v3_qapp.processEvents()
+        time.sleep(0.01)
+
+
+def test_the_folders_screen_has_a_check_my_folders_button(app_paths, v3_qapp) -> None:  # noqa: ANN001
+    win, svc = _window(app_paths, v3_qapp)
+    try:
+        btn = win.folders_tab.btn_checkup
+        assert btn.text() == "Check my folders"
+        assert "Nothing moves" in btn.toolTip()
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_applying_a_sure_combine_moves_the_files_with_one_undo(app_paths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
+    root = app_paths.downloads_dir
+    for i in range(4):
+        _make(root, f"Pictures/holiday{i}.jpg")
+    _make(root, "Images/JPG/old.jpg")
+    win, svc = _window(app_paths, v3_qapp)
+    tab = win.folders_tab
+    seen = []
+    monkeypatch.setattr(tab, "exec_checkup", lambda dlg: seen.append(dlg) or True)
+    try:
+        tab.open_checkup()
+        _settle(v3_qapp)
+        assert seen, "the sheet should have opened"
+        dlg = seen[0]
+        assert [f.kind for f in dlg.chosen()] == [ck.COMBINE]
+        assert dlg.apply_btn.text() == "Apply 1 change"
+        _settle(v3_qapp, 60)
+        assert not (root / "Pictures").exists() or not any((root / "Pictures").rglob("*.jpg"))
+        moved = sorted(p.name for p in (root / "Images").rglob("holiday*.jpg"))
+        assert moved == [f"holiday{i}.jpg" for i in range(4)]
+        assert tab.last_undo is not None
+        tab.last_undo()
+        _settle(v3_qapp, 60)
+        assert sorted(p.name for p in (root / "Pictures").glob("*.jpg")) == [f"holiday{i}.jpg" for i in range(4)]
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_unticking_everything_applies_nothing(app_paths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
+    root = app_paths.downloads_dir
+    for i in range(4):
+        _make(root, f"Pictures/holiday{i}.jpg")
+    _make(root, "Images/JPG/old.jpg")
+    win, svc = _window(app_paths, v3_qapp)
+    tab = win.folders_tab
+
+    def _untick(dlg) -> bool:  # noqa: ANN001
+        for box, _f in dlg._boxes:
+            box.setChecked(False)
+        assert not dlg.apply_btn.isEnabled()
+        assert dlg.chosen() == []
+        return False
+
+    monkeypatch.setattr(tab, "exec_checkup", _untick)
+    try:
+        before = _tree(root)
+        tab.open_checkup()
+        _settle(v3_qapp, 40)
+        assert _tree(root) == before
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_with_nothing_sure_the_sheet_says_so_and_offers_claude(app_paths, v3_qapp) -> None:  # noqa: ANN001
+    from download_sorter.ui.folders.checkup_sheet import CheckupDialog
+
+    result = ck.CheckupResult(root=app_paths.downloads_dir, findings=[], files_seen=10, folders_seen=3, seconds=0.0)
+    dlg = CheckupDialog(result, claude_on=False)
+    try:
+        from PySide6.QtWidgets import QLabel
+
+        texts = " ".join(lbl.text() for lbl in dlg.findChildren(QLabel))
+        assert "Nothing here needs changing" in texts
+        assert dlg.apply_btn.isHidden()
+        assert dlg.claude_btn.text() == "Turn on the Claude connection"
+        pressed = []
+        dlg.ask_claude.connect(lambda: pressed.append(True))
+        dlg.claude_btn.click()
+        assert pressed == [True]
+        on = CheckupDialog(result, claude_on=True)
+        assert on.claude_btn.text() == "Ask Claude"
+        on.deleteLater()
+    finally:
+        dlg.deleteLater()
+
+
+def test_ask_claude_opens_settings_when_the_connection_is_off(app_paths, v3_qapp) -> None:  # noqa: ANN001
+    win, svc = _window(app_paths, v3_qapp)
+    tab = win.folders_tab
+    asked = []
+    tab.action_requested.connect(lambda *a: asked.append(a))
+    try:
+        tab.ask_claude(None)
+        assert ("open_prefs_section", "claude") in asked
+        assert getattr(tab, "claude_link_opened", None) is None
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_ask_claude_opens_a_filled_in_claude_chat_when_the_connection_is_on(app_paths, v3_qapp) -> None:  # noqa: ANN001
+    cfg = Config.with_starter_defaults()
+    cfg.claude_connection_enabled = True
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    try:
+        tab.ask_claude(None)
+        assert tab.claude_link_opened.startswith("claude://claude.ai/new?q=")
+        assert "get_checkup" in tab.claude_link_opened
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_a_quiet_project_ticked_on_the_sheet_goes_to_done(app_paths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
+    root = app_paths.downloads_dir
+    _make(root, "Projects/Lamp/lamp.stl", NOW - 200 * 86400)
+    cfg = Config.with_starter_defaults()
+    cfg = fd.add_project(cfg, "Lamp", ["lamp"]).config
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    monkeypatch.setattr(tab, "exec_checkup", lambda dlg: True)
+    try:
+        tab.open_checkup()
+        _settle(v3_qapp, 80)
+        assert (root / "Projects" / "Done" / "Lamp" / "lamp.stl").exists()
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_applying_a_gather_moves_only_the_listed_files_with_one_undo(app_paths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
+    root = app_paths.downloads_dir
+    _make(root, "Projects/Lamp/lamp_shade.stl")
+    _make(root, "3D Models/STL/lamp_base.stl")
+    _make(root, "3D Models/STL/bracket.stl")  # not the project's: stays
+    cfg = Config.with_starter_defaults()
+    cfg = fd.add_project(cfg, "Lamp", ["lamp"]).config
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    shown = []
+    monkeypatch.setattr(tab, "exec_checkup", lambda dlg: shown.append([f.kind for f in dlg.chosen()]) or True)
+    try:
+        tab.open_checkup()
+        _settle(v3_qapp, 80)
+        assert ck.GATHER in shown[0]
+        assert not (root / "3D Models" / "STL" / "lamp_base.stl").exists()
+        assert [p.name for p in (root / "Projects" / "Lamp").rglob("lamp_base.stl")] == ["lamp_base.stl"]
+        assert (root / "3D Models" / "STL" / "bracket.stl").exists()
+        tab.last_undo()
+        _settle(v3_qapp, 80)
+        assert (root / "3D Models" / "STL" / "lamp_base.stl").exists()
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)

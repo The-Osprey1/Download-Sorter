@@ -466,6 +466,7 @@ def _check_look_alikes(folders: dict[str, _Folder], cfg: Config) -> list[Finding
         key = name_key(_leaf(rel))
         if key and not _ODD_NAMES.match(_leaf(rel)):
             groups.setdefault(key, []).append(f)
+    typed = _type_folders(cfg)
     out: list[Finding] = []
     for members in groups.values():
         if len(members) < 2:
@@ -495,6 +496,18 @@ def _check_look_alikes(folders: dict[str, _Folder], cfg: Config) -> list[Finding
                 into, src = _pick_target(a, b, cfg)
                 seen.update({a.rel, b.rel})
                 kind_word = _kind_words(kind, a, b)
+                if src.rel.lower() in typed and into.rel.lower() not in typed:
+                    # The app sorts into the one that would go away: a person should choose.
+                    out.append(
+                        Finding(
+                            ASK_SAME_NAME,
+                            UNSURE,
+                            f"{_leaf(a.rel)} and {_leaf(b.rel)} sound alike",
+                            f"Both hold {kind_word}, but only {_leaf(src.rel)} is a folder Download Sorter sorts into.",
+                            folders=(a.rel, b.rel),
+                        )
+                    )
+                    continue
                 out.append(
                     Finding(
                         COMBINE,
@@ -785,6 +798,8 @@ def _without_overlap(findings: list[Finding]) -> list[Finding]:
     claimed = {p.lower() for f in findings if f.kind == GATHER for p in f.files}
     out: list[Finding] = []
     for f in findings:
+        if f.kind == COMBINE and any(_under(p, f.folders[0]) for p in claimed):
+            continue  # the whole folder moves on disk: gather its project files first, combine next time
         if f.kind in (COMBINE, LOOSE) and claimed:
             keep = [i for i, p in enumerate(f.files) if p.lower() not in claimed]
             if len(keep) != len(f.files):
@@ -836,6 +851,72 @@ def folder_tree(root: Path, cfg: Config, *, under: str = "", limit: int = 600, m
     if capped:
         out["stopped_early"] = True
     return out
+
+
+# ``planner(folders, cfg, sources)``: the moves into ``folders`` (``SorterService.plan_fill``).
+Planner = Callable[[list[str], Config, list[Path]], "object"]
+
+
+def build_apply(root: Path, cfg: Config, chosen: list[Finding], planner: Planner) -> tuple[object | None, list[str]]:
+    """Turn the ticked SURE findings into one folder edit with one Undo.
+
+    Returns ``(change, done_folders)``. ``change`` is a ``folder_designer.Change``
+    (or None when nothing but Done was ticked): combined folders move on disk first,
+    then the files the sheet listed move by the approved plan, each checked again
+    just before it moves. A project put in Done moves as one whole folder, which
+    always runs on its own, so those come back as ``done_folders`` for the screen
+    to run one by one. Only what the sheet showed is moved.
+    """
+    import copy
+
+    from download_sorter import folder_designer as fd
+
+    work = copy.deepcopy(cfg)
+    disk_moves: list[tuple[str, str]] = []
+    wanted: dict[str, str] = {}  # lower-case source path -> folder it goes to
+    spelled: list[str] = []  # the same paths as written, for finding them on disk
+    done: list[str] = []
+    titles: list[str] = []
+    for f in chosen:
+        if not f.can_apply:
+            continue
+        if f.kind == COMBINE:
+            src, into = f.folders
+            arch = fd.working_architecture(work)
+            if fd.find_node(arch, src) is not None and fd.find_node(arch, into) is not None:
+                change = fd.merge_folder(work, src, into)
+                work = change.config
+                disk_moves += change.disk_moves
+            else:
+                disk_moves.append((src, into))
+            titles.append(f.title)
+        elif f.kind in (GATHER, LOOSE):
+            for rel, dest in zip(f.files, f.dests):
+                wanted[_norm(rel).lower()] = dest
+                spelled.append(_norm(rel))
+            titles.append(f.title)
+        elif f.kind == DONE:
+            done.append(f.folders[0])
+    if not disk_moves and not wanted:
+        return None, done
+    plan = None
+    fills: list[str] = []
+    if wanted:
+        fills = sorted(set(wanted.values()), key=str.lower)
+        sources = [root.joinpath(*rel.split("\\")) for rel in spelled]
+        plan = planner(fills, work, sources)
+
+        def _rel(m: object) -> str:
+            try:
+                return _norm(str(Path(m.src).resolve().relative_to(root.resolve()))).lower()
+            except (OSError, ValueError):
+                return ""
+
+        plan.moves = [m for m in getattr(plan, "moves", []) if _rel(m) in wanted]
+        plan.held = [m for m in getattr(plan, "held", []) if _rel(m) in wanted]
+    message = "Folder checkup: " + "; ".join(titles) if len(titles) == 1 else f"Folder checkup: {len(titles)} changes"
+    change = fd.Change(work, message, disk_moves=disk_moves, fill_paths=fills, approved_plan=plan)
+    return change, done
 
 
 def summary_line(result: CheckupResult) -> str:
@@ -901,6 +982,7 @@ __all__ = [
     "UNSURE",
     "CheckupResult",
     "Finding",
+    "build_apply",
     "claude_link",
     "claude_request",
     "folder_tree",

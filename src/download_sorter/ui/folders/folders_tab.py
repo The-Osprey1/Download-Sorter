@@ -23,9 +23,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 import shiboken6
-from PySide6.QtGui import QAction, QColor, QCursor, QFont, QFontMetrics, QKeySequence, QPainter, QPalette, QPen, QShortcut
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QPalette, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -2480,6 +2480,11 @@ class FoldersTab(QWidget):
         # The tip shows the first time only. It stays for this visit, then never again.
         self._tip_this_visit = not bool(getattr(service.config, "folder_tip_seen", False))
         self._just_made: set[str] = set()  # lower-case paths of folders made from this screen
+        self.btn_checkup = _quiet_button(
+            "Check my folders", "Look for ways to make your folders easier to use. Nothing moves until you say so.", side
+        )
+        self.btn_checkup.clicked.connect(self.open_checkup)
+        sl.addWidget(self.btn_checkup)
 
         split.addWidget(side)
 
@@ -3654,6 +3659,78 @@ class FoldersTab(QWidget):
                 self.show_page(PAGE_FOLDER)
 
         run_async(_work, _done, lambda err: self.notice.emit(f"Could not look inside “{leaf}”: {err}", None), parent=self)
+
+    # ------------------------------------------------------------------
+    # Folder checkup
+    # ------------------------------------------------------------------
+    def open_checkup(self) -> None:
+        """Run the read-only folder checkup off the GUI thread, then show what it found."""
+        from download_sorter import checkup as ck
+
+        root = self.service.watch_root
+        cfg = copy.deepcopy(self.service.config)
+        svc = self.service
+
+        def _work() -> Any:
+            return ck.run_checkup(root, cfg, loose=svc.simulate_top_level())
+
+        self.btn_checkup.setEnabled(False)
+
+        def _done(result: Any) -> None:
+            self.btn_checkup.setEnabled(True)
+            self.show_checkup(result)
+
+        def _fail(err: str) -> None:
+            self.btn_checkup.setEnabled(True)
+            self.notice.emit(f"Could not check your folders: {err}", None)
+
+        run_async(_work, _done, _fail, parent=self)
+
+    def show_checkup(self, result: Any) -> None:
+        from download_sorter.ui.folders.checkup_sheet import CheckupDialog
+
+        dlg = CheckupDialog(result, claude_on=bool(self.service.config.claude_connection_enabled), parent=self)
+        dlg.ask_claude.connect(lambda: self.ask_claude(result))
+        self.last_checkup_dialog = dlg
+        if self.exec_checkup(dlg):
+            self.apply_checkup(result, dlg.chosen())
+
+    def exec_checkup(self, dlg: QDialog) -> bool:
+        """Show the sheet and return True when the person pressed Apply. Tests replace this."""
+        return dlg.exec() == QDialog.DialogCode.Accepted
+
+    def apply_checkup(self, result: Any, chosen: list[Any]) -> None:
+        """Run the ticked changes: one edit with one Undo, then each project put in Done."""
+        from download_sorter import checkup as ck
+
+        root = self.service.watch_root
+        cfg = copy.deepcopy(self.service.config)
+
+        def planner(folders: list[str], c: Config, sources: list[Path]) -> Any:
+            return self.service.plan_fill(folders, cfg=c, sources=sources)
+
+        try:
+            change, done = ck.build_apply(root, cfg, chosen, planner)
+        except fd.DesignerError as exc:
+            self.notice.emit(str(exc), None)
+            return
+        if change is not None:
+            self.commit(change.config, change.message, change=change)
+        for folder in done:
+            self.apply(lambda c, f=folder: fd.set_project_done(c, f, True))
+        QTimer.singleShot(0, self.scan_disk)
+
+    def ask_claude(self, result: Any = None) -> None:
+        """Open the Claude app with a tidy-up request filled in, or Settings when the connection is off."""
+        from download_sorter import checkup as ck
+
+        if not self.service.config.claude_connection_enabled:
+            self.action_requested.emit("open_prefs_section", "claude")
+            return
+        link = ck.claude_link(ck.claude_request(result))
+        self.claude_link_opened = link
+        if not QDesktopServices.openUrl(QUrl(link)):
+            self.notice.emit("The Claude app didn't open. Install it, or open it and ask it to tidy your folders.", None)
 
     def run_welcome(
         self,
