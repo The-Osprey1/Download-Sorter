@@ -40,6 +40,9 @@ def _sort_then_undo(svc: SorterService, dl: Path, name: str = "water bill.pdf") 
     top, filed = dl / name, dl / "Documents" / "PDF" / name
     top.write_bytes(b"%PDF-1.4 first")
     assert _wait_for(lambda: filed.exists() and not top.exists())
+    # The file reaches its folder a moment before its move is marked finished in
+    # history; Undo only sees finished moves, so wait for that too.
+    assert _wait_for(lambda: bool(svc.db.get_batch_moves()))
     assert svc.undo_last_batch()["restored"] == 1
     return top, filed
 

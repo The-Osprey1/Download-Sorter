@@ -193,7 +193,7 @@ class ClaudeBridge(QObject):
         request_id = uuid.uuid4().hex[:10]
         if kind == KIND_FOLDERS:
             try:
-                req = build_folder_request(self.window.service.config, request_id, raw)
+                req = build_folder_request(self.window.service.config, request_id, raw, root=self.window.service.watch_root)
             except RequestError as exc:
                 return {"ok": False, "error": str(exc)}
             self._show(req)

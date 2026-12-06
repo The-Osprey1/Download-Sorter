@@ -70,6 +70,34 @@ def _print_simulate(paths: AppPaths) -> int:
     return 0
 
 
+def _print_checkup(paths: AppPaths) -> int:
+    """Run the folder checkup read-only and print every finding. Moves nothing."""
+    from download_sorter import checkup
+
+    svc = SorterService(paths)
+    root = svc.watch_root
+    result = checkup.run_checkup(root, svc.config, loose=svc.simulate_top_level())
+    print(f"Read-only folder checkup on: {root}")
+    print(f"{checkup.summary_line(result)} Took {result.seconds:.2f} seconds. Nothing was moved.")
+    titles = {checkup.SURE: "Sure (the app may tick these)", checkup.UNSURE: "Not sure (for Claude)", checkup.INFO: "Worth a look"}
+    for level in (checkup.SURE, checkup.UNSURE, checkup.INFO):
+        found = result.by_level(level)
+        print(f"\n{titles[level]}: {len(found)}")
+        for f in found:
+            count = f.count_text()
+            print(f"  - {f.title}" + (f" [{count}]" if count else ""))
+            print(f"      {f.why}")
+            for i, rel in enumerate(f.files[:8]):
+                dest = f.dests[i] if i < len(f.dests) else ""
+                print(f"      {rel}" + (f"  ->  {dest}" if dest else ""))
+            if len(f.files) > 8:
+                print(f"      ... and {len(f.files) - 8} more")
+    request = checkup.claude_request(result)
+    if request:
+        print("\nWhat Ask Claude would send:\n" + request)
+    return 0
+
+
 def _print_status(paths: AppPaths, ipc_name: str = DEFAULT_IPC_NAME) -> int:
     cfg = load_config(paths)
     db = StateDB(paths.db_file)
@@ -92,6 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--explain", metavar="FILENAME", help="Trace why a filename routes to its destination")
     parser.add_argument("--url", default="", help="Optional source URL/domain for --explain")
     parser.add_argument("--simulate", action="store_true", help="Read-only preview of top-level watched folder")
+    parser.add_argument(
+        "--checkup", action="store_true", help="Read-only folder checkup: list changes that would make Downloads easier to use"
+    )
     parser.add_argument("--sort-now", "--sort", "--once", "-s", action="store_true", help="Sort top-level watched files once")
     parser.add_argument("--file-held", action="store_true", help="File held .3MF files into their destinations now")
     parser.add_argument("--undo", "-u", action="store_true", help="Undo the latest active batch")
@@ -153,6 +184,8 @@ def main(argv: list[str] | None = None) -> int:
         return _print_explain(args.explain, args.url, paths)
     if args.simulate:
         return _print_simulate(paths)
+    if args.checkup:
+        return _print_checkup(paths)
     if args.status:
         return _print_status(paths)
     if args.dialog:

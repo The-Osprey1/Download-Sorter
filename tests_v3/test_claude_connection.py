@@ -548,3 +548,31 @@ def test_add_to_claude_finds_the_store_copy(tmp_path: Path) -> None:
     assert claude_setup.add_to_claude(tmp_path, env).ok
     assert claude_setup.is_added(env)
     assert "claude mcp add download-sorter" in claude_setup.claude_code_command(tmp_path)
+
+
+def test_moving_a_folder_of_ones_own_runs_after_approval_and_undoes(app_paths: AppPaths, v3_qapp, ready_file: Path) -> None:
+    root = app_paths.downloads_dir
+    mine = root / "3D Models" / "Cast in Steel"
+    mine.mkdir(parents=True)
+    (mine / "axe.stl").write_bytes(b"solid axe")
+    (root / "3D Models" / "My Prints").mkdir(parents=True)
+    trip = _Trip(app_paths, v3_qapp, "approve")
+    try:
+        before = copy.deepcopy(trip.svc.config)
+        res = cc.call_tool(
+            trip.backend,
+            "propose_folder_changes",
+            {"changes": [{"action": "move_my_folder", "path": "3D Models\\Cast in Steel", "into": "3D Models\\My Prints"}]},
+        )
+        assert res["isError"] is False, res
+        out = res["structuredContent"]
+        moved = root / "3D Models" / "My Prints" / "Cast in Steel" / "axe.stl"
+        _settle(trip, moved.is_file)
+        assert moved.is_file() and not (mine / "axe.stl").exists()
+        assert trip.svc.config.rules == before.rules
+        undo = cc.call_tool(trip.backend, "undo_claude_change", {"request_id": out["request_id"]})
+        assert undo["isError"] is False, undo
+        _settle(trip, (mine / "axe.stl").is_file)
+        assert (mine / "axe.stl").is_file()
+    finally:
+        trip.close()
