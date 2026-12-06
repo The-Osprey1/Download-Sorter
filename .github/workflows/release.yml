@@ -176,6 +176,21 @@ jobs:
           Copy-Item dist/signed/DownloadSorter-Setup-v*-windows-x64.exe dist/ -Force
           python -c "import build_release; build_release.write_checksums()"
 
+      # The Microsoft Store package (.msix). The Store signs it for free, so it is
+      # not signed here. Skipped until packaging/store/identity.json is filled in.
+      # Kept as a build artifact for upload to Partner Center, not on the release
+      # page: an unsigned .msix can't be installed straight from a download.
+      - name: Build the Microsoft Store package
+        run: |
+          python build_store_package.py --if-ready
+
+      - name: Keep the Microsoft Store package
+        uses: actions/upload-artifact@v7
+        with:
+          name: DownloadSorter-store-package
+          path: dist/DownloadSorter-v*-store-x64.msix
+          if-no-files-found: ignore
+
       # Same gate as a local release: versions agree, every CLI flag exists, the
       # checksums match the files, and both built programs start. The tests ran above.
       - name: Release preflight

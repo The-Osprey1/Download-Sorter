@@ -26,6 +26,7 @@ import time
 from typing import Any
 
 from download_sorter.about import __version__
+from download_sorter.store_edition import is_store_install
 
 APP_AGENT = "Download-Sorter"
 REPO = "The-Osprey1/Download-Sorter"
@@ -102,6 +103,8 @@ def display_version(release: Release) -> str:
 def is_enabled(check_for_updates: bool = True) -> bool:
     if os.environ.get(DISABLE_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
         return False
+    if is_store_install():
+        return False  # the Microsoft Store updates the Store copy itself
     return bool(check_for_updates)
 
 
