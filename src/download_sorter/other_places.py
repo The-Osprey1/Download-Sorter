@@ -371,7 +371,15 @@ def arrived_at(st: os.stat_result) -> float:
     when it is moved inside the same drive. The later of that and its change time
     is used, since a few browsers stamp a download with the server's own date.
     """
-    return max(float(st.st_mtime), float(getattr(st, "st_birthtime", 0.0) or 0.0), float(st.st_ctime) if sys.platform == "win32" else 0.0)
+    return max(float(st.st_mtime), created_at(st))
+
+
+def created_at(st: os.stat_result) -> float:
+    """A file's creation time where the disk keeps one (Windows), else 0."""
+    born = float(getattr(st, "st_birthtime", 0.0) or 0.0)
+    if sys.platform == "win32":
+        born = max(born, float(st.st_ctime))
+    return born
 
 
 def last_used_at(st: os.stat_result) -> float:

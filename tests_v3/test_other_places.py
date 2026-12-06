@@ -1,4 +1,4 @@
-"""Other places (folders outside Downloads), Downloads as an inbox, and the same folder in two places.
+"""Other places (folders outside Downloads) and Downloads as an inbox.
 
 Only temporary folders are used. Every check looks at the files on disk and what
 Undo puts back, never only at a return value.
@@ -10,12 +10,25 @@ import os
 from pathlib import Path
 import time
 
+import pytest
+
 from download_sorter import other_places as op
 from download_sorter.config import Config, save_config
 from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
 
 DAY = 86400.0
+
+
+@pytest.fixture(autouse=True)
+def _test_folders_like_a_users_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pytest's tmp_path sits in AppData\\Local\\Temp on Windows, which a place may
+    never be, and a file made by a test can't be backdated to an older creation time.
+    So here AppData isn't a system folder and only the change time says when a file
+    arrived. (The AppData refusal has its own test.)"""
+    for var in ("APPDATA", "LOCALAPPDATA"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(op, "created_at", lambda st: 0.0)
 
 
 def _write(path: Path, data: bytes = b"data", age: float = 120.0) -> Path:
@@ -413,3 +426,20 @@ def test_a_copy_to_another_drive_that_comes_out_wrong_leaves_the_original(
     assert out["moved_count"] == 0
     assert f.read_bytes() == b"x" * 4096
     assert [p for p in lib.rglob("*") if p.is_file()] == []
+
+
+def test_appdata_and_program_folders_are_never_a_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    appdata = tmp_path / "AppData" / "Local"
+    (appdata / "Some App").mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(appdata))
+    assert "Windows or your programs use" in op.check_place_folder(str(appdata / "Some App"), downloads)
+    assert "Windows or your programs use" in op.check_place_folder(str(appdata), downloads)
+
+
+def test_a_files_creation_time_counts_as_its_arrival(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    f = _write(tmp_path / "a.stl", age=40 * 86400)
+    st = f.stat()
+    monkeypatch.setattr(op, "created_at", lambda s: time.time())
+    assert op.arrived_at(st) > st.st_mtime + 39 * 86400

@@ -6,8 +6,22 @@ import os
 from pathlib import Path
 import time
 
+import pytest
+
 from download_sorter import other_places as op
 from download_sorter.config import Config
+
+
+@pytest.fixture(autouse=True)
+def _test_folders_like_a_users_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pytest's tmp_path sits in AppData\\Local\\Temp on Windows, which a place may
+    never be, and a file made by a test can't be backdated to an older creation time.
+    So here AppData isn't a system folder and only the change time says when a file
+    arrived. (The AppData refusal has its own test.)"""
+    for var in ("APPDATA", "LOCALAPPDATA"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(op, "created_at", lambda st: 0.0)
+
 
 DAY = 86400.0
 
