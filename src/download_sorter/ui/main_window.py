@@ -2729,6 +2729,23 @@ class MainWindow(QMainWindow):
             )
         )
         lay_sort.addWidget(card_when)
+
+        from download_sorter.ui.folders.places import InboxDaysSpin
+
+        card_inbox = SettingCard("Downloads as an inbox")
+        self.chk_inbox = MacToggle()
+        self.chk_inbox.setAccessibleName("Treat Downloads as an inbox")
+        self.spin_inbox_days = InboxDaysSpin()
+        card_inbox.add_row(
+            SettingRow(
+                "Treat Downloads as an inbox",
+                "Files with a place outside Downloads that is set to “after a while” are offered a move there "
+                "once they have been in Downloads this long. Nothing moves until you say so.",
+                controls=[self.spin_inbox_days, self.chk_inbox],
+                search_words="inbox 30 days move on other places outside downloads onedrive drive",
+            )
+        )
+        lay_sort.addWidget(card_inbox)
         lay_sort.addStretch(1)
 
         # ==================================================================
@@ -3249,6 +3266,7 @@ class MainWindow(QMainWindow):
             self.chk_context_menu,
             self.chk_check_updates,
             self.chk_claude,
+            self.chk_inbox,
         ):
             sw.clicked.connect(self._save_settings_form)
         self.chk_skin_hints.clicked.connect(self._on_skin_hints_toggled)
@@ -3261,6 +3279,7 @@ class MainWindow(QMainWindow):
         self._settings_autosave_timer.timeout.connect(self._autosave_settings)
         for spin in (
             self.spin_settle,
+            self.spin_inbox_days,
             self.spin_hold_days,
             self.spin_ribbon_timeout,
             self.spin_qs_timeout,
@@ -4160,6 +4179,8 @@ class MainWindow(QMainWindow):
         self.list_extra_folders.clear()
         self.list_extra_folders.addItems(cfg.extra_watch_folders)
         self.spin_settle.setValue(cfg.settle_seconds)
+        self.chk_inbox.setChecked(bool(cfg.inbox_enabled))
+        self.spin_inbox_days.setValue(int(cfg.inbox_days))
         idx = self.combo_fallback.findData(cfg.fallback_mode)
         self.combo_fallback.setCurrentIndex(max(0, idx))
         self.chk_type_subfolders.setChecked(cfg.use_type_subfolders)
@@ -4923,6 +4944,8 @@ class MainWindow(QMainWindow):
             self.list_extra_folders.item(i).text() for i in range(self.list_extra_folders.count())
         ]
         cfg.settle_seconds = float(self.spin_settle.value())
+        cfg.inbox_enabled = self.chk_inbox.isChecked()
+        cfg.inbox_days = int(self.spin_inbox_days.value())
         cfg.fallback_mode = str(self.combo_fallback.currentData() or "other")
         cfg.use_type_subfolders = self.chk_type_subfolders.isChecked()
         cfg.notifications_enabled = self.chk_notifications.isChecked()

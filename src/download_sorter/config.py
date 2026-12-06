@@ -678,6 +678,18 @@ class Config:
     rules: list[Rule] = field(default_factory=list)
     # Projects come first: a file whose name holds a project word goes to that project.
     projects: list[Project] = field(default_factory=list)
+    # Folders outside Downloads that some files are sent to (other_places.OtherPlace).
+    # Each one already existed when the person picked it; the app never makes one.
+    other_places: list[Any] = field(default_factory=list)
+    # Downloads as an inbox: files with a place outside Downloads are offered a move
+    # there once they have been in Downloads this many days. Off until turned on.
+    inbox_enabled: bool = False
+    inbox_days: int = 30
+    # Files the person chose to keep in Downloads: never offered a move on.
+    inbox_keep: list[str] = field(default_factory=list)
+    # "Not now": the files listed then aren't offered again until this time (new ones are).
+    inbox_snooze_until: float = 0.0
+    inbox_snoozed: list[str] = field(default_factory=list)
     # One-time repairs that already ran (or were never needed) for this setup.
     repairs_done: list[str] = field(default_factory=list)
     # Type folders the person chose to keep sorting by name or website too, so the
@@ -729,6 +741,28 @@ class Config:
         self.rules = [r if isinstance(r, Rule) else Rule.from_dict(r) for r in self.rules]
         projects = [p if isinstance(p, Project) else Project.from_dict(p) for p in (self.projects or [])]
         self.projects = [p for p in projects if p.name and p.keywords]
+        from download_sorter.other_places import MAX_INBOX_DAYS, MIN_INBOX_DAYS, OtherPlace
+
+        places = [p if isinstance(p, OtherPlace) else OtherPlace.from_dict(p) for p in (self.other_places or []) if isinstance(p, (OtherPlace, dict))]
+        seen_places: set[str] = set()
+        self.other_places = []
+        for place in places:
+            key = place.path.replace("/", "\\").rstrip("\\").lower()
+            if place.path and key not in seen_places:
+                seen_places.add(key)
+                self.other_places.append(place)
+        self.inbox_enabled = bool(self.inbox_enabled)
+        try:
+            days = int(self.inbox_days)
+        except (TypeError, ValueError):
+            days = 30
+        self.inbox_days = max(MIN_INBOX_DAYS, min(MAX_INBOX_DAYS, days))
+        self.inbox_keep = _normalize_str_list(self.inbox_keep)[-2000:]
+        self.inbox_snoozed = _normalize_str_list(self.inbox_snoozed)[-2000:]
+        try:
+            self.inbox_snooze_until = max(0.0, float(self.inbox_snooze_until or 0.0))
+        except (TypeError, ValueError):
+            self.inbox_snooze_until = 0.0
         self.repairs_done = _normalize_str_list(self.repairs_done)
         self.kept_name_folders = _normalize_str_list(self.kept_name_folders)
         self.category_map = {
@@ -862,6 +896,12 @@ class Config:
             "show_advanced_tools": self.show_advanced_tools,
             "rules": [r.to_dict() for r in self.rules],
             "projects": [p.to_dict() for p in self.projects],
+            "other_places": [p.to_dict() for p in self.other_places],
+            "inbox_enabled": self.inbox_enabled,
+            "inbox_days": self.inbox_days,
+            "inbox_keep": list(self.inbox_keep),
+            "inbox_snooze_until": self.inbox_snooze_until,
+            "inbox_snoozed": list(self.inbox_snoozed),
             "repairs_done": list(self.repairs_done),
             "kept_name_folders": list(self.kept_name_folders),
             "category_map": dict(self.category_map),
@@ -912,6 +952,12 @@ class Config:
             show_advanced_tools=bool(data.get("show_advanced_tools", True)),
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],
             projects=[Project.from_dict(item) for item in data.get("projects") or [] if isinstance(item, dict)],
+            other_places=[item for item in data.get("other_places") or [] if isinstance(item, dict)],
+            inbox_enabled=bool(data.get("inbox_enabled", False)),
+            inbox_days=data.get("inbox_days", 30),
+            inbox_keep=list(data.get("inbox_keep") or []),
+            inbox_snooze_until=data.get("inbox_snooze_until", 0.0),
+            inbox_snoozed=list(data.get("inbox_snoozed") or []),
             repairs_done=list(data.get("repairs_done") or []),
             kept_name_folders=list(data.get("kept_name_folders") or []),
             category_map=data.get("category_map") or dict(DEFAULT_CATEGORY_MAP),

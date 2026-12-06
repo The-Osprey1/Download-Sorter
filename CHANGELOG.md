@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Other places: send files to folders outside Downloads.** Under the Folders list, "Add a place outside Downloads…" lets you pick a folder that already exists, such as one on another drive or in OneDrive, and say what goes there (kinds of files, everything in a Downloads folder, words in the name, or websites), when (right away, or once a file hasn't been used for a while in Downloads), and how files sit inside (in the folder they were in, straight in, or a folder per month). The app never makes the place folder. When two places want the same file, the more specific one wins: a website, then a word, then a kind of file, then a whole folder. Before anything moves you see how many files match, how many are ready now, and which ones another place will take instead. If the drive is unplugged or OneDrive is offline, files wait in Downloads, and the place's page says when OneDrive isn't running. "Stop sending files here" never touches the folder.
+- **Downloads as an inbox** (Settings › Sorting, off until you turn it on). Files with a place set to "once unused" are listed as ready to move on after 30 days without being opened or changed (you can change the days). Every file has its own tick, files you untick can stay in Downloads for good, and "Not now" asks again in 7 days or when more files are ready. Moving to another drive copies first and checks the copy before the original goes. Nothing is deleted, and one Undo puts everything back.
+
 ## [4.1.0] - 2026-12-05
 
 ### Fixed

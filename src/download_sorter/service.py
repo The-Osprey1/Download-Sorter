@@ -53,9 +53,9 @@ from download_sorter.fs_ops import (
     undo_batch,
     undo_move,
 )
-from download_sorter import move_plan, slicer_sync
+from download_sorter import move_plan, other_places, slicer_sync
 from download_sorter.paths import AppPaths
-from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate
+from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, read_zone_url
 
 
 class _TopLevelEventHandler(FileSystemEventHandler):
@@ -1494,6 +1494,123 @@ class SorterService:
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
+    # ------------------------------------------------------------------
+    # Other places (folders outside Downloads) and Downloads as an inbox
+    # ------------------------------------------------------------------
+    def find_ready_to_move_on(self, *, now: float | None = None) -> list[other_places.ReadyItem]:
+        """Files in Downloads ready to move on to one of the person's other places. Reads only."""
+        with self._lock:
+            cfg = self.config
+        return other_places.find_ready(
+            cfg, self.watch_root, now=now, skip_dir=self._is_project_or_bundle_dir, read_url=read_zone_url
+        )
+
+    def move_on_to_places(
+        self,
+        items: list[other_places.ReadyItem],
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        """Move exactly these files to their places, each checked again first. One batch, one Undo.
+
+        A file that is gone, changed since it was listed, is now held (open, still
+        saving, waiting for a slicer) or whose place can't be reached is skipped.
+        The place folders are never made.
+        """
+        watch_dir = self.watch_root.resolve()
+        with self._lock:
+            cfg = self.config
+        known = {p.path: p for p in cfg.other_places}
+        out: dict[str, Any] = {"ok": True, "batch_id": "", "moved": [], "moved_count": 0, "skipped": []}
+        batch_id = f"inbox-{uuid.uuid4().hex[:8]}"
+        moved: list[dict[str, Any]] = []
+        total = len(items)
+        for idx, item in enumerate(items, start=1):
+            src = Path(item.src)
+            if on_progress is not None:
+                on_progress(idx - 1, total, src.name)
+            place = known.get(item.place_path)
+            why = ""
+            try:
+                st = os.stat(src, follow_symlinks=False)
+            except OSError:
+                st = None
+            if st is None or not src.is_file() or src.is_symlink():
+                why = "It is no longer there."
+            elif not self._inside(src, watch_dir):
+                why = "It is no longer inside Downloads."
+            elif int(st.st_mtime_ns) != item.mtime_ns or int(st.st_size) != item.size:
+                why = "It changed after the list was made."
+            elif place is None or not place.enabled:
+                why = "That place was taken off your list."
+            elif not other_places.is_reachable(place):
+                why = f"{place.name} can't be reached right now."
+            else:
+                why = self.hold_reason(src, cfg)
+            if why:
+                out["skipped"].append({"src": item.src, "why": why})
+                continue
+            assert place is not None
+            decision = RouteDecision(
+                action="move",
+                relative_dest=Path(*other_places.place_subpath(place, item.rel_folder, src.name)),
+                reason=f"Moved on to {place.name}, outside Downloads",
+                matched_rule=f"Other place: {place.name}",
+                match_type="rule",
+            )
+            try:
+                rec = execute_move(
+                    src,
+                    decision,
+                    batch_id=batch_id,
+                    db=self.db,
+                    watch_root=watch_dir,
+                    settle_seconds=0.0,
+                    dest_root=Path(place.path),
+                    look_for_renamed=False,
+                )
+            except OSError as exc:
+                logging.warning("Could not move %s on to %s: %s", src, place.path, exc)
+                out["skipped"].append({"src": item.src, "why": "It could not be moved."})
+                continue
+            if rec is None:
+                out["skipped"].append({"src": item.src, "why": "It could not be moved."})
+            else:
+                moved.append(rec)
+        if on_progress is not None and total > 0:
+            on_progress(total, total, "Complete")
+        if moved:
+            self.db.checkpoint()
+            if self.on_moves_completed is not None:
+                try:
+                    self.on_moves_completed(batch_id, moved)
+                except Exception:
+                    logging.exception("Error in on_moves_completed callback")
+        out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
+        return out
+
+    def undo_batch_id(self, batch_id: str, *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+        """Undo one named batch (and only that one)."""
+        if not batch_id:
+            return {"restored": 0, "skipped": 0, "remaining": 0}
+        return undo_batch(self.db, batch_id, on_progress=on_progress)
+
+    def place_history(self, place: other_places.OtherPlace, limit: int = 8) -> list[dict[str, Any]]:
+        """The latest files the app moved into ``place`` that are still there (newest first)."""
+        root = str(place.path).replace("/", "\\").rstrip("\\").lower()
+        out: list[dict[str, Any]] = []
+        try:
+            rows = self.db.list_active_moves(1000)
+        except Exception:
+            rows = []
+        for row in rows:
+            norm = str(row.get("dest_path") or "").replace("/", "\\").lower()
+            if norm.startswith(root + "\\"):
+                out.append(row)
+                if len(out) >= limit:
+                    break
+        return out
+
     def fill_folder_on_disk(
         self,
         folder_rel: str,
@@ -1695,6 +1812,19 @@ class SorterService:
             self.db.reconcile_incomplete_moves()
         except Exception:
             logging.exception("Could not reconcile interrupted moves")
+        # A copy to another drive that a crash cut short leaves only a hidden staging
+        # copy in the place (the original is still in Downloads): clear those too.
+        for place in self.config.other_places:
+            base = Path(place.path)
+            try:
+                if not base.is_dir():
+                    continue
+                cleanup_orphaned_staging(base)
+                for child in base.iterdir():
+                    if child.is_dir() and not child.name.startswith("."):
+                        cleanup_orphaned_staging(child)
+            except OSError:
+                continue
         for root in self.watch_roots():
             try:
                 cleanup_orphaned_staging(root)
@@ -2052,6 +2182,34 @@ class SorterService:
             if not bypass_3mf_hold and self._is_3mf_held(path, cfg):
                 held += 1
                 continue
+            place_root: Path | None = None
+            if (
+                root == primary
+                and not nested
+                and picked is None
+                and decision.relative_dest is not None
+                and decision.match_type != "duplicate"
+            ):
+                # A place outside Downloads that takes this file right away. When it
+                # can't be reached the file sorts into Downloads as usual and is
+                # offered later in "ready to move on".
+                place = other_places.send_now_place(
+                    cfg,
+                    path.name,
+                    source_url=cand.source_url,
+                    folder=move_plan.rel_folder(decision.relative_dest),
+                )
+                if place is not None:
+                    place_root = Path(place.path)
+                    decision = RouteDecision(
+                        action="move",
+                        relative_dest=Path(
+                            *other_places.place_subpath(place, move_plan.rel_folder(decision.relative_dest), path.name)
+                        ),
+                        reason=f"Sent to {place.name}, outside Downloads",
+                        matched_rule=f"Other place: {place.name}",
+                        match_type="rule",
+                    )
             if not bypass_3mf_hold:
                 slicer = slicer_sync.open_in_running_slicer(path)
                 if slicer:
@@ -2071,6 +2229,8 @@ class SorterService:
                     watch_root=root,
                     settle_seconds=settle_seconds,
                     source_url=cand.source_url,
+                    dest_root=place_root,
+                    look_for_renamed=place_root is None,
                 )
             except OSError as exc:
                 skipped_busy += 1
@@ -2095,7 +2255,7 @@ class SorterService:
                 self._clear_busy(path)
                 moved.append(rec)
                 dest_file = Path(rec["dest_path"])
-                if dest_file.suffix.lower() == ".zip":
+                if dest_file.suffix.lower() == ".zip" and place_root is None:
                     matched_rule = (
                         next(
                             (r for r in cfg.rules if r.enabled and r.name == decision.matched_rule and r.auto_unzip),

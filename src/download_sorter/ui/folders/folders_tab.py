@@ -85,6 +85,7 @@ PAGE_WAITING = 3
 PAGE_EMPTY = 4
 PAGE_PROJECT = 5
 PAGE_UNLISTED = 6  # a real folder in Downloads that isn't one of your folders
+PAGE_PLACE = 7  # one of the other places: a folder outside Downloads
 
 # Sidebar section headers: type folders, projects, and finished projects.
 SECTION_TYPES = "types"
@@ -177,6 +178,12 @@ QListWidget#TrayList::item, QListWidget#PageList::item { padding: 5px 4px; borde
 QListWidget#TrayList::item:hover, QListWidget#PageList::item:hover { background: #232326; }
 QListWidget#TrayList::item:selected, QListWidget#PageList::item:selected { background: rgba(10,132,255,0.22); }
 """
+
+
+def op_snooze_days() -> int:
+    from download_sorter.other_places import SNOOZE_DAYS
+
+    return SNOOZE_DAYS
 
 
 # ---------------------------------------------------------------------------
@@ -2480,6 +2487,16 @@ class FoldersTab(QWidget):
         # The tip shows the first time only. It stays for this visit, then never again.
         self._tip_this_visit = not bool(getattr(service.config, "folder_tip_seen", False))
         self._just_made: set[str] = set()  # lower-case paths of folders made from this screen
+        from download_sorter.ui.folders.places import PlacesSection
+
+        self._selected_place = ""
+        self.places = PlacesSection(side)
+        self.places.place_clicked.connect(self.open_place)
+        self.places.add_clicked.connect(self.add_place)
+        self.places.ready_clicked.connect(self.open_ready)
+        sl.addWidget(self.places)
+        self._ready: list[Any] = []
+        self._ready_running = False
 
         split.addWidget(side)
 
@@ -2496,6 +2513,9 @@ class FoldersTab(QWidget):
         self.page_empty = _EmptyPage(self)
         self.page_project = _ProjectPage(self)
         self.page_unlisted = _UnlistedPage(self)
+        from download_sorter.ui.folders.places import PlacePage
+
+        self.page_place = PlacePage(self)
         for p in (
             self.page_folder,
             self.page_other,
@@ -2504,6 +2524,7 @@ class FoldersTab(QWidget):
             self.page_empty,
             self.page_project,
             self.page_unlisted,
+            self.page_place,
         ):
             self.stack.addWidget(p)
         self.stack.setCurrentIndex(PAGE_EMPTY)
@@ -2817,6 +2838,7 @@ class FoldersTab(QWidget):
         self._refresh_tree_counts()
         self._refresh_handled_rows()
         self._refresh_tray()
+        self.refresh_ready()
         # Folders made from here stay listed: once a look at Downloads finds them, they are
         # listed because they are there.
         self._just_made = {p for p in self._just_made if self.is_missing(p)}
@@ -3067,6 +3089,7 @@ class FoldersTab(QWidget):
     def refresh(self) -> None:
         self._decisions_for = -1
         self._leftover_for = None
+        self._refresh_places()
         self._rebuild_tree()
         self._refresh_handled_rows()
         self._refresh_tray()
@@ -3393,6 +3416,13 @@ class FoldersTab(QWidget):
         return self._page
 
     def _refresh_page(self) -> None:
+        if self._page == PAGE_PLACE:
+            place = self.place_at(self._selected_place)
+            if place is None:
+                self._page = PAGE_EMPTY
+            else:
+                self.page_place.show_place(place, self.config().inbox_days)
+                return
         if self._stack_index() == PAGE_PROJECT:
             self.page_project.show_project(self._selected)
         elif self._stack_index() == PAGE_UNLISTED:
@@ -3422,6 +3452,8 @@ class FoldersTab(QWidget):
                 self.tree.clearSelection()
             self.tree.blockSignals(False)
         self._page = page
+        if page != PAGE_PLACE:
+            self.places.set_selected("")
         self._refresh_handled_rows()
         self._refresh_page()
         if self.stack.currentIndex() != self._stack_index():
@@ -3654,6 +3686,218 @@ class FoldersTab(QWidget):
                 self.show_page(PAGE_FOLDER)
 
         run_async(_work, _done, lambda err: self.notice.emit(f"Could not look inside “{leaf}”: {err}", None), parent=self)
+
+    # ------------------------------------------------------------------
+    # Other places (folders outside Downloads) and Ready to move on
+    # ------------------------------------------------------------------
+    def place_at(self, path: str) -> Any:
+        for place in self.config().other_places:
+            if place.path == path:
+                return place
+        return None
+
+    def _refresh_places(self) -> None:
+        self.places.load(list(self.config().other_places), selected=self._selected_place if self._page == PAGE_PLACE else "")
+        self.places.set_ready(len(self.ready_to_show(self._ready)))
+
+    def ready_to_show(self, items: list[Any], *, now: float | None = None) -> list[Any]:
+        """Ready files the sidebar mentions: after "Not now", only files that weren't listed then, until it runs out."""
+        cfg = self.config()
+        if (time.time() if now is None else now) >= float(cfg.inbox_snooze_until or 0.0):
+            return list(items)
+        snoozed = {str(p).lower() for p in cfg.inbox_snoozed}
+        return [i for i in items if str(i.src).lower() not in snoozed]
+
+    def _save_quietly(self, edit: Callable[[Config], None]) -> None:
+        """Save a small setting with no note or Undo (snoozing, files kept in Downloads)."""
+        cfg = copy.deepcopy(self.config())
+        edit(cfg)
+        self.config_committed.emit(cfg)
+
+    def open_place(self, path: str) -> None:
+        if self.place_at(path) is None:
+            return
+        self._selected_place = path
+        self.places.set_selected(path)
+        self.show_page(PAGE_PLACE)
+
+    def exec_dialog(self, dlg: QDialog) -> bool:
+        """Show a sheet and return True when the person pressed its main button. Tests replace this."""
+        return dlg.exec() == QDialog.DialogCode.Accepted
+
+    def _top_folders(self) -> list[str]:
+        tops = sorted({rel.split("\\", 1)[0] for rel in self._disk_dirs.values() if rel}, key=str.lower)
+        return [t for t in tops if t.lower() not in ("duplicates", "projects")]
+
+    def add_place(self) -> None:
+        """Add a place outside Downloads. Nothing moves; files already in Downloads are listed afterwards."""
+        from download_sorter.ui.folders.places import AddPlaceSheet
+
+        cfg = self.config()
+        dlg = AddPlaceSheet(cfg, self.service.watch_root, self._top_folders(), parent=self)
+        self.last_place_sheet = dlg
+        if not self.exec_dialog(dlg):
+            return
+        place = dlg.place()
+        new = copy.deepcopy(cfg)
+        new.other_places.append(place)
+        if place.when == "later":
+            new.inbox_enabled = True
+        self._selected_place = place.path
+        self._page = PAGE_PLACE
+        self.commit(new, f"Added “{place.name}” as a place outside Downloads")
+        QTimer.singleShot(0, lambda: self.open_ready(only_if_any=True))
+
+    def edit_place(self, path: str) -> None:
+        from download_sorter.ui.folders.places import AddPlaceSheet
+
+        cfg = self.config()
+        place = self.place_at(path)
+        if place is None:
+            return
+        dlg = AddPlaceSheet(cfg, self.service.watch_root, self._top_folders(), place=place, parent=self)
+        self.last_place_sheet = dlg
+        if not self.exec_dialog(dlg):
+            return
+        changed = dlg.place()
+        new = copy.deepcopy(cfg)
+        new.other_places = [changed if p.path == path else p for p in new.other_places]
+        if changed.when == "later":
+            new.inbox_enabled = True
+        self.commit(new, f"Changed what goes to “{changed.name}”")
+        QTimer.singleShot(0, lambda: self.open_ready(only_if_any=True))
+
+    def toggle_place_when(self, path: str) -> None:
+        place = self.place_at(path)
+        if place is None:
+            return
+        new = copy.deepcopy(self.config())
+        for p in new.other_places:
+            if p.path == path:
+                p.when = "later" if p.when == "now" else "now"
+                if p.when == "later":
+                    new.inbox_enabled = True
+                msg = (
+                    f"Files go to “{p.name}” right away"
+                    if p.when == "now"
+                    else f"Files go to “{p.name}” after {new.inbox_days} days in Downloads"
+                )
+        self.commit(new, msg)
+        self.refresh_ready()
+
+    def remove_place(self, path: str) -> None:
+        """Take a place off the list. The folder and its files are never touched."""
+        place = self.place_at(path)
+        if place is None:
+            return
+        new = copy.deepcopy(self.config())
+        new.other_places = [p for p in new.other_places if p.path != path]
+        self._selected_place = ""
+        self._page = PAGE_EMPTY
+        self.commit(new, f"Stopped sending files to “{place.name}”. The folder wasn't touched.")
+        self._select_first_folder()
+        self.refresh_ready()
+
+    def refresh_ready(self) -> None:
+        """Count the files ready to move on, off the GUI thread."""
+        cfg = self.config()
+        if not cfg.other_places:
+            self._ready = []
+            self.places.set_ready(0)
+            return
+        if self._ready_running:
+            return
+        self._ready_running = True
+        svc = self.service
+
+        def _done(items: list[Any]) -> None:
+            self._ready_running = False
+            if not shiboken6.isValid(self):
+                return
+            self._ready = list(items)
+            self.places.set_ready(len(self.ready_to_show(self._ready)))
+
+        def _fail(_err: str) -> None:
+            self._ready_running = False
+
+        run_async(svc.find_ready_to_move_on, _done, _fail, parent=self)
+
+    def open_ready(self, only_if_any: bool = False) -> None:
+        """List what is ready to move on (read fresh), then move the ticked files. One Undo."""
+        from download_sorter.ui.folders.places import ReadyDialog
+
+        svc = self.service
+
+        def _done(items: list[Any]) -> None:
+            if not shiboken6.isValid(self):
+                return
+            self._ready = list(items)
+            if not items:
+                self.places.set_ready(0)
+                if not only_if_any:
+                    self.notice.emit("Nothing is ready to move on right now.", None)
+                return
+            dlg = ReadyDialog(self.config(), items, parent=self)
+            self.last_ready_dialog = dlg
+            if self.exec_dialog(dlg):
+                if dlg.keep_unticked() and dlg.unticked():
+                    keep = [i.src for i in dlg.unticked()]
+                    self._save_quietly(lambda c: setattr(c, "inbox_keep", [*c.inbox_keep, *keep]))
+                self._ready = [i for i in self._ready if i not in dlg.chosen()]
+                self.move_ready(dlg.chosen())
+            elif dlg.not_now:
+                until = time.time() + 86400.0 * op_snooze_days()
+                listed = [i.src for i in items]
+
+                def _snooze(c: Config) -> None:
+                    c.inbox_snooze_until = until
+                    c.inbox_snoozed = listed
+
+                self._save_quietly(_snooze)
+            self.places.set_ready(len(self.ready_to_show(self._ready)))
+
+        run_async(svc.find_ready_to_move_on, _done, lambda err: self.notice.emit(f"Could not look in Downloads: {err}", None), parent=self)
+
+    def move_ready(self, items: list[Any]) -> None:
+        if not items:
+            return
+        svc = self.service
+
+        def _work(progress: Callable[..., None]) -> dict[str, Any]:
+            return svc.move_on_to_places(items, on_progress=progress)
+
+        def _done(res: dict[str, Any]) -> None:
+            n = int(res.get("moved_count", 0))
+            batch = str(res.get("batch_id") or "")
+            skipped = len(res.get("skipped", []))
+            tail = f" {skipped} stayed in Downloads." if skipped else ""
+            if n and batch:
+                self.notice.emit(
+                    f"Moved {n} file{'s' if n != 1 else ''} on to {'their places' if n != 1 else 'its place'}.{tail}",
+                    lambda b=batch: self.undo_batch(b),
+                )
+            else:
+                self.notice.emit(f"Nothing moved.{tail}", None)
+            QTimer.singleShot(0, self.scan_disk)
+
+        self.run_action(_work, _done, "Moving files on")
+
+    def undo_batch(self, *batch_ids: str) -> None:
+        """Undo batches this screen ran (moving on, combining folders), off the GUI thread."""
+        svc = self.service
+
+        def _work(progress: Callable[..., None]) -> dict[str, Any]:
+            restored = 0
+            for b in batch_ids:
+                restored += int(svc.undo_batch_id(b, on_progress=progress).get("restored", 0))
+            return {"restored": restored}
+
+        def _done(res: dict[str, Any]) -> None:
+            n = int(res.get("restored", 0))
+            self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back.", None)
+            QTimer.singleShot(0, self.scan_disk)
+
+        self.run_action(_work, _done, "Putting files back")
 
     def run_welcome(
         self,
