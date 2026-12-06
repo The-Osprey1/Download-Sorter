@@ -645,6 +645,11 @@ def _move_with_retries(src: Path, dest: Path, *, on_collision: CollisionHandler 
                         stage_dir = staging_dir_for(dest.parent, f"xvol-{uuid.uuid4().hex[:8]}")
                         staged_file = stage_dir / dest.name
                         shutil.copy2(str(src), str(staged_file))
+                        # Check the copy before the original goes: same size, or no move.
+                        if staged_file.stat().st_size != src.stat().st_size:
+                            bad, staged_file = staged_file, None
+                            bad.unlink(missing_ok=True)
+                            raise OSError(errno.EIO, "The copy on the other drive came out a different size", str(src))
                 _commit_no_clobber(staged_file, dest)
                 staged_file = None
                 os.unlink(src)
@@ -721,12 +726,22 @@ def execute_move(
     watch_root: Path,
     settle_seconds: float = 0.0,
     source_url: str = "",
+    dest_root: Path | None = None,
+    duplicates_root: Path | None = None,
+    look_for_renamed: bool = True,
 ) -> dict[str, Any] | None:
     """Safely move one settled, unlocked file according to ``decision``.
 
     The move is journaled in two phases: a PENDING row is written before the file
     is touched and becomes COMPLETED once the file is in place, so a crash in
     between can always be reconciled on the next start.
+
+    ``dest_root`` sends the file to a folder outside ``watch_root`` (one of the
+    person's other places): ``decision.relative_dest`` is then relative to it. That
+    folder must already exist; it is never made. ``duplicates_root`` is the folder
+    whose Duplicates folder takes an exact copy (``watch_root`` when not given).
+    ``look_for_renamed`` also treats an identical file under another name in that
+    folder as a duplicate.
     """
     if decision.action != "move" or decision.relative_dest is None:
         return None
@@ -745,32 +760,38 @@ def execute_move(
     # Settings write folders with backslashes (Windows); split on both so a path
     # means the same folder on any system.
     rel_parts = [p for p in re.split(r"[\\/]", str(decision.relative_dest)) if p not in ("", ".")]
+    target_root = watch_root if dest_root is None else Path(dest_root)
+    if dest_root is not None and (not target_root.is_dir() or not rel_parts or ".." in rel_parts):
+        # Another place must be there already (drive plugged in, OneDrive on).
+        logging.info("Not moving %s: %s is not reachable right now", src.name, target_root)
+        return None
     try:
         # The folder may be made by another move at this very moment: resolve steadily.
-        planned_dest = steady_resolve(watch_root.joinpath(*rel_parts))
+        planned_dest = steady_resolve(target_root.joinpath(*rel_parts))
     except OSError:
         logging.warning("Not moving %s: could not read where it goes", src.name)
         return None
-    if not is_under_watch_root(planned_dest, watch_root):
+    if not is_under_watch_root(planned_dest, target_root):
         # Last line of defence: settings are cleaned when they load (dest.py), so
         # this only trips on a hand-made decision. Never move a file out of the folder.
         logging.warning("Not moving %s: %s is outside the watched folder", src.name, planned_dest)
         return None
+    dup_root = watch_root if duplicates_root is None else Path(duplicates_root)
     if planned_dest == src_resolved or _same_file(src, planned_dest):
         return None  # already where it belongs: never treat a file as a duplicate of itself
     existing_counterpart = find_existing_counterpart(src, planned_dest)
     final_dest, is_dup = resolve_destination(
         src,
         planned_dest,
-        watch_root,
+        dup_root,
         counterpart=existing_counterpart,
         _counterpart_checked=True,
     )
-    if not is_dup:
-        renamed_dup = find_renamed_duplicate(src, db=db, watch_root=watch_root)
+    if not is_dup and look_for_renamed:
+        renamed_dup = find_renamed_duplicate(src, db=db, watch_root=dup_root)
         if renamed_dup is not None:
             month_dir = datetime.now().strftime("%Y-%m")
-            dup_target = watch_root / DUPLICATES_DIR / month_dir / src.name
+            dup_target = dup_root / DUPLICATES_DIR / month_dir / src.name
             final_dest = _next_available_name(dup_target)
             is_dup = True
             existing_counterpart = renamed_dup
@@ -800,7 +821,7 @@ def execute_move(
         nonlocal existing_counterpart
         if not state["dup"] and taken.is_file() and files_are_identical(src_resolved, taken):
             month_dir = datetime.now().strftime("%Y-%m")
-            nxt = _next_available_name(watch_root / DUPLICATES_DIR / month_dir / src.name)
+            nxt = _next_available_name(dup_root / DUPLICATES_DIR / month_dir / src.name)
             state["dup"] = True
             existing_counterpart = taken
         else:
