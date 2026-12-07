@@ -1627,6 +1627,131 @@ class SorterService:
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
+    def combine_twin_folders(
+        self,
+        keep: str,
+        other: str,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        """Put the folder ``other`` together with ``keep`` (the same folder kept twice). One batch, one Undo.
+
+        Read again from disk just before anything moves (``twin_folders.plan_combine``):
+        files only in ``other`` move into ``keep`` at the same place inside; exact
+        copies (whole contents compared) go to the app's own Kept copies space, never
+        to Downloads › Duplicates; files with the same name but other contents, and
+        cloud-only files, stay where they are. Nothing is replaced or deleted. Folders
+        the move left truly empty inside ``other`` are removed and listed in
+        ``removed_dirs`` so Undo can make them again.
+        """
+        from download_sorter import twin_folders
+
+        out: dict[str, Any] = {
+            "ok": True, "batch_id": "", "moved": [], "moved_count": 0, "kept_copies": 0,
+            "conflicts": [], "online_only": [], "skipped": [], "removed_dirs": [],
+        }
+        try:
+            kr, orr = Path(keep).resolve(), Path(other).resolve()
+        except OSError:
+            out["ok"] = False
+            return out
+        home = Path.home().resolve()
+        data_dir = self.paths.data_dir.resolve()
+        bad = (
+            not kr.is_dir() or not orr.is_dir() or kr == orr or kr in orr.parents or orr in kr.parents
+            or orr in (home, self.watch_root.resolve()) or orr in home.parents or len(orr.parts) < 3
+            or data_dir == orr or data_dir in orr.parents or orr in data_dir.parents
+        )
+        if bad:
+            out["ok"] = False
+            return out
+        plan = twin_folders.plan_combine(kr, orr)
+        out["conflicts"] = list(plan.conflicts)
+        out["online_only"] = list(plan.online_only)
+        batch_id = f"twins-{uuid.uuid4().hex[:8]}"
+        kept_dir: Path | None = None
+        if plan.copies:
+            kept_dir = twin_folders.start_kept_batch(self.paths.data_dir, batch_id, kr, orr) / orr.name
+            kept_dir.mkdir(parents=True, exist_ok=True)
+        moved: list[dict[str, Any]] = []
+        jobs = [(src, rel, False) for src, rel in plan.moves] + [(src, rel, True) for src, rel in plan.copies]
+        total = len(jobs)
+        for idx, (src, rel, is_copy) in enumerate(jobs, start=1):
+            if on_progress is not None:
+                on_progress(idx - 1, total, src.name)
+            if is_file_locked(src):
+                out["skipped"].append({"src": str(src), "why": move_plan.HOLD_OPEN})
+                continue
+            parts = [p for p in rel.split("/") if p]
+            target_root = kept_dir if is_copy else kr
+            if target_root is None:
+                continue
+            if not is_copy and kr.joinpath(*parts).exists():
+                out["conflicts"].append(rel)  # something arrived there since the plan: keep both, decide later
+                continue
+            decision = RouteDecision(
+                action="move",
+                relative_dest=Path(*parts),
+                reason=(
+                    f"An exact copy of a file in {kr.name}, kept for {twin_folders.KEPT_COPIES_DAYS} days"
+                    if is_copy
+                    else f"Put together with {kr.name} in {kr.parent}"
+                ),
+                matched_rule="Same folder in two places",
+                match_type="rule",
+            )
+            try:
+                rec = execute_move(
+                    src,
+                    decision,
+                    batch_id=batch_id,
+                    db=self.db,
+                    watch_root=orr,
+                    settle_seconds=0.0,
+                    dest_root=target_root,
+                    duplicates_root=kept_dir or (twin_folders.kept_copies_root(self.paths.data_dir) / batch_id),
+                    look_for_renamed=False,
+                )
+            except OSError as exc:
+                logging.warning("Could not move %s: %s", src, exc)
+                rec = None
+            if rec is None:
+                out["skipped"].append({"src": str(src), "why": "It could not be moved."})
+                continue
+            moved.append(rec)
+            if is_copy:
+                out["kept_copies"] += 1
+        # Take away the folders the move left truly empty, deepest first. Never one with anything in it.
+        for dirpath, _dirs, _files in sorted(os.walk(orr), key=lambda t: -len(t[0])):
+            here = Path(dirpath)
+            try:
+                if here.is_symlink() or any(True for _ in os.scandir(here)):
+                    continue
+                here.rmdir()
+                out["removed_dirs"].append(str(here))
+            except OSError:
+                continue
+        if on_progress is not None and total > 0:
+            on_progress(total, total, "Complete")
+        if moved:
+            self.db.checkpoint()
+            if self.on_moves_completed is not None:
+                try:
+                    self.on_moves_completed(batch_id, moved)
+                except Exception:
+                    logging.exception("Error in on_moves_completed callback")
+        out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
+        return out
+
+    def undo_twin_combine(self, batch_id: str, removed_dirs: list[str], *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+        """Undo one combine: make its removed folders again, then put every file back."""
+        for raw in reversed(list(removed_dirs)):
+            try:
+                Path(raw).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                logging.warning("Could not make %s again: %s", raw, exc)
+        return self.undo_batch_id(batch_id, on_progress=on_progress)
+
     def undo_batch_id(self, batch_id: str, *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
         """Undo one named batch (and only that one)."""
         if not batch_id:
@@ -1894,6 +2019,12 @@ class SorterService:
             migrate_duplicates_folder(root, self.db)
         slicer_sync.configure(self.paths.data_dir)
         slicer_sync.flush()
+        try:
+            from download_sorter import twin_folders
+
+            twin_folders.prune_kept_copies(self.paths.data_dir)
+        except Exception:
+            logging.exception("Could not put away old kept copies")
         try:
             self.db.prune_undo_holds()
             self.db.prune_missing_hashes()

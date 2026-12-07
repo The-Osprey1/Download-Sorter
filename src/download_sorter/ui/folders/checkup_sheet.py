@@ -9,6 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -47,6 +48,8 @@ class CheckupDialog(QDialog):
         self.resize(620, 560)
         self.setStyleSheet(_STYLE)
         self._boxes: list[tuple[QCheckBox, ck.Finding]] = []
+        self._twin_boxes: list[tuple[QCheckBox, QComboBox, object]] = []
+        twins = list(getattr(result, "twins", []) or [])
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
@@ -56,7 +59,7 @@ class CheckupDialog(QDialog):
         lay.addWidget(head)
         sure = result.sure
         empties = [f for f in result.info if f.kind == ck.EMPTY and f.removable]
-        tail = " Nothing moves until you press Apply." if sure else ""
+        tail = " Nothing moves until you press Apply." if (sure or twins or empties) else ""
         lay.addWidget(_label(ck.summary_line(result) + tail, self, "Muted"))
 
         scroll = QScrollArea(self)
@@ -88,7 +91,7 @@ class CheckupDialog(QDialog):
                 cl.addLayout(row)
                 self._boxes.append((box, f))
             bl.addWidget(card)
-        else:
+        elif not twins:
             card, cl = self._card(body)
             cl.addWidget(_label("Nothing here needs changing", card, "CardTitle"))
             cl.addWidget(
@@ -100,6 +103,11 @@ class CheckupDialog(QDialog):
                 )
             )
             bl.addWidget(card)
+
+        if twins:
+            bl.addWidget(_label("SAME FOLDER IN TWO PLACES", body, "SideEyebrow", wrap=False))
+            for twin in twins:
+                bl.addWidget(self._twin_card(body, twin))
 
         bl.addWidget(self._claude_card(body, claude_on))
 
@@ -132,12 +140,12 @@ class CheckupDialog(QDialog):
         foot = QHBoxLayout()
         self.foot_note = _label("", self, "Muted")
         foot.addWidget(self.foot_note, 1)
-        self.close_btn = _quiet_button("Close" if not (sure or empties) else "Cancel", "Close without changing anything", self)
+        self.close_btn = _quiet_button("Close" if not (sure or empties or twins) else "Cancel", "Close without changing anything", self)
         self.close_btn.clicked.connect(self.reject)
         foot.addWidget(self.close_btn)
         self.apply_btn = _quiet_button("Apply", "Make the ticked changes. One Undo puts them back.", self, "Primary")
         self.apply_btn.clicked.connect(self.accept)
-        self.apply_btn.setVisible(bool(sure or empties))
+        self.apply_btn.setVisible(bool(sure or empties or twins))
         foot.addWidget(self.apply_btn)
         lay.addLayout(foot)
         self._sync()
@@ -149,6 +157,64 @@ class CheckupDialog(QDialog):
         cl.setContentsMargins(14, 12, 14, 12)
         cl.setSpacing(6)
         return frame, cl
+
+    def _twin_card(self, parent: QWidget, twin: object) -> QFrame:
+        """One folder kept twice: both places, which copy to keep, conflicts, and a tick to put them together."""
+        from download_sorter import twin_folders as tw
+
+        assert isinstance(twin, tw.TwinFolder)
+        card, cl = self._card(parent)
+        box = QCheckBox(f"Put “{twin.name}” together  ·  {twin.total} files", card)
+        box.setChecked(False)  # outside Downloads: only when the person ticks it
+        box.setAccessibleName(f"Put {twin.name} together")
+        box.setToolTip(f"{twin.a}\n{twin.b}")
+        box.toggled.connect(lambda _on: self._sync())
+        cl.addWidget(box)
+        for path, place in ((twin.a, twin.a_place), (twin.b, twin.b_place)):
+            line = _label(f"{place}:  {twin.same} same, {twin.only_in(path)} only here", card, "Muted")
+            line.setToolTip(path)
+            line.setContentsMargins(26, 0, 0, 0)
+            cl.addWidget(line)
+        row = QHBoxLayout()
+        row.setContentsMargins(26, 0, 0, 0)
+        row.addWidget(_label("Keep the copy in", card, "Muted", wrap=False))
+        keep = QComboBox(card)
+        keep.setAccessibleName(f"Which copy of {twin.name} to keep")
+        keep.setToolTip("The files only in the other copy move into this one")
+        keep.addItem(twin.a_place, twin.a)
+        keep.addItem(twin.b_place, twin.b)
+        keep.setCurrentIndex(0 if twin.keep == twin.a else 1)
+        row.addWidget(keep)
+        row.addStretch(1)
+        cl.addLayout(row)
+        why = _label(tw.why_text(twin), card, "Muted")
+        why.setContentsMargins(26, 0, 0, 0)
+        keep.currentIndexChanged.connect(lambda _i: why.setText(tw.why_text(twin, str(keep.currentData()))))
+        cl.addWidget(why)
+        conflicts = tw.conflicts_text(twin)
+        if conflicts:
+            lbl = _label("Conflicts: " + conflicts, card, "Muted")
+            lbl.setContentsMargins(26, 0, 0, 0)
+            cl.addWidget(lbl)
+        if twin.online_only:
+            n = twin.online_only
+            lbl = _label(
+                f"{n} file{'s are' if n != 1 else ' is'} only online in the cloud, so the app doesn't open "
+                f"{'them' if n != 1 else 'it'}. {'They stay' if n != 1 else 'It stays'} where {'they are' if n != 1 else 'it is'}.",
+                card,
+                "Muted",
+            )
+            lbl.setContentsMargins(26, 0, 0, 0)
+            cl.addWidget(lbl)
+        heads_up = _label(tw.HEADS_UP, card, "Muted")
+        heads_up.setContentsMargins(26, 0, 0, 0)
+        cl.addWidget(heads_up)
+        self._twin_boxes.append((box, keep, twin))
+        return card
+
+    def chosen_twins(self) -> list[tuple[object, str]]:
+        """Ticked folders kept twice, each with the full path of the copy to keep."""
+        return [(twin, str(keep.currentData())) for box, keep, twin in self._twin_boxes if box.isChecked()]
 
     def _claude_card(self, parent: QWidget, claude_on: bool) -> QFrame:
         card, cl = self._card(parent)
@@ -196,10 +262,10 @@ class CheckupDialog(QDialog):
 
     def _sync(self) -> None:
         picked = self.chosen()
-        n = len(picked)
+        n = len(picked) + len(self.chosen_twins())
         self.apply_btn.setEnabled(n > 0)
         self.apply_btn.setText(f"Apply {n} change{'s' if n != 1 else ''}" if n else "Apply")
-        if not self._boxes:
+        if not self._boxes and not self._twin_boxes:
             self.foot_note.setText("")
         elif any(f.kind == ck.DONE for f in picked):
             self.foot_note.setText("One Undo puts the files back. A project put in Done has its own Undo.")

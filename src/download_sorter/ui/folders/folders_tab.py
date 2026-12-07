@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import html
+import logging
 from dataclasses import dataclass, field
 import os
 import re
@@ -3897,7 +3898,15 @@ class FoldersTab(QWidget):
         svc = self.service
 
         def _work() -> Any:
-            return ck.run_checkup(root, cfg, loose=svc.simulate_top_level())
+            from download_sorter import twin_folders
+
+            result = ck.run_checkup(root, cfg, loose=svc.simulate_top_level())
+            try:
+                result.twins = twin_folders.find_twins(cfg, root).twins
+            except Exception:  # noqa: BLE001 - the rest of the checkup still shows
+                logging.exception("Could not look for folders kept in two places")
+                result.twins = []
+            return result
 
         self.btn_checkup.setEnabled(False)
 
@@ -3919,6 +3928,62 @@ class FoldersTab(QWidget):
         self.last_checkup_dialog = dlg
         if self.exec_checkup(dlg):
             self.apply_checkup(result, dlg.chosen())
+            twins = dlg.chosen_twins()
+            if twins:
+                self.combine_twins(twins)
+
+    def combine_twins(self, chosen: list[tuple[Any, str]]) -> None:
+        """Put each ticked folder kept twice together, off the GUI thread, with one Undo for all of them."""
+        svc = self.service
+
+        def _work(progress: Callable[..., None]) -> dict[str, Any]:
+            runs: list[dict[str, Any]] = []
+            for twin, keep in chosen:
+                other = twin.b if keep == twin.a else twin.a
+                res = svc.combine_twin_folders(keep, other, on_progress=progress)
+                res["name"] = twin.name
+                runs.append(res)
+            return {"runs": runs}
+
+        def _done(res: dict[str, Any]) -> None:
+            runs = list(res.get("runs") or [])
+            undo_parts = [(str(r.get("batch_id") or ""), list(r.get("removed_dirs") or [])) for r in runs]
+            undo_parts = [(b, d) for b, d in undo_parts if b or d]
+            moved = sum(int(r.get("moved_count", 0)) for r in runs)
+            kept = sum(int(r.get("kept_copies", 0)) for r in runs)
+            conflicts = sum(len(r.get("conflicts") or []) for r in runs)
+            refused = [r.get("name", "") for r in runs if not r.get("ok", True)]
+            names = ", ".join(f"“{r.get('name', '')}”" for r in runs if r.get("ok", True))
+            if not undo_parts:
+                why = " Those folders couldn't be combined." if refused else ""
+                self.notice.emit(f"Nothing moved.{why}", None)
+                return
+            bits = [f"Put {names} together: {moved} file{'s' if moved != 1 else ''} moved"]
+            if kept:
+                bits.append(f"{kept} exact cop{'ies' if kept != 1 else 'y'} kept aside")
+            if conflicts:
+                bits.append(f"{conflicts} with different contents left for you")
+            message = ", ".join(bits) + "."
+
+            def _undo() -> None:
+                def _uwork(progress: Callable[..., None]) -> dict[str, Any]:
+                    restored = 0
+                    for batch, dirs in undo_parts:
+                        restored += int(svc.undo_twin_combine(batch, dirs, on_progress=progress).get("restored", 0))
+                    return {"restored": restored}
+
+                def _udone(r: dict[str, Any]) -> None:
+                    n = int(r.get("restored", 0))
+                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were.", None)
+                    QTimer.singleShot(0, self.scan_disk)
+
+                self.run_action(_uwork, _udone, "Putting files back")
+
+            self.last_undo = _undo
+            self.notice.emit(message, _undo)
+            QTimer.singleShot(0, self.scan_disk)
+
+        self.run_action(_work, _done, "Putting folders together")
 
     def exec_checkup(self, dlg: QDialog) -> bool:
         """Show the sheet and return True when the person pressed Apply. Tests replace this."""

@@ -122,6 +122,17 @@ def fake_desktop(monkeypatch: pytest.MonkeyPatch) -> FakeWin32Desktop:
     return desktop
 
 
+@pytest.fixture(autouse=True)
+def _no_real_user_folders(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same-folder check looks in Documents, Desktop and OneDrive: point it at an empty home.
+
+    The home sits beside, never inside, the test's own folder, so it can't show up as a folder there.
+    """
+    from download_sorter import twin_folders
+
+    monkeypatch.setattr(twin_folders, "HOME_OVERRIDE", tmp_path_factory.mktemp("home"))
+
+
 @pytest.fixture
 def create_test_file(app_paths: AppPaths) -> Callable[..., Path]:
     """Helper factory fixture to create test download files with configurable names and content."""

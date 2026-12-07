@@ -189,6 +189,8 @@ class CheckupResult:
     folders_seen: int = 0
     seconds: float = 0.0
     capped: bool = False
+    # Folders kept in two places (twin_folders.TwinFolder), filled in by the screen.
+    twins: list = field(default_factory=list)
 
     def by_level(self, level: str) -> list[Finding]:
         return [f for f in self.findings if f.level == level]
