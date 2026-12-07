@@ -143,6 +143,9 @@ class Finding:
     project: str = ""
     # For GATHER and LOOSE: where each file in ``files`` goes, same order.
     dests: tuple[str, ...] = ()
+    # For EMPTY: nothing at all is inside (no hidden or system files either) and no
+    # rule or file type sends files there, so the sheet may offer to remove it.
+    removable: bool = False
 
     @property
     def count(self) -> int:
@@ -150,7 +153,7 @@ class Finding:
 
     @property
     def can_apply(self) -> bool:
-        return self.level == SURE
+        return self.level == SURE or (self.kind == EMPTY and self.removable)
 
     def count_text(self) -> str:
         if self.kind == DONE:
@@ -173,6 +176,9 @@ class _Folder:
     newest: float = 0.0  # newest file change time in the subtree
     bundle: bool = False  # a program or code folder: look, don't touch
     holds_bundle: bool = False  # a program folder is somewhere inside (its files were not counted)
+    # Something is inside that the counts leave out (hidden or system files such as
+    # desktop.ini, hidden folders, links, or folders too deep to look in), anywhere below.
+    keeps_something: bool = False
 
 
 @dataclass
@@ -301,16 +307,20 @@ def _scan(root: Path, max_files: int) -> tuple[dict[str, _Folder], int, bool]:
         for entry in entries:
             try:
                 if entry.is_symlink():
+                    info.keeps_something = True
                     continue
                 if entry.is_dir(follow_symlinks=False):
                     if _hidden_dir(entry.name):
+                        info.keeps_something = True
                         continue
                     subdirs.append((Path(entry.path), _norm(f"{rel}\\{entry.name}" if rel else entry.name)))
                 elif entry.is_file(follow_symlinks=False):
                     if _hidden_file(entry.name):
+                        info.keeps_something = True
                         continue
                     if files_seen >= max_files:
                         capped = True
+                        info.keeps_something = True
                         continue
                     files_seen += 1
                     info.files.append(entry.name)
@@ -320,7 +330,10 @@ def _scan(root: Path, max_files: int) -> tuple[dict[str, _Folder], int, bool]:
                     info.exts[ext] += 1
                     info.kinds[_kind_of(ext) or "?"] += 1
                     info.total += 1
+                else:
+                    info.keeps_something = True
             except OSError:
+                info.keeps_something = True
                 continue
         for sub_path, sub_rel in subdirs:
             child = _Folder(rel=sub_rel, depth=depth + 1)
@@ -333,6 +346,8 @@ def _scan(root: Path, max_files: int) -> tuple[dict[str, _Folder], int, bool]:
                 info.holds_bundle = True
             if not child.bundle and depth + 1 < MAX_DEPTH:
                 stack.append((sub_path, sub_rel, depth + 1))
+            elif not child.bundle:
+                child.keeps_something = True  # not looked inside
     # Roll totals up from the deepest folders.
     for rel in sorted(order, key=lambda r: r.count("\\") if r else -1, reverse=True):
         if not rel:
@@ -344,6 +359,7 @@ def _scan(root: Path, max_files: int) -> tuple[dict[str, _Folder], int, bool]:
         p.exts.update(f.exts)
         p.newest = max(p.newest, f.newest)
         p.holds_bundle = p.holds_bundle or f.holds_bundle or f.bundle
+        p.keeps_something = p.keeps_something or f.keeps_something
     return folders, files_seen, capped
 
 
@@ -711,6 +727,46 @@ def _inside(root: Path, path: Path) -> bool:
         return False
 
 
+def _set_up_for(rel: str, folders: dict[str, _Folder], cfg: Config) -> str:
+    """What the settings send to ``rel`` or a folder inside it, in a few words ("" when nothing).
+
+    A folder that a file type, a rule or a project sends files to comes back on the
+    next download, so the checkup never offers to remove it.
+    """
+    from download_sorter import folder_designer as fd
+
+    inside = {k.lower() for k in folders if k and _under(k, rel)}
+    try:
+        arch = fd.working_architecture(cfg)
+    except Exception:  # noqa: BLE001 - unreadable settings: play safe
+        return "files"
+    exts: set[str] = set()
+    found = False
+    for node in arch.nodes:
+        if _norm(arch.node_relative_path(node.id)).lower() not in inside:
+            continue
+        if node.extensions or node.keywords or node.domains:
+            found = True
+            exts.update(e.lower() for e in node.extensions if e)
+    sent_to = [r.destination for r in cfg.rules if r.enabled] + [p.folder for p in cfg.projects]
+    if any(_norm(d).lower() in inside for d in sent_to if d):
+        found = True
+    for ext, base in (cfg.category_map or {}).items():
+        dests = [_norm(str(base or ""))]
+        sub = str((cfg.type_subfolders or {}).get(ext, "") or "") if cfg.use_type_subfolders else ""
+        if sub:
+            dests.append(_norm(f"{base}\\{sub}"))
+        if any(d and d.lower() in inside for d in dests):
+            found = True
+            exts.add(str(ext).lower())
+    if not found:
+        return ""
+    shown = sorted(exts)[:3]
+    if not shown:
+        return "some files"
+    return (", ".join(shown[:-1]) + " and " + shown[-1] if len(shown) > 1 else shown[0]) + " files"
+
+
 def _check_info(folders: dict[str, _Folder], cfg: Config) -> list[Finding]:
     out: list[Finding] = []
     for rel, f in sorted(folders.items(), key=lambda kv: kv[0].lower()):
@@ -720,8 +776,17 @@ def _check_info(folders: dict[str, _Folder], cfg: Config) -> list[Finding]:
         parent = folders.get(rel.rsplit("\\", 1)[0] if "\\" in rel else "")
         if f.total == 0 and not f.holds_bundle and parent is not None and (parent.total > 0 or not parent.rel):
             # The highest folder with no files anywhere inside (its empty subfolders count with it).
-            why = "No files inside" + (", only empty folders." if f.children else ".") + " Remove it yourself if you don't need it."
-            out.append(Finding(EMPTY, INFO, f"{_crumb(rel)} is empty", why, folders=(rel,)))
+            inside = "No files inside" + (", only empty folders." if f.children else ".")
+            set_up = _set_up_for(rel, folders, cfg)
+            if set_up:
+                why = f"{inside} It is still set up for {set_up}, so it comes back when one downloads."
+                out.append(Finding(EMPTY, INFO, f"{_crumb(rel)} is empty", why, folders=(rel,)))
+            elif f.keeps_something:
+                why = f"{inside} It holds hidden or system files (like desktop.ini), so it is left alone."
+                out.append(Finding(EMPTY, INFO, f"{_crumb(rel)} is empty", why, folders=(rel,)))
+            else:
+                why = f"{inside} Tick it to remove it. Undo puts it back."
+                out.append(Finding(EMPTY, INFO, f"{_crumb(rel)} is empty", why, folders=(rel,), removable=True))
         elif _ODD_NAMES.match(leaf):
             out.append(
                 Finding(

@@ -1671,6 +1671,64 @@ class SorterService:
         res["held"] = len(plan.held)
         return res
 
+    def remove_empty_folders(self, rels: list[str]) -> dict[str, Any]:
+        """Remove folders in Downloads that hold nothing at all, deepest first.
+
+        A folder is removed only when it is truly empty at that moment: no files, no
+        hidden or system files (desktop.ini stays, and so does its folder), only
+        folders that are themselves removed first. Never Downloads itself and never
+        anything outside it. Returns ``removed`` (paths relative to Downloads, deepest
+        first, so making them again in reverse order puts them back) and ``kept``.
+        """
+        root = self.watch_root.resolve()
+        removed: list[str] = []
+        kept: list[str] = []
+        for raw in rels:
+            clean = to_relative_dest(raw, watch_root=root, fallback="")
+            if not clean:
+                continue
+            top = root.joinpath(*[x for x in str(clean).replace("/", "\\").split("\\") if x]).resolve()
+            if top == root or not is_under_watch_root(top, root) or not top.is_dir() or top.is_symlink():
+                kept.append(str(raw))
+                continue
+            gone: list[str] = []
+            ok = True
+            for dirpath, dirnames, filenames in os.walk(top, topdown=False, followlinks=False):
+                here = Path(dirpath)
+                try:
+                    if filenames or any(True for _ in os.scandir(here)):
+                        ok = False  # something is inside: keep it, and so every folder above it
+                        continue
+                    if here.is_symlink() or here.name.startswith((".", "$", "~")):
+                        ok = False  # a link, or a hidden or system folder: never removed
+                        continue
+                    here.rmdir()
+                    gone.append("\\".join(here.relative_to(root).parts))
+                except OSError:
+                    ok = False
+            removed += gone
+            if not ok:
+                kept.append(str(raw))
+        return {"removed": removed, "kept": kept}
+
+    def restore_empty_folders(self, rels: list[str]) -> int:
+        """Make again the folders ``remove_empty_folders`` removed (Undo)."""
+        root = self.watch_root.resolve()
+        made = 0
+        for rel in reversed(list(rels)):
+            clean = to_relative_dest(rel, watch_root=root, fallback="")
+            if not clean:
+                continue
+            target = root.joinpath(*[x for x in str(clean).replace("/", "\\").split("\\") if x]).resolve()
+            if target == root or not is_under_watch_root(target, root):
+                continue
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                made += 1
+            except OSError as exc:
+                logging.warning("Could not make %s again: %s", target, exc)
+        return made
+
     def evacuate_or_remove_folder_on_disk(
         self,
         source_rel: str,

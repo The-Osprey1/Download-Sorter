@@ -55,6 +55,7 @@ class CheckupDialog(QDialog):
         head.setStyleSheet("font-size: 20px; font-weight: 700;")
         lay.addWidget(head)
         sure = result.sure
+        empties = [f for f in result.info if f.kind == ck.EMPTY and f.removable]
         tail = " Nothing moves until you press Apply." if sure else ""
         lay.addWidget(_label(ck.summary_line(result) + tail, self, "Muted"))
 
@@ -102,7 +103,21 @@ class CheckupDialog(QDialog):
 
         bl.addWidget(self._claude_card(body, claude_on))
 
-        notes = result.info
+        if empties:
+            bl.addWidget(_label("EMPTY FOLDERS  ·  TICK TO REMOVE", body, "SideEyebrow", wrap=False))
+            card, cl = self._card(body)
+            for f in empties:
+                box = QCheckBox(f"Remove {f.title.removesuffix(' is empty')}", card)
+                box.setChecked(False)  # you may keep an empty folder on purpose
+                box.setAccessibleName(f"Remove the empty folder {f.title.removesuffix(' is empty')}")
+                box.setToolTip(f.why)
+                box.toggled.connect(lambda _on: self._sync())
+                cl.addWidget(box)
+                self._boxes.append((box, f))
+            cl.addWidget(_label("Nothing is inside them, not even hidden files. Undo makes them again.", card, "Muted"))
+            bl.addWidget(card)
+
+        notes = [f for f in result.info if not (f.kind == ck.EMPTY and f.removable)]
         if notes:
             bl.addWidget(_label("WORTH A LOOK  ·  NOTHING CHANGES", body, "SideEyebrow", wrap=False))
             card, cl = self._card(body)
@@ -117,12 +132,12 @@ class CheckupDialog(QDialog):
         foot = QHBoxLayout()
         self.foot_note = _label("", self, "Muted")
         foot.addWidget(self.foot_note, 1)
-        self.close_btn = _quiet_button("Close" if not sure else "Cancel", "Close without changing anything", self)
+        self.close_btn = _quiet_button("Close" if not (sure or empties) else "Cancel", "Close without changing anything", self)
         self.close_btn.clicked.connect(self.reject)
         foot.addWidget(self.close_btn)
         self.apply_btn = _quiet_button("Apply", "Make the ticked changes. One Undo puts them back.", self, "Primary")
         self.apply_btn.clicked.connect(self.accept)
-        self.apply_btn.setVisible(bool(sure))
+        self.apply_btn.setVisible(bool(sure or empties))
         foot.addWidget(self.apply_btn)
         lay.addLayout(foot)
         self._sync()

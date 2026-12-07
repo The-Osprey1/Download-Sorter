@@ -2379,6 +2379,10 @@ class FolderOperation:
     created_at: float = field(default_factory=time.time)
     # Folders this edit moved away from: Undo brings them back, so the list keeps them.
     restores: set[str] = field(default_factory=set)
+    # Empty folders this edit removed (deepest first): Undo makes them again.
+    recreate: list[str] = field(default_factory=list)
+    # False for an edit that changed no settings: Undo then leaves the settings alone.
+    settings: bool = True
 
 
 class FoldersTab(QWidget):
@@ -2758,10 +2762,51 @@ class FoldersTab(QWidget):
             return
         op.undone = True
         self._just_made |= op.restores
-        self.config_committed.emit(op.before)
+        if op.settings:
+            self.config_committed.emit(op.before)
         if op.batches:
             self.action_requested.emit("folders:undo_op", op_id)
+        if op.recreate:
+            svc, rels = self.service, list(op.recreate)
+            run_async(lambda: svc.restore_empty_folders(rels), lambda _n: self.scan_disk(), lambda _m: None, parent=self)
         self.refresh()
+
+    def remove_empty_folders(self, rels: list[str]) -> None:
+        """Remove folders that hold nothing at all, as one edit with its own Undo."""
+        rels = [fd.norm_path(r) for r in rels if fd.norm_path(r)]
+        if not rels:
+            return
+        svc = self.service
+
+        def _done(res: dict[str, Any]) -> None:
+            removed = list(res.get("removed") or [])
+            kept = list(res.get("kept") or [])
+            if not removed:
+                self.notice.emit("Nothing was removed: those folders aren't empty any more.", None)
+                QTimer.singleShot(0, self.scan_disk)
+                return
+            tops = [r for r in rels if fd.norm_path(r).lower() in {x.lower() for x in removed}]
+            n = len(tops) or 1
+            message = f"Removed {n} empty folder{'s' if n != 1 else ''}"
+            if kept:
+                message += f" ({len(kept)} kept: something is inside)"
+            op = FolderOperation(
+                op_id=uuid.uuid4().hex[:12],
+                message=message,
+                before=copy.deepcopy(self.service.config),
+                recreate=removed,
+                settings=False,
+            )
+            self._ops[op.op_id] = op
+            undo = self.undo_for(op.op_id)
+            self.last_undo = undo
+            self.notice.emit(message, undo)
+            QTimer.singleShot(0, self.scan_disk)
+
+        def _err(msg: str) -> None:
+            self.notice.emit(f"Those folders were not removed: {msg}", None)
+
+        run_async(lambda: svc.remove_empty_folders(rels), _done, _err, parent=self)
 
     def apply(self, edit: Callable[[Config], fd.Change]) -> bool:
         try:
@@ -3885,6 +3930,12 @@ class FoldersTab(QWidget):
 
         root = self.service.watch_root
         cfg = copy.deepcopy(self.service.config)
+        empties = [f.folders[0] for f in chosen if f.kind == ck.EMPTY and f.removable and f.folders]
+        chosen = [f for f in chosen if f.kind != ck.EMPTY]
+        if empties:
+            self.remove_empty_folders(empties)
+        if not chosen:
+            return
 
         def planner(folders: list[str], c: Config, sources: list[Path]) -> Any:
             return self.service.plan_fill(folders, cfg=c, sources=sources)
