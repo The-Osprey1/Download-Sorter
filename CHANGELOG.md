@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-07
+
+### Added
+- **Same folder in two places.** Check my folders now finds a folder you keep twice, like "Carvera Tool Files" in both Downloads and Documents or OneDrive, and offers to put the two copies together (unticked until you tick it). You pick which copy to keep. Files only in the other copy move in. Files in both are compared by their whole contents: exact copies are kept aside for 30 days in the app's own backup space (not in Downloads › Duplicates), then go to the Recycle Bin. Files with the same name but different contents are listed as conflicts and both stay where they are for you to decide. Files that are only online in OneDrive are never opened or moved. One Undo puts everything back.
+- **Find where a file went.** Type part of a file name in the Folders search box, like "invoice", and files the app already sorted with that name are listed with Show in folder. Ctrl+Shift+Space jumps to the search box.
+- **Remove empty folders.** Check my folders offers to remove folders with nothing at all inside (unticked). Folders a file type, rule or project still sends files to, and folders holding hidden files like desktop.ini, are left alone. Undo makes them again.
+
+### Changed
+- **The Folders list follows Downloads as it changes**, using the file watcher instead of looking through every folder every 4 seconds. That means less disk and battery use, most noticeable with a big Downloads folder or one in OneDrive.
+- **Settings:** the days for "Treat Downloads as an inbox" sit under its switch and hide while it is off. A settings search result that is tucked away behind a switch now points at that switch. Sorty's hello no longer says it takes two seconds.
+
+### Removed
+- The separate Quick Search window (the Folders search box does its job), about 700 lines of code left over from version 3, and two settings that no longer did anything.
+
+### Fixed
+- The update download refuses an installer name with a backslash on every system, not only on Windows.
+
 ## [4.2.0] - 2026-12-05
 
 ### Added

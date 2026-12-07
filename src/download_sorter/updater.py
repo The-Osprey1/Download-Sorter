@@ -148,7 +148,8 @@ def download(
     if not has_installer(release):
         raise UpdateError("This release has no installer to download.")
     name = str(release["installer_name"])
-    if Path(name).name != name or not name.lower().endswith(".exe"):
+    # Judge the name the way Windows would, so "..\\evil.exe" is refused on any system.
+    if "/" in name or "\\" in name or Path(name).name != name or not name.lower().endswith(".exe"):
         raise UpdateError("The installer's name looks wrong.")
     total = int(release.get("size") or 0)
     if total > MAX_INSTALLER_BYTES:

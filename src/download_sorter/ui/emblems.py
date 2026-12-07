@@ -80,13 +80,6 @@ class FolderScanRadarWidget(QWidget):
     def sizeHint(self) -> QSize:
         return QSize(self._preferred_size, self._preferred_size)
 
-    def set_scanning(self, active: bool) -> None:
-        self._scanning = bool(active)
-        if not self._scanning:
-            self._sweep_angle = 48.0
-        self._sync_timer_state()
-        self.update()
-
     def _sync_timer_state(self) -> None:
         should_run = self._scanning and animations_enabled() and self.isVisible()
         if should_run and not self._timer.isActive():

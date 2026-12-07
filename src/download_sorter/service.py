@@ -72,10 +72,40 @@ class _TopLevelEventHandler(FileSystemEventHandler):
         watch_root: Path,
         on_candidate: Callable[[Path], None],
         on_nested: Callable[[Path], None] | None = None,
+        on_folder: Callable[[str, bool], None] | None = None,
     ) -> None:
+        self.given_root = watch_root
         self.watch_root = watch_root.resolve()
         self.on_candidate = on_candidate
         self.on_nested = on_nested
+        self.on_folder = on_folder
+
+    def _tell_folder(self, raw_path: str | bytes, *, is_dir: bool) -> None:
+        """Pass a folder made, removed or renamed inside the watched folder to ``on_folder``.
+
+        Gets the path relative to the watched folder with backslashes, and whether it is
+        known to be a folder (a removed item on Windows can't say, so the listener checks).
+        """
+        if self.on_folder is None:
+            return
+        path = self._path(raw_path)
+        if path is None:
+            return
+        rel = None
+        for root in (self.given_root, self.watch_root):
+            try:
+                rel = path.relative_to(root)
+                break
+            except ValueError:
+                continue
+        if rel is None or not rel.parts:
+            return
+        if any(part.startswith((".", "$", "~")) for part in rel.parts):
+            return  # hidden, system and the app's own .staging folders never show in the list
+        try:
+            self.on_folder("\\".join(rel.parts), is_dir)
+        except Exception as exc:  # a listener must never stop the watcher
+            logging.debug("Folder listener failed: %s", exc)
 
     @staticmethod
     def _path(raw_path: str | bytes) -> Path | None:
@@ -101,8 +131,13 @@ class _TopLevelEventHandler(FileSystemEventHandler):
             self.on_nested(path)
 
     def on_created(self, event) -> None:  # type: ignore[no-untyped-def]
-        if not event.is_directory:
+        if event.is_directory:
+            self._tell_folder(event.src_path, is_dir=True)
+        else:
             self._enqueue_if_top_level(event.src_path, new_file=True)
+
+    def on_deleted(self, event) -> None:  # type: ignore[no-untyped-def]
+        self._tell_folder(event.src_path, is_dir=bool(event.is_directory))
 
     def on_modified(self, event) -> None:  # type: ignore[no-untyped-def]
         if not event.is_directory:
@@ -110,6 +145,8 @@ class _TopLevelEventHandler(FileSystemEventHandler):
 
     def on_moved(self, event) -> None:  # type: ignore[no-untyped-def]
         if event.is_directory:
+            self._tell_folder(event.src_path, is_dir=True)
+            self._tell_folder(event.dest_path, is_dir=True)
             return
         src, dest = self._path(event.src_path), self._path(event.dest_path)
         renamed_in_place = src is not None and dest is not None and self._parent(src) == self._parent(dest)
@@ -157,6 +194,8 @@ class SorterService:
         self._busy_backoff: dict[Path, tuple[int, float, str]] = {}
         self._clock: Callable[[], float] = time.monotonic
         self._observer: Observer | None = None
+        self._folder_listeners: list[Callable[[str, bool], None]] = []
+        self._folder_listeners_lock = threading.Lock()  # never _lock: the watcher thread takes it
         self._worker_thread: threading.Thread | None = None
         self._config_undo_stack: list[tuple[str, Config]] = []
 
@@ -1172,7 +1211,6 @@ class SorterService:
             default_cfg.tutorial_completed = cur.tutorial_completed
             default_cfg.notifications_enabled = cur.notifications_enabled
             default_cfg.check_for_updates = cur.check_for_updates
-            default_cfg.show_advanced_tools = cur.show_advanced_tools
             default_cfg.ribbon_timeout_seconds = cur.ribbon_timeout_seconds
             default_cfg.paused = cur.paused
             default_cfg.architecture = architecture_from_config(default_cfg).to_dict()
@@ -1589,6 +1627,131 @@ class SorterService:
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
+    def combine_twin_folders(
+        self,
+        keep: str,
+        other: str,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> dict[str, Any]:
+        """Put the folder ``other`` together with ``keep`` (the same folder kept twice). One batch, one Undo.
+
+        Read again from disk just before anything moves (``twin_folders.plan_combine``):
+        files only in ``other`` move into ``keep`` at the same place inside; exact
+        copies (whole contents compared) go to the app's own Kept copies space, never
+        to Downloads › Duplicates; files with the same name but other contents, and
+        cloud-only files, stay where they are. Nothing is replaced or deleted. Folders
+        the move left truly empty inside ``other`` are removed and listed in
+        ``removed_dirs`` so Undo can make them again.
+        """
+        from download_sorter import twin_folders
+
+        out: dict[str, Any] = {
+            "ok": True, "batch_id": "", "moved": [], "moved_count": 0, "kept_copies": 0,
+            "conflicts": [], "online_only": [], "skipped": [], "removed_dirs": [],
+        }
+        try:
+            kr, orr = Path(keep).resolve(), Path(other).resolve()
+        except OSError:
+            out["ok"] = False
+            return out
+        home = Path.home().resolve()
+        data_dir = self.paths.data_dir.resolve()
+        bad = (
+            not kr.is_dir() or not orr.is_dir() or kr == orr or kr in orr.parents or orr in kr.parents
+            or orr in (home, self.watch_root.resolve()) or orr in home.parents or len(orr.parts) < 3
+            or data_dir == orr or data_dir in orr.parents or orr in data_dir.parents
+        )
+        if bad:
+            out["ok"] = False
+            return out
+        plan = twin_folders.plan_combine(kr, orr)
+        out["conflicts"] = list(plan.conflicts)
+        out["online_only"] = list(plan.online_only)
+        batch_id = f"twins-{uuid.uuid4().hex[:8]}"
+        kept_dir: Path | None = None
+        if plan.copies:
+            kept_dir = twin_folders.start_kept_batch(self.paths.data_dir, batch_id, kr, orr) / orr.name
+            kept_dir.mkdir(parents=True, exist_ok=True)
+        moved: list[dict[str, Any]] = []
+        jobs = [(src, rel, False) for src, rel in plan.moves] + [(src, rel, True) for src, rel in plan.copies]
+        total = len(jobs)
+        for idx, (src, rel, is_copy) in enumerate(jobs, start=1):
+            if on_progress is not None:
+                on_progress(idx - 1, total, src.name)
+            if is_file_locked(src):
+                out["skipped"].append({"src": str(src), "why": move_plan.HOLD_OPEN})
+                continue
+            parts = [p for p in rel.split("/") if p]
+            target_root = kept_dir if is_copy else kr
+            if target_root is None:
+                continue
+            if not is_copy and kr.joinpath(*parts).exists():
+                out["conflicts"].append(rel)  # something arrived there since the plan: keep both, decide later
+                continue
+            decision = RouteDecision(
+                action="move",
+                relative_dest=Path(*parts),
+                reason=(
+                    f"An exact copy of a file in {kr.name}, kept for {twin_folders.KEPT_COPIES_DAYS} days"
+                    if is_copy
+                    else f"Put together with {kr.name} in {kr.parent}"
+                ),
+                matched_rule="Same folder in two places",
+                match_type="rule",
+            )
+            try:
+                rec = execute_move(
+                    src,
+                    decision,
+                    batch_id=batch_id,
+                    db=self.db,
+                    watch_root=orr,
+                    settle_seconds=0.0,
+                    dest_root=target_root,
+                    duplicates_root=kept_dir or (twin_folders.kept_copies_root(self.paths.data_dir) / batch_id),
+                    look_for_renamed=False,
+                )
+            except OSError as exc:
+                logging.warning("Could not move %s: %s", src, exc)
+                rec = None
+            if rec is None:
+                out["skipped"].append({"src": str(src), "why": "It could not be moved."})
+                continue
+            moved.append(rec)
+            if is_copy:
+                out["kept_copies"] += 1
+        # Take away the folders the move left truly empty, deepest first. Never one with anything in it.
+        for dirpath, _dirs, _files in sorted(os.walk(orr), key=lambda t: -len(t[0])):
+            here = Path(dirpath)
+            try:
+                if here.is_symlink() or any(True for _ in os.scandir(here)):
+                    continue
+                here.rmdir()
+                out["removed_dirs"].append(str(here))
+            except OSError:
+                continue
+        if on_progress is not None and total > 0:
+            on_progress(total, total, "Complete")
+        if moved:
+            self.db.checkpoint()
+            if self.on_moves_completed is not None:
+                try:
+                    self.on_moves_completed(batch_id, moved)
+                except Exception:
+                    logging.exception("Error in on_moves_completed callback")
+        out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
+        return out
+
+    def undo_twin_combine(self, batch_id: str, removed_dirs: list[str], *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+        """Undo one combine: make its removed folders again, then put every file back."""
+        for raw in reversed(list(removed_dirs)):
+            try:
+                Path(raw).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                logging.warning("Could not make %s again: %s", raw, exc)
+        return self.undo_batch_id(batch_id, on_progress=on_progress)
+
     def undo_batch_id(self, batch_id: str, *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
         """Undo one named batch (and only that one)."""
         if not batch_id:
@@ -1633,40 +1796,63 @@ class SorterService:
         res["held"] = len(plan.held)
         return res
 
-    def inspect_folder_on_disk(
-        self,
-        rel_path: str,
-        *,
-        root: Path | None = None,
-    ) -> dict[str, Any]:
-        """Inspect whether a subfolder exists inside ``watch_root`` and count its files."""
-        watch_dir = (root or self.watch_root).resolve()
-        clean_rel = to_relative_dest(rel_path, watch_root=watch_dir, fallback="")
-        if not clean_rel:
-            return {"exists": False, "file_count": 0, "sample_files": [], "rel_path": ""}
-        folder_dir = (watch_dir / clean_rel).resolve()
-        if (
-            folder_dir == watch_dir
-            or not is_under_watch_root(folder_dir, watch_dir)
-            or not folder_dir.is_dir()
-        ):
-            return {"exists": False, "file_count": 0, "sample_files": [], "rel_path": clean_rel}
-        file_count = 0
-        sample_files: list[str] = []
-        for _dirpath, dirnames, filenames in os.walk(folder_dir):
-            dirnames.sort(key=str.lower)
-            file_count += len(filenames)
-            if len(sample_files) < 5 and filenames:
-                for fn in sorted(filenames, key=str.lower):
-                    sample_files.append(fn)
-                    if len(sample_files) >= 5:
-                        break
-        return {
-            "exists": True,
-            "file_count": file_count,
-            "sample_files": sample_files,
-            "rel_path": clean_rel,
-        }
+    def remove_empty_folders(self, rels: list[str]) -> dict[str, Any]:
+        """Remove folders in Downloads that hold nothing at all, deepest first.
+
+        A folder is removed only when it is truly empty at that moment: no files, no
+        hidden or system files (desktop.ini stays, and so does its folder), only
+        folders that are themselves removed first. Never Downloads itself and never
+        anything outside it. Returns ``removed`` (paths relative to Downloads, deepest
+        first, so making them again in reverse order puts them back) and ``kept``.
+        """
+        root = self.watch_root.resolve()
+        removed: list[str] = []
+        kept: list[str] = []
+        for raw in rels:
+            clean = to_relative_dest(raw, watch_root=root, fallback="")
+            if not clean:
+                continue
+            top = root.joinpath(*[x for x in str(clean).replace("/", "\\").split("\\") if x]).resolve()
+            if top == root or not is_under_watch_root(top, root) or not top.is_dir() or top.is_symlink():
+                kept.append(str(raw))
+                continue
+            gone: list[str] = []
+            ok = True
+            for dirpath, dirnames, filenames in os.walk(top, topdown=False, followlinks=False):
+                here = Path(dirpath)
+                try:
+                    if filenames or any(True for _ in os.scandir(here)):
+                        ok = False  # something is inside: keep it, and so every folder above it
+                        continue
+                    if here.is_symlink() or here.name.startswith((".", "$", "~")):
+                        ok = False  # a link, or a hidden or system folder: never removed
+                        continue
+                    here.rmdir()
+                    gone.append("\\".join(here.relative_to(root).parts))
+                except OSError:
+                    ok = False
+            removed += gone
+            if not ok:
+                kept.append(str(raw))
+        return {"removed": removed, "kept": kept}
+
+    def restore_empty_folders(self, rels: list[str]) -> int:
+        """Make again the folders ``remove_empty_folders`` removed (Undo)."""
+        root = self.watch_root.resolve()
+        made = 0
+        for rel in reversed(list(rels)):
+            clean = to_relative_dest(rel, watch_root=root, fallback="")
+            if not clean:
+                continue
+            target = root.joinpath(*[x for x in str(clean).replace("/", "\\").split("\\") if x]).resolve()
+            if target == root or not is_under_watch_root(target, root):
+                continue
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+                made += 1
+            except OSError as exc:
+                logging.warning("Could not make %s again: %s", target, exc)
+        return made
 
     def evacuate_or_remove_folder_on_disk(
         self,
@@ -1833,6 +2019,12 @@ class SorterService:
             migrate_duplicates_folder(root, self.db)
         slicer_sync.configure(self.paths.data_dir)
         slicer_sync.flush()
+        try:
+            from download_sorter import twin_folders
+
+            twin_folders.prune_kept_copies(self.paths.data_dir)
+        except Exception:
+            logging.exception("Could not put away old kept copies")
         try:
             self.db.prune_undo_holds()
             self.db.prune_missing_hashes()
@@ -2024,9 +2216,11 @@ class SorterService:
         if not roots:
             return
         observer = Observer()
+        main_root = self.watch_root
         for root in roots:
+            on_folder = self._tell_folder_listeners if root == main_root else None
             observer.schedule(
-                _TopLevelEventHandler(root, self._enqueue, self._enqueue_nested), str(root), recursive=True
+                _TopLevelEventHandler(root, self._enqueue, self._enqueue_nested, on_folder), str(root), recursive=True
             )
         observer.start()
         with self._lock:
@@ -2035,6 +2229,25 @@ class SorterService:
         if displaced is not None:
             # Two restarts raced; keep the newest watcher and retire the other.
             self._stop_observer(displaced)
+
+    def add_folder_listener(self, listener: Callable[[str, bool], None]) -> None:
+        """Call ``listener(relative path, is_dir)`` from the watcher thread when a folder
+        in Downloads is made, removed or renamed. Keeps the Folders list in step without
+        rescanning on a timer."""
+        with self._folder_listeners_lock:
+            if listener not in self._folder_listeners:
+                self._folder_listeners.append(listener)
+
+    def remove_folder_listener(self, listener: Callable[[str, bool], None]) -> None:
+        with self._folder_listeners_lock:
+            if listener in self._folder_listeners:
+                self._folder_listeners.remove(listener)
+
+    def _tell_folder_listeners(self, rel: str, is_dir: bool) -> None:
+        with self._folder_listeners_lock:
+            listeners = list(self._folder_listeners)
+        for listener in listeners:
+            listener(rel, is_dir)
 
     @staticmethod
     def _stop_observer(observer: Observer, timeout: float = 3.0) -> None:

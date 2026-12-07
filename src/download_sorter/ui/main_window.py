@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
@@ -47,9 +47,10 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -70,7 +71,6 @@ from download_sorter.config import (
     carry_over_setup,
     export_setup_file,
     display_watch_folder,
-    import_v2_config,
     stored_watch_folder,
 )
 from download_sorter.learning import (
@@ -2161,13 +2161,7 @@ class MainWindow(QMainWindow):
         self.btn_detox.set_collapsed(True)
         self.btn_detox.clicked.connect(self._open_detox_dialog)
 
-        self.btn_quick_search = CollapsibleRibbonBtn(
-            "Search",
-            make_vector_icon("search", "#5AC8FA", 14),
-        )
-        self.btn_quick_search.setToolTip("Quick Search sorted files and history (Ctrl+Shift+Space)")
-        self.btn_quick_search.set_collapsed(True)
-        self.btn_quick_search.clicked.connect(self._open_quick_search)
+        # One search box: the Folders search also finds where a sorted file went.
         QShortcut(QKeySequence("Ctrl+Shift+Space"), self, activated=self._open_quick_search)
 
         preview_actions = QWidget()
@@ -2219,7 +2213,6 @@ class MainWindow(QMainWindow):
         act_right_row.setSpacing(6)
         act_right_row.addWidget(self.lbl_activity_empty)
         act_right_row.addWidget(self.btn_detox)
-        act_right_row.addWidget(self.btn_quick_search)
         act_card, act_layout = _make_surface_card(
             "Recent changes",
             right_widget=act_right,
@@ -2301,7 +2294,7 @@ class MainWindow(QMainWindow):
 
     def _open_activity_more_menu(self) -> None:
         menu = QMenu(self.btn_activity_more)
-        menu.addAction("Search sorted files…").triggered.connect(self._open_quick_search)
+        menu.addAction("Find a sorted file…").triggered.connect(self._open_quick_search)
         menu.addAction("Old Files…").triggered.connect(self._open_detox_dialog)
         menu.addAction("Duplicates…").triggered.connect(self._open_duplicates_dialog)
         menu.addAction("Tidy files inside folders").triggered.connect(self._on_sort_tiers_now)
@@ -2649,7 +2642,7 @@ class MainWindow(QMainWindow):
         card_win.add_row(
             SettingRow(
                 "Play Sorty's hello when the app opens",
-                "A two-second animation. Click or press any key to skip it.",
+                "A short hello of about four seconds. Click or press any key to skip it.",
                 controls=self.chk_startup_animation,
                 search_words="opening animation splash intro",
             )
@@ -2740,11 +2733,22 @@ class MainWindow(QMainWindow):
             SettingRow(
                 "Treat Downloads as an inbox",
                 "Files with a place outside Downloads that is set to “after a while” are offered a move there "
-                "once they have been in Downloads this long. Nothing moves until you say so.",
-                controls=[self.spin_inbox_days, self.chk_inbox],
-                search_words="inbox 30 days move on other places outside downloads onedrive drive",
+                "once they have been in Downloads for a while. Nothing moves until you say so.",
+                controls=self.chk_inbox,
+                search_words="inbox move on other places outside downloads onedrive drive",
             )
         )
+        inbox_sub = DependentSubGroup(self.chk_inbox, collapse_when_off=True)
+        inbox_sub.add_row(
+            SettingRow(
+                "Days in Downloads first",
+                "How long a file stays before it is offered a move.",
+                controls=self.spin_inbox_days,
+                compact=True,
+                search_words="inbox 30 days",
+            )
+        )
+        card_inbox.add_row(inbox_sub, with_divider=False)
         lay_sort.addWidget(card_inbox)
         lay_sort.addStretch(1)
 
@@ -3486,11 +3490,43 @@ class MainWindow(QMainWindow):
         row = entry.widget
         if row is None or not shiboken6.isValid(row):
             return
-        target = row if row.isVisible() or row.parentWidget() is None else row.parentWidget()
+        target, hint = self._settings_result_target(row)
         scroll = self._prefs_scrolls[entry.section]
         QTimer.singleShot(0, lambda: shiboken6.isValid(target) and scroll.ensureWidgetVisible(target, 0, 40))
-        if row.isVisible():
-            flash_routed_widget(row, "#0A84FF", 1100)
+        QTimer.singleShot(0, lambda: shiboken6.isValid(target) and flash_routed_widget(target, "#0A84FF", 1100))
+        self._settings_hint = hint
+        if hint:
+            QTimer.singleShot(
+                60,
+                lambda: shiboken6.isValid(target)
+                and QToolTip.showText(target.mapToGlobal(target.rect().bottomLeft()), hint, target),
+            )
+
+    @staticmethod
+    def _settings_result_target(row: QWidget) -> tuple[QWidget, str]:
+        """Where a settings search result should point, and a hint when it is tucked away.
+
+        A row inside a group that only opens when its switch is on points at that
+        switch's row instead, with "Turn on … to change …".
+        """
+        from download_sorter.ui.settings_widgets import DependentSubGroup, SettingRow
+
+        hidden_group = None
+        node = row.parentWidget()
+        while node is not None:
+            if isinstance(node, DependentSubGroup) and node.isHidden():
+                hidden_group = node
+            node = node.parentWidget()
+        if hidden_group is None:
+            return row, ""
+        master = hidden_group.master_toggle
+        master_row = master.parentWidget() if master is not None and shiboken6.isValid(master) else None
+        while master_row is not None and not isinstance(master_row, SettingRow):
+            master_row = master_row.parentWidget()
+        if master_row is None:
+            return hidden_group.parentWidget() or row, ""
+        name = row.lbl_title.text() if isinstance(row, SettingRow) else "this"
+        return master_row, f"Turn on “{master_row.lbl_title.text()}” to change “{name}”."
 
     def _show_prefs_saved(self, just_saved: bool) -> None:
         if not hasattr(self, "lbl_prefs_saved"):
@@ -4379,11 +4415,6 @@ class MainWindow(QMainWindow):
             return
         self.refresh_all()
 
-    def _open_downloads_folder(self) -> None:
-        target = self.service.watch_root
-        if sys.platform == "win32" and hasattr(os, "startfile") and target.exists():
-            os.startfile(str(target))
-
     def _toggle_pause(self) -> None:
         new_paused = not self.service.paused
         try:
@@ -4866,27 +4897,6 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
 
-    def _import_v2_rules(self) -> None:
-        v2_path = AppPaths.v2_config_file()
-        if not v2_path.exists():
-            QMessageBox.information(self, "No Old Rules Found", f"No v2.8 config was found at:\n{v2_path}")
-            return
-        try:
-            imported = import_v2_config(v2_path)
-            cfg = copy.deepcopy(self.service.config)
-            existing = {r.name.lower() for r in cfg.rules}
-            added = 0
-            for rule in imported.rules:
-                if rule.name.lower() not in existing:
-                    cfg.rules.append(rule)
-                    existing.add(rule.name.lower())
-                    added += 1
-            self._commit_config(cfg)
-            self.banner.show_message(f"Imported {added} rule(s) from {v2_path.name}.", kind="success")
-            self.lbl_footer.setText(f"Imported {added} rule(s) from {v2_path.name}.")
-        except Exception as exc:
-            QMessageBox.critical(self, "Import Failed", str(exc))
-
     def _browse_extra_folder(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Choose a Folder to Keep Tidy", str(Path.home()))
         if chosen:
@@ -5193,10 +5203,9 @@ class MainWindow(QMainWindow):
         return dlg
 
     def _open_quick_search(self) -> None:
-        from download_sorter.ui.quick_search_palette import QuickSearchPalette
-
-        dlg = QuickSearchPalette(self.service.db, self.service.watch_root, self)
-        dlg.exec()
+        """Ctrl+Shift+Space: go to Folders with the cursor in its search box."""
+        self.tabs.setCurrentIndex(0)
+        self.folders_tab.focus_search()
 
     def complete_walkthrough(self) -> None:
         """Persist tutorial completion and smoothly hide the Home instructions block."""
@@ -5257,6 +5266,15 @@ class MainWindow(QMainWindow):
         self._first_run_prompted = True
         if not self.service.config.tutorial_completed and self.isVisible():
             self.open_first_run_setup()
+
+    def changeEvent(self, event) -> None:  # noqa: ANN001
+        super().changeEvent(event)
+        # Coming back to the window: look for folders made or removed meanwhile, in case
+        # the watcher missed them.
+        if event is not None and event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            tab = getattr(self, "folders_tab", None)
+            if tab is not None and shiboken6.isValid(tab) and tab.isVisible():
+                tab.check_disk_folders()
 
     def showEvent(self, event) -> None:
         was_spontaneous = event.spontaneous() if event is not None else False
@@ -5380,7 +5398,7 @@ class MainWindow(QMainWindow):
             # A narrow window keeps the switch and drops its words.
             self.lbl_sorting.setVisible(width >= compact)
             self.btn_file_held.set_collapsed(width < tight)
-            for btn in (getattr(self, "btn_detox", None), getattr(self, "btn_quick_search", None)):
+            for btn in (getattr(self, "btn_detox", None),):
                 if btn is not None:
                     btn.set_collapsed(width < scaled_px(1200))
         if hasattr(self, "list_test_trace"):

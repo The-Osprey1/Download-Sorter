@@ -56,6 +56,7 @@ def test_apply_architecture_twice_does_not_pile_up_rules() -> None:
     assert [r.to_dict() for r in twice.rules] == [r.to_dict() for r in once.rules]
 
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_words_added_on_a_folder_card_become_a_rule_for_just_those_words() -> None:
     cfg = Config.with_starter_defaults()
     arch = architecture_from_config(cfg)

@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import copy
 import html
+import logging
 from dataclasses import dataclass, field
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -475,6 +477,47 @@ UNLISTED_TAG = "not set up"
 UNLISTED_TIP = "A folder in Downloads. Nothing is sorted here on its own: only files you put here yourself."
 # How deep the sidebar looks into Downloads, and how many folders it lists at most.
 MIRROR_DEPTH = 5
+# The watcher says when a folder in Downloads is made, removed or renamed. This slow
+# check only catches what it can miss (a burst too big for Windows to report, or a
+# change while the app was busy).
+WATCH_FALLBACK_MS = 90_000
+FOLDER_EVENT_DELAY_MS = 400
+# Typing in the search box also lists files already sorted with that name.
+SORTED_SEARCH_MIN_CHARS = 3
+SORTED_SEARCH_DELAY_MS = 150
+SORTED_SEARCH_ROWS = 6
+
+
+def find_sorted_files(db, text: str, watch_root: Path, limit: int = SORTED_SEARCH_ROWS) -> list[dict[str, str]]:  # noqa: ANN001
+    """Files the app sorted whose name has every word of ``text`` and that are still where it put them.
+
+    Runs off the main thread: it touches the disk. Newest first, one row per file.
+    """
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    try:
+        root = watch_root.resolve()
+    except OSError:
+        root = watch_root
+    for row in db.search_sorted_files(text, limit=limit * 6):
+        dest = Path(str(row.get("dest_path") or ""))
+        key = os.path.normcase(str(dest))
+        if not str(dest) or key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not dest.is_file():
+                continue
+        except OSError:
+            continue  # a drive that isn't there right now
+        try:
+            folder = _crumb(str(dest.parent.relative_to(root)))
+        except ValueError:
+            folder = str(dest.parent)
+        out.append({"name": dest.name, "path": str(dest), "folder": folder})
+        if len(out) >= limit:
+            break
+    return out
 MIRROR_LIMIT = 3000
 MISSING_TAG = "not made yet"
 ROLE_MANUAL = Qt.ItemDataRole.UserRole + 7  # one of your folders that nothing is sorted into
@@ -1200,22 +1243,6 @@ class _FolderPage(QWidget):
         self.tab.apply(lambda cfg: fd.rename_folder(cfg, self.path, text))
 
     # -- sentence -----------------------------------------------------------
-    def _token(self, text: str, tip: str, menu_fn: Callable[[QMenu], None], *, empty: bool = False) -> QPushButton:
-        btn = QPushButton(_elide(text, 34), self.sentence_host)
-        btn.setObjectName("Token")
-        btn.setProperty("empty", "true" if empty else "false")
-        btn.setToolTip(tip if len(text) <= 34 else f"{text}\n\n{tip}")
-        btn.setAccessibleName(text)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        def _open() -> None:
-            menu = QMenu(btn)
-            menu_fn(menu)
-            menu.exec(btn.mapToGlobal(btn.rect().bottomLeft() + QPoint(0, 4)))
-
-        btn.clicked.connect(_open)
-        return btn
-
     def _open_change_menu(self, href: str = "change") -> None:
         """The sentence's Change link: kinds of files, words in the name, websites."""
         menu = QMenu(self.sentence_label)
@@ -2353,6 +2380,10 @@ class FolderOperation:
     created_at: float = field(default_factory=time.time)
     # Folders this edit moved away from: Undo brings them back, so the list keeps them.
     restores: set[str] = field(default_factory=set)
+    # Empty folders this edit removed (deepest first): Undo makes them again.
+    recreate: list[str] = field(default_factory=list)
+    # False for an edit that changed no settings: Undo then leaves the settings alone.
+    settings: bool = True
 
 
 class FoldersTab(QWidget):
@@ -2369,6 +2400,7 @@ class FoldersTab(QWidget):
     recycle_requested = Signal(object)  # [paths] in Downloads to send to the Recycle Bin, after a question
     easter_egg = Signal(str)  # a hidden word typed in the tester (see sorty_skins.tester_egg)
     _scan_ready = Signal(object)
+    _folder_event = Signal()  # sent from the watcher thread; handled on the main thread
 
     def __init__(
         self,
@@ -2389,13 +2421,27 @@ class FoldersTab(QWidget):
         self._missing: set[str] = set()
         self._leftover: set[str] = set()
         self._disk_dirs: dict[str, str] = {}
-        # Keep the sidebar in step with Downloads: a light check for added, renamed or
-        # removed folders every few seconds while the screen is showing.
+        # Keep the sidebar in step with Downloads: the watcher reports folders made,
+        # removed or renamed (a short pause gathers a burst into one look), with a slow
+        # timer and a look whenever the screen shows again as a safety net.
         self._watch_running = False
+        self._folders_changed_hidden = False
         self._watch_timer = QTimer(self)
-        self._watch_timer.setInterval(4000)
+        self._watch_timer.setInterval(WATCH_FALLBACK_MS)
         self._watch_timer.timeout.connect(self.check_disk_folders)
         self._watch_timer.start()
+        self._folder_delay = QTimer(self)
+        self._folder_delay.setSingleShot(True)
+        self._folder_delay.setInterval(FOLDER_EVENT_DELAY_MS)
+        self._folder_delay.timeout.connect(self._on_folders_changed)
+        self._folder_event.connect(self._folder_delay.start)
+        add_listener = getattr(service, "add_folder_listener", None)
+        if callable(add_listener):
+            listener = self._from_watcher
+            add_listener(listener)
+            remove = getattr(service, "remove_folder_listener", None)
+            if callable(remove):
+                self.destroyed.connect(lambda *_a, fn=listener, rm=remove: rm(fn))
         self._leftover_for: object = None
         self._scanned = False
         self._decisions: list[tuple[FileCandidate, RouteDecision]] = []
@@ -2432,7 +2478,10 @@ class FoldersTab(QWidget):
         self.tester = QLineEdit(side)
         self.tester.setObjectName("TesterField")
         self.tester.setPlaceholderText("Search folders or a file name")
-        self.tester.setToolTip("Type part of a folder name to find it, or a file name like invoice.pdf to see where it would go")
+        self.tester.setToolTip(
+            "Type part of a folder name to find it, part of a file name to find where it went, "
+            "or a file name like invoice.pdf to see where a new one would go (Ctrl+Shift+Space)"
+        )
         self.tester.setAccessibleName("Search folders or a file name")
         self.tester.setClearButtonEnabled(True)
         self.tester.textChanged.connect(self._on_tester)
@@ -2451,6 +2500,32 @@ class FoldersTab(QWidget):
         sl.addWidget(self.tester_result)
         sl.addWidget(self.tester_reason)
         self._tester_dest = ""
+        # Files already sorted with that name, from the move history.
+        self.sorted_box = QWidget(side)
+        self.sorted_box.setAccessibleName("Already sorted")
+        sorted_lay = QVBoxLayout(self.sorted_box)
+        sorted_lay.setContentsMargins(0, 4, 0, 0)
+        sorted_lay.setSpacing(2)
+        self.sorted_title = QLabel("Already sorted", self.sorted_box)
+        self.sorted_title.setObjectName("SectionLabel")
+        sorted_lay.addWidget(self.sorted_title)
+        self.sorted_rows: list[QPushButton] = []
+        for _ in range(SORTED_SEARCH_ROWS):
+            btn = QPushButton("", self.sorted_box)
+            btn.setObjectName("SideRow")
+            btn.setToolTip("Show in folder")
+            btn.setAccessibleName("Show a sorted file in its folder")
+            btn.clicked.connect(lambda _=False, b=btn: self._show_sorted(str(b.property("path") or "")))
+            btn.hide()
+            sorted_lay.addWidget(btn)
+            self.sorted_rows.append(btn)
+        self.sorted_box.hide()
+        sl.addWidget(self.sorted_box)
+        self._sorted_query = ""
+        self._sorted_delay = QTimer(self)
+        self._sorted_delay.setSingleShot(True)
+        self._sorted_delay.setInterval(SORTED_SEARCH_DELAY_MS)
+        self._sorted_delay.timeout.connect(self._look_up_sorted)
 
         # New folder is the + on the Folders heading in the list. This hidden button
         # keeps the action for code and tests; Ctrl+Shift+N opens it from the keyboard.
@@ -2688,10 +2763,51 @@ class FoldersTab(QWidget):
             return
         op.undone = True
         self._just_made |= op.restores
-        self.config_committed.emit(op.before)
+        if op.settings:
+            self.config_committed.emit(op.before)
         if op.batches:
             self.action_requested.emit("folders:undo_op", op_id)
+        if op.recreate:
+            svc, rels = self.service, list(op.recreate)
+            run_async(lambda: svc.restore_empty_folders(rels), lambda _n: self.scan_disk(), lambda _m: None, parent=self)
         self.refresh()
+
+    def remove_empty_folders(self, rels: list[str]) -> None:
+        """Remove folders that hold nothing at all, as one edit with its own Undo."""
+        rels = [fd.norm_path(r) for r in rels if fd.norm_path(r)]
+        if not rels:
+            return
+        svc = self.service
+
+        def _done(res: dict[str, Any]) -> None:
+            removed = list(res.get("removed") or [])
+            kept = list(res.get("kept") or [])
+            if not removed:
+                self.notice.emit("Nothing was removed: those folders aren't empty any more.", None)
+                QTimer.singleShot(0, self.scan_disk)
+                return
+            tops = [r for r in rels if fd.norm_path(r).lower() in {x.lower() for x in removed}]
+            n = len(tops) or 1
+            message = f"Removed {n} empty folder{'s' if n != 1 else ''}"
+            if kept:
+                message += f" ({len(kept)} kept: something is inside)"
+            op = FolderOperation(
+                op_id=uuid.uuid4().hex[:12],
+                message=message,
+                before=copy.deepcopy(self.service.config),
+                recreate=removed,
+                settings=False,
+            )
+            self._ops[op.op_id] = op
+            undo = self.undo_for(op.op_id)
+            self.last_undo = undo
+            self.notice.emit(message, undo)
+            QTimer.singleShot(0, self.scan_disk)
+
+        def _err(msg: str) -> None:
+            self.notice.emit(f"Those folders were not removed: {msg}", None)
+
+        run_async(lambda: svc.remove_empty_folders(rels), _done, _err, parent=self)
 
     def apply(self, edit: Callable[[Config], fd.Change]) -> bool:
         try:
@@ -3343,6 +3459,32 @@ class FoldersTab(QWidget):
                 head.sortChildren(0, Qt.SortOrder.AscendingOrder)
         return selected
 
+    def _from_watcher(self, rel: str, is_dir: bool) -> None:
+        """Runs on the watcher thread: pass on a change that can alter the Folders list."""
+        try:
+            if not shiboken6.isValid(self):
+                return
+            key = fd.norm_path(rel).lower()
+            if key.count("\\") >= MIRROR_DEPTH:
+                return  # deeper than the list shows
+            if not is_dir and key not in self._disk_dirs:
+                return  # a file was removed, not a folder
+            self._folder_event.emit()
+        except RuntimeError:
+            pass  # the screen closed while the watcher was reporting
+
+    def _on_folders_changed(self) -> None:
+        if not self.isVisible() or not self._scanned:
+            self._folders_changed_hidden = True
+            return
+        self.check_disk_folders()
+
+    def showEvent(self, event) -> None:  # noqa: ANN001
+        super().showEvent(event)
+        if self._scanned:
+            self._folders_changed_hidden = False
+            QTimer.singleShot(0, self.check_disk_folders)
+
     def check_disk_folders(self) -> None:
         """Rescan when a folder was added, renamed or removed in Downloads since the last look."""
         if self._watch_running or self._scan_running or not self.isVisible() or not self._scanned:
@@ -3509,9 +3651,6 @@ class FoldersTab(QWidget):
         if self._page == PAGE_FOLDER:
             self.page_folder.set_hints(self._suggestions)
 
-    def set_watch_label(self, _label: str) -> None:  # kept for parity with the Sorting Flow tab
-        self.scan_disk()
-
     # ------------------------------------------------------------------
     # Tester
     # ------------------------------------------------------------------
@@ -3580,6 +3719,7 @@ class FoldersTab(QWidget):
             self.easter_egg.emit(egg)
         self._apply_search()
         self._sync_drag_tip()
+        self._queue_sorted_search(text)
         if not text or not self._looks_like_file(text):
             self.tester_result.hide()
             if not text:
@@ -3609,6 +3749,60 @@ class FoldersTab(QWidget):
         self.tester_reason.setText(_tick_lines(self._tester_why(name.strip(), url, dec)))
         self.tester_result.show()
         self.tester_reason.show()
+
+    def _queue_sorted_search(self, text: str) -> None:
+        query = text if len(text) >= SORTED_SEARCH_MIN_CHARS and " from " not in text else ""
+        self._sorted_query = query
+        if not query:
+            self._sorted_delay.stop()
+            self._show_sorted_rows([])
+            return
+        self._sorted_delay.start()
+
+    def _look_up_sorted(self) -> None:
+        query = self._sorted_query
+        db = getattr(self.service, "db", None)
+        if not query or db is None:
+            return
+        root = self.service.watch_root
+        # A file name typed whole ("invoice.pdf") should still find "invoice (2).pdf": look
+        # for its words, without the dot before the type.
+        words = re.sub(r"[._\-]+", " ", query)
+
+        def _done(rows: list[dict[str, str]]) -> None:
+            if query == self._sorted_query:
+                self._show_sorted_rows(rows)
+
+        run_async(lambda: find_sorted_files(db, words, root), _done, lambda _m: None, parent=self)
+
+    def _show_sorted_rows(self, rows: list[dict[str, str]]) -> None:
+        for btn, row in zip(self.sorted_rows, [*rows, *([None] * len(self.sorted_rows))]):
+            if row is None:
+                btn.hide()
+                btn.setProperty("path", "")
+                continue
+            btn.setText(f"{_elide(row['name'], 34)}\n{_elide(row['folder'], 44)}")
+            btn.setProperty("path", row["path"])
+            btn.setToolTip(f"Show {row['name']} in {row['folder']}")
+            btn.setAccessibleName(f"Show {row['name']} in its folder")
+            btn.show()
+        self.sorted_box.setVisible(bool(rows))
+        if rows and self.tester_reason.text().startswith("No folder is called"):
+            self.tester_reason.hide()
+
+    def _show_sorted(self, path: str) -> None:
+        if not path:
+            return
+        target = Path(path)
+        from download_sorter.chrome_setup import reveal_in_explorer
+
+        if not reveal_in_explorer(target):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.parent)))
+
+    def focus_search(self) -> None:
+        """Put the cursor in the search box, ready to find a folder or a sorted file."""
+        self.tester.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.tester.selectAll()
 
     def _tester_why(self, name: str, url: str, dec: RouteDecision) -> list[tuple[bool, str]]:
         """Say why in plain words, each with a tick or a cross. For a project, name the type folder it beat."""
@@ -3704,7 +3898,15 @@ class FoldersTab(QWidget):
         svc = self.service
 
         def _work() -> Any:
-            return ck.run_checkup(root, cfg, loose=svc.simulate_top_level())
+            from download_sorter import twin_folders
+
+            result = ck.run_checkup(root, cfg, loose=svc.simulate_top_level())
+            try:
+                result.twins = twin_folders.find_twins(cfg, root).twins
+            except Exception:  # noqa: BLE001 - the rest of the checkup still shows
+                logging.exception("Could not look for folders kept in two places")
+                result.twins = []
+            return result
 
         self.btn_checkup.setEnabled(False)
 
@@ -3726,6 +3928,62 @@ class FoldersTab(QWidget):
         self.last_checkup_dialog = dlg
         if self.exec_checkup(dlg):
             self.apply_checkup(result, dlg.chosen())
+            twins = dlg.chosen_twins()
+            if twins:
+                self.combine_twins(twins)
+
+    def combine_twins(self, chosen: list[tuple[Any, str]]) -> None:
+        """Put each ticked folder kept twice together, off the GUI thread, with one Undo for all of them."""
+        svc = self.service
+
+        def _work(progress: Callable[..., None]) -> dict[str, Any]:
+            runs: list[dict[str, Any]] = []
+            for twin, keep in chosen:
+                other = twin.b if keep == twin.a else twin.a
+                res = svc.combine_twin_folders(keep, other, on_progress=progress)
+                res["name"] = twin.name
+                runs.append(res)
+            return {"runs": runs}
+
+        def _done(res: dict[str, Any]) -> None:
+            runs = list(res.get("runs") or [])
+            undo_parts = [(str(r.get("batch_id") or ""), list(r.get("removed_dirs") or [])) for r in runs]
+            undo_parts = [(b, d) for b, d in undo_parts if b or d]
+            moved = sum(int(r.get("moved_count", 0)) for r in runs)
+            kept = sum(int(r.get("kept_copies", 0)) for r in runs)
+            conflicts = sum(len(r.get("conflicts") or []) for r in runs)
+            refused = [r.get("name", "") for r in runs if not r.get("ok", True)]
+            names = ", ".join(f"“{r.get('name', '')}”" for r in runs if r.get("ok", True))
+            if not undo_parts:
+                why = " Those folders couldn't be combined." if refused else ""
+                self.notice.emit(f"Nothing moved.{why}", None)
+                return
+            bits = [f"Put {names} together: {moved} file{'s' if moved != 1 else ''} moved"]
+            if kept:
+                bits.append(f"{kept} exact cop{'ies' if kept != 1 else 'y'} kept aside")
+            if conflicts:
+                bits.append(f"{conflicts} with different contents left for you")
+            message = ", ".join(bits) + "."
+
+            def _undo() -> None:
+                def _uwork(progress: Callable[..., None]) -> dict[str, Any]:
+                    restored = 0
+                    for batch, dirs in undo_parts:
+                        restored += int(svc.undo_twin_combine(batch, dirs, on_progress=progress).get("restored", 0))
+                    return {"restored": restored}
+
+                def _udone(r: dict[str, Any]) -> None:
+                    n = int(r.get("restored", 0))
+                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were.", None)
+                    QTimer.singleShot(0, self.scan_disk)
+
+                self.run_action(_uwork, _udone, "Putting files back")
+
+            self.last_undo = _undo
+            self.notice.emit(message, _undo)
+            QTimer.singleShot(0, self.scan_disk)
+
+        self.run_action(_work, _done, "Putting folders together")
 
     def exec_checkup(self, dlg: QDialog) -> bool:
         """Show the sheet and return True when the person pressed Apply. Tests replace this."""
@@ -3737,6 +3995,12 @@ class FoldersTab(QWidget):
 
         root = self.service.watch_root
         cfg = copy.deepcopy(self.service.config)
+        empties = [f.folders[0] for f in chosen if f.kind == ck.EMPTY and f.removable and f.folders]
+        chosen = [f for f in chosen if f.kind != ck.EMPTY]
+        if empties:
+            self.remove_empty_folders(empties)
+        if not chosen:
+            return
 
         def planner(folders: list[str], c: Config, sources: list[Path]) -> Any:
             return self.service.plan_fill(folders, cfg=c, sources=sources)
@@ -4405,17 +4669,6 @@ class FoldersTab(QWidget):
         menu.addSeparator()
         menu.addAction("Move to Recycle Bin…").triggered.connect(lambda: self.recycle_requested.emit([path]))
         menu.exec(global_pos or self.tray_list.mapToGlobal(self.tray_list.visualItemRect(item).bottomLeft()))
-
-    def _move_once(self, path: Path, dest: str) -> None:
-        self.teach_move_requested.emit(path, dest)
-        QTimer.singleShot(0, self.scan_disk)
-
-    def _teach(self, path: Path, dest: str) -> None:
-        cand = next((c for c in self._loose if str(c.path) == str(path)), None)
-        url = cand.source_url if cand else ""
-        if self.apply(lambda cfg: fd.teach(cfg, dest, path.name, url)):
-            self.teach_move_requested.emit(path, dest)
-            QTimer.singleShot(0, self.scan_disk)
 
 
 __all__ = ["FlowLayout", "FoldersTab", "NameDialog", "TidyReviewDialog"]

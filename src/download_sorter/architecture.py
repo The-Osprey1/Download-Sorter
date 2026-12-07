@@ -1195,33 +1195,6 @@ _TIER2_KIND_PARENT_ALIASES: dict[str, str] = {
 }
 
 
-def get_tier2_suggestions(
-    parent_name: str = "",
-    parent_kind: str = "",
-    mode: str = "all",
-) -> list[dict[str, Any]]:
-    """Return suggested Tier 2 subfolders for a Tier 1 parent (by File Type and Classification).
-
-    ``mode`` may be ``"all"``, ``"file_type"``, or ``"classification"``.
-    """
-    key = str(parent_name or "").strip().lower()
-    bucket = TIER2_SUGGESTIONS_BY_PARENT.get(key)
-    if bucket is None and parent_kind:
-        alias = _TIER2_KIND_PARENT_ALIASES.get(str(parent_kind).strip().lower(), "")
-        if alias:
-            bucket = TIER2_SUGGESTIONS_BY_PARENT.get(alias)
-    if bucket is None:
-        return []
-
-    wanted = str(mode or "all").strip().lower()
-    groups = ("file_type", "classification") if wanted == "all" else (wanted,)
-    results: list[dict[str, Any]] = []
-    for grp in groups:
-        for item in bucket.get(grp, ()):
-            results.append(copy.deepcopy(item))
-    return results
-
-
 ARCHITECTURE_PRESETS: dict[str, dict[str, Any]] = {
     "basic_starter": {
         "label": "Basic Starter (Clean 2-Tier Foundation)",
@@ -1422,19 +1395,6 @@ class FolderArchitecture:
             tier_count=self.tier_count,
             nodes=[ArchNode.from_dict(n.to_dict()) for n in self.nodes],
         )
-
-    def add_tier(self) -> int:
-        if self.tier_count < self.MAX_TIERS:
-            self.tier_count += 1
-        return self.tier_count
-
-    def remove_last_tier(self) -> int:
-        if self.tier_count <= self.MIN_TIERS:
-            return self.tier_count
-        removed_tier = self.tier_count
-        self.tier_count -= 1
-        self.nodes = [n for n in self.nodes if n.tier <= self.tier_count]
-        return removed_tier
 
     def get_node(self, node_id: str | None) -> ArchNode | None:
         if not node_id:
@@ -1757,47 +1717,6 @@ class FolderArchitecture:
         self.nodes.append(node)
         return node
 
-    def update_node(
-        self,
-        node_id: str,
-        *,
-        name: str | None = None,
-        tier: int | None = None,
-        parent_id: str | None = None,
-        kind: str | None = None,
-        extensions: list[str] | None = None,
-        keywords: list[str] | None = None,
-        exclude_keywords: list[str] | None = None,
-        domains: list[str] | None = None,
-        enabled: bool | None = None,
-    ) -> ArchNode | None:
-        node = self.get_node(node_id)
-        if node is None:
-            return None
-        if name is not None:
-            node.name = name.strip().replace("/", "").replace("\\", "") or node.name
-        if tier is not None:
-            node.tier = max(1, min(self.MAX_TIERS, int(tier)))
-            if node.tier > self.tier_count:
-                self.tier_count = node.tier
-        if node.tier == 1:
-            node.parent_id = None
-        elif parent_id is not None:
-            node.parent_id = parent_id
-        if kind is not None:
-            node.kind = kind
-        if extensions is not None:
-            node.extensions = _clean_exts(extensions)
-        if keywords is not None:
-            node.keywords = _clean_strs(keywords)
-        if exclude_keywords is not None:
-            node.exclude_keywords = _clean_strs(exclude_keywords)
-        if domains is not None:
-            node.domains = [d.lower() for d in _clean_strs(domains)]
-        if enabled is not None:
-            node.enabled = bool(enabled)
-        return node
-
     def remove_node(self, node_id: str, *, promote_children: bool = False) -> list[str]:
         node = self.get_node(node_id)
         if node is None:
@@ -1828,61 +1747,6 @@ class FolderArchitecture:
         tier_count = int(data.get("tier_count", 2))
         nodes = [ArchNode.from_dict(item) for item in data.get("nodes", []) if isinstance(item, dict)]
         return cls(tier_count=tier_count, nodes=nodes)
-
-    @classmethod
-    def from_preset(cls, preset_key: str) -> FolderArchitecture:
-        preset = ARCHITECTURE_PRESETS.get(preset_key, ARCHITECTURE_PRESETS["standard"])
-        arch = cls(tier_count=int(preset["tier_count"]))
-        for key in preset["keys"]:
-            arch.add_premade_node(key)
-        return arch
-
-    @classmethod
-    def auto_create_basic(cls, watch_root: Path | None = None) -> FolderArchitecture:
-        """Auto-generate a clean, standard 2-tier basic foundation to build upon."""
-        arch = cls.from_preset("basic_starter")
-        if watch_root is not None:
-            root = Path(watch_root)
-            if root.is_dir():
-                ext_to_premade = {
-                    ".step": "t2_step",
-                    ".stp": "t2_step",
-                    ".iges": "t2_step",
-                    ".igs": "t2_step",
-                    ".gcode": "t2_gcode",
-                    ".bgcode": "t2_gcode",
-                    ".gco": "t2_gcode",
-                    ".g": "t2_gcode",
-                    ".nc": "t2_cnc",
-                    ".tap": "t2_cnc",
-                    ".ngc": "t2_cnc",
-                    ".xlsx": "t2_spreadsheets",
-                    ".xls": "t2_spreadsheets",
-                    ".xlsm": "t2_spreadsheets",
-                    ".csv": "t2_spreadsheets",
-                    ".ods": "t2_spreadsheets",
-                    ".doc": "t2_word",
-                    ".docx": "t2_word",
-                    ".ppt": "t2_presentations",
-                    ".pptx": "t2_presentations",
-                    ".key": "t2_presentations",
-                    ".png": "t2_png",
-                    ".jpg": "t2_jpg",
-                    ".jpeg": "t2_jpg",
-                    ".svg": "t2_svg",
-                }
-                seen_keys: set[str] = set()
-                try:
-                    for item in root.iterdir():
-                        if not item.is_file():
-                            continue
-                        pm_key = ext_to_premade.get(item.suffix.lower())
-                        if pm_key and pm_key not in seen_keys:
-                            seen_keys.add(pm_key)
-                            arch.add_premade_node(pm_key)
-                except OSError:
-                    pass
-        return arch
 
 
 def architecture_from_config(cfg: Config) -> FolderArchitecture:

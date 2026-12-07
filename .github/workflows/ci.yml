@@ -27,9 +27,9 @@ jobs:
 
   test:
     runs-on: windows-latest
-    # A normal run takes about 3 minutes. Without a limit, one stuck test kept a
-    # job running until GitHub's 6-hour maximum cancelled it.
-    timeout-minutes: 15
+    # A normal run takes about 13 minutes on Windows (4.3.0). Without a limit,
+    # one stuck test kept a job running until GitHub's 6-hour maximum cancelled it.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:

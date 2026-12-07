@@ -202,29 +202,6 @@ def is_chrome_host_registered(data_dir: Path | None = None) -> bool:
         return False
 
 
-def uninstall_chrome_native_host(data_dir: Path | None = None) -> bool:
-    """Remove HKCU Chrome/Edge/Brave Native Messaging keys."""
-    manifest_file = chrome_manifest_path(data_dir)
-    if manifest_file.exists():
-        try:
-            manifest_file.unlink()
-        except OSError:
-            pass
-    if sys.platform != "win32":
-        return True
-    import winreg
-
-    removed_all = True
-    for sub_key in _REGISTRY_HOST_KEYS:
-        try:
-            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub_key)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            removed_all = False
-    return removed_all
-
-
 def _clean_basename(raw_filename: str) -> str:
     raw = str(raw_filename or "").strip()
     if not raw:
