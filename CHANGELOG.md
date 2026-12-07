@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **The Folders list follows Downloads as it changes**, using the file watcher instead of looking through every folder every 4 seconds. That means less disk and battery use, most noticeable with a big Downloads folder or one in OneDrive.
+- **Tidy says why a .3mf file stayed put.** While Bambu Studio, OrcaSlicer or another slicer is open and lists a file as a recent project, that file waits in Downloads so the slicer can still find it. Tidy used to say "Downloads is already tidy" in that case. It now says how many files are waiting, for which slicer, and to close the slicer and tidy again.
 - **Settings:** the days for "Treat Downloads as an inbox" sit under its switch and hide while it is off. A settings search result that is tucked away behind a switch now points at that switch. Sorty's hello no longer says it takes two seconds.
 
 ### Removed
