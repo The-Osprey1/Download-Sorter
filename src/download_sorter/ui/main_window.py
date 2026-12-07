@@ -2161,13 +2161,7 @@ class MainWindow(QMainWindow):
         self.btn_detox.set_collapsed(True)
         self.btn_detox.clicked.connect(self._open_detox_dialog)
 
-        self.btn_quick_search = CollapsibleRibbonBtn(
-            "Search",
-            make_vector_icon("search", "#5AC8FA", 14),
-        )
-        self.btn_quick_search.setToolTip("Quick Search sorted files and history (Ctrl+Shift+Space)")
-        self.btn_quick_search.set_collapsed(True)
-        self.btn_quick_search.clicked.connect(self._open_quick_search)
+        # One search box: the Folders search also finds where a sorted file went.
         QShortcut(QKeySequence("Ctrl+Shift+Space"), self, activated=self._open_quick_search)
 
         preview_actions = QWidget()
@@ -2219,7 +2213,6 @@ class MainWindow(QMainWindow):
         act_right_row.setSpacing(6)
         act_right_row.addWidget(self.lbl_activity_empty)
         act_right_row.addWidget(self.btn_detox)
-        act_right_row.addWidget(self.btn_quick_search)
         act_card, act_layout = _make_surface_card(
             "Recent changes",
             right_widget=act_right,
@@ -2301,7 +2294,7 @@ class MainWindow(QMainWindow):
 
     def _open_activity_more_menu(self) -> None:
         menu = QMenu(self.btn_activity_more)
-        menu.addAction("Search sorted files…").triggered.connect(self._open_quick_search)
+        menu.addAction("Find a sorted file…").triggered.connect(self._open_quick_search)
         menu.addAction("Old Files…").triggered.connect(self._open_detox_dialog)
         menu.addAction("Duplicates…").triggered.connect(self._open_duplicates_dialog)
         menu.addAction("Tidy files inside folders").triggered.connect(self._on_sort_tiers_now)
@@ -5210,10 +5203,9 @@ class MainWindow(QMainWindow):
         return dlg
 
     def _open_quick_search(self) -> None:
-        from download_sorter.ui.quick_search_palette import QuickSearchPalette
-
-        dlg = QuickSearchPalette(self.service.db, self.service.watch_root, self)
-        dlg.exec()
+        """Ctrl+Shift+Space: go to Folders with the cursor in its search box."""
+        self.tabs.setCurrentIndex(0)
+        self.folders_tab.focus_search()
 
     def complete_walkthrough(self) -> None:
         """Persist tutorial completion and smoothly hide the Home instructions block."""
@@ -5406,7 +5398,7 @@ class MainWindow(QMainWindow):
             # A narrow window keeps the switch and drops its words.
             self.lbl_sorting.setVisible(width >= compact)
             self.btn_file_held.set_collapsed(width < tight)
-            for btn in (getattr(self, "btn_detox", None), getattr(self, "btn_quick_search", None)):
+            for btn in (getattr(self, "btn_detox", None),):
                 if btn is not None:
                     btn.set_collapsed(width < scaled_px(1200))
         if hasattr(self, "list_test_trace"):

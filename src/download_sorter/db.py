@@ -433,6 +433,32 @@ class StateDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def search_sorted_files(self, text: str, limit: int = 40) -> list[dict[str, Any]]:
+        """Finished, not undone file moves whose name has every word of ``text``, newest first.
+
+        Folder moves are left out. The caller checks which files are still there.
+        """
+        words = [w for w in str(text or "").lower().split() if w][:6]
+        if not words:
+            return []
+        where = " AND ".join("lower(filename) LIKE ? ESCAPE '\\'" for _ in words)
+        args: list[Any] = []
+        for w in words:
+            esc = w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            args.append(f"%{esc}%")
+        args.append(int(limit))
+        with self._lock, self._connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT filename, dest_path, source_url, moved_at FROM moves
+                WHERE undone_at IS NULL AND status = 'COMPLETED' AND match_type != ? AND {where}
+                ORDER BY moved_at DESC, id DESC
+                LIMIT ?
+                """,
+                (FOLDER_MOVE_TYPE, *args),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def list_batches(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock, self._connection() as conn:
             rows = conn.execute(
