@@ -445,6 +445,7 @@ def test_import_v2_config_quick_switcher(tmp_path: Path) -> None:
 # Monitor Daemon Lifecycle Tests
 # ---------------------------------------------------------------------------
 
+@pytest.mark.windows_only("the Open-dialog watcher only starts on Windows")
 def test_quick_switcher_monitor_lifecycle(tmp_path: Path) -> None:
     stop_event = threading.Event()
     detected_events: list[tuple[int, dict]] = []

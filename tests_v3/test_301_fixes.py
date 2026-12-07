@@ -59,6 +59,7 @@ def test_a_full_path_inside_a_custom_watch_folder_keeps_its_subfolders() -> None
     assert to_relative_dest(r"Z:\Sorted\Bank\2026", watch_root=Path(r"Z:\Sorted")) == r"Bank\2026"
 
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_rules_and_type_folders_are_cleaned_when_settings_load(app_paths: AppPaths) -> None:
     raw = Config().to_dict()
     raw["rules"] = [
@@ -75,6 +76,7 @@ def test_rules_and_type_folders_are_cleaned_when_settings_load(app_paths: AppPat
     assert cfg.default_folder == "Junk"
 
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_a_2x_rule_naming_the_profile_folder_no_longer_makes_a_dollar_folder(tmp_path: Path) -> None:
     v2_file = tmp_path / "v2.json"
     v2_file.write_text(
@@ -127,6 +129,7 @@ def test_a_move_outside_the_watched_folder_is_refused(app_paths: AppPaths, tmp_p
 # ---------------------------------------------------------------------------
 # Settings: watched folder
 # ---------------------------------------------------------------------------
+@pytest.mark.windows_only("Windows path spelling")
 def test_the_watched_folder_reads_as_a_real_path_and_is_stored_portably() -> None:
     assert readable_path(r"${USERPROFILE}\Downloads") == str(HOME / "Downloads")
     assert portable_path(str(HOME / "Downloads")) == r"${USERPROFILE}\Downloads"

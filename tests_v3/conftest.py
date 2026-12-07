@@ -116,6 +116,8 @@ def _legacy_new_install_packs(request: pytest.FixtureRequest, monkeypatch: pytes
 @pytest.fixture
 def fake_desktop(monkeypatch: pytest.MonkeyPatch) -> FakeWin32Desktop:
     """Provides an isolated in-memory Win32 headless desktop harness for E2E tests."""
+    if sys.platform != "win32":
+        pytest.skip("needs Windows: the fake desktop replaces Windows-only calls")
     desktop = FakeWin32Desktop()
     desktop.patch(monkeypatch)
     return desktop
@@ -260,3 +262,14 @@ def _real_registry_is_untouched():
         pass
     after = _registry_snapshot(_REAL_REGISTRY_KEYS)
     assert after == before, "A test changed the real Download Sorter registry keys"
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip tests marked ``windows_only`` on other systems, so a real failure stands out there."""
+    if sys.platform == "win32":
+        return
+    for item in items:
+        mark = item.get_closest_marker("windows_only")
+        if mark is not None:
+            reason = mark.args[0] if mark.args else "needs Windows"
+            item.add_marker(pytest.mark.skip(reason=f"Windows only: {reason}"))

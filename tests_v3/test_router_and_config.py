@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import json
 from pathlib import Path
 
@@ -26,6 +28,7 @@ def test_atomic_save_and_bak_recovery(app_paths: AppPaths) -> None:
     assert recovered.default_folder == "Misc"
 
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_deterministic_first_match_wins_and_normalized_keywords() -> None:
     cfg = Config.with_starter_defaults()
     cfg.rules.insert(
@@ -54,6 +57,7 @@ def test_deterministic_first_match_wins_and_normalized_keywords() -> None:
     assert dec3.relative_dest == Path(r"Documents\School\Capacitance_Lab_Report.pdf")
 
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_domain_match_and_type_subfolder_and_leave_fallback() -> None:
     cfg = Config.with_starter_defaults()
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import base64
 import hashlib
 import io
@@ -30,6 +32,7 @@ def test_chrome_extension_manifest_key_matches_extension_id() -> None:
     assert derived_id == chrome_bridge.EXTENSION_ID
 
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_native_messaging_framing_and_routing(app_paths: AppPaths) -> None:
     cfg = Config.with_starter_defaults()
     cfg.rules.insert(
@@ -160,6 +163,7 @@ def test_completed_chrome_download_records_db_quick_switcher_and_ipc(v3_qapp, ap
         svc.stop(timeout=1.0)
 
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_tab_url_fallback_tokens_and_new_native_actions(app_paths: AppPaths) -> None:
     cfg = Config.with_starter_defaults()
     cfg.rules.insert(

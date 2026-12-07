@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
@@ -273,6 +275,7 @@ def test_old_guessing_settings_are_ignored_and_unmatched_files_stay(
 # 7. Lazy Candidate Evaluation Parity & Precomputed Plan Reuse
 # ---------------------------------------------------------------------------
 
+@pytest.mark.windows_only("backslash is a folder separator only on Windows")
 def test_lazy_candidate_evaluation_parity_and_precomputed_plan_reuse(
     app_paths: AppPaths, monkeypatch  # noqa: ANN001
 ) -> None:
