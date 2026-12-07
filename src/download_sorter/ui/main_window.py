@@ -4509,7 +4509,10 @@ class MainWindow(QMainWindow):
         )
 
     def _after_sort_now(self, res: dict[str, Any]) -> None:
+        from download_sorter.activity import slicer_wait_sentence
+
         moved_n = len(res["moved"])
+        waiting = slicer_wait_sentence(res.get("waiting_for_slicer"))
         if moved_n:
             self.header_mascot.celebrate()
             flash_rows(
@@ -4520,6 +4523,8 @@ class MainWindow(QMainWindow):
             from download_sorter.activity import moved_sentence
 
             msg = moved_sentence(list(res["moved"]), self.service.watch_root) + "."
+            if waiting:
+                msg = f"{msg} {waiting}"
             self.progress_hud.finish(msg, kind="success")
             self.banner.show_message(
                 msg,
@@ -4528,6 +4533,12 @@ class MainWindow(QMainWindow):
                 action=self._on_undo_last,
             )
             self.lbl_footer.setText(msg)
+        elif waiting:
+            # Nothing moved because an open slicer lists the files: say so, never
+            # "already tidy", or the files look stuck for no reason.
+            self.progress_hud.finish("Waiting for your slicer", detail=waiting, kind="info")
+            self.banner.show_message(waiting, kind="info")
+            self.lbl_footer.setText(waiting)
         else:
             held_n = res.get("held", 0)
             hold_part = f"{held_n} .3MF held, " if held_n else ""

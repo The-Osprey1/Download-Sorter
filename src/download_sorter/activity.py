@@ -147,6 +147,25 @@ def moved_sentence(moves: list[Any], root: Path) -> str:
     return f"Moved {noun} into {where}"
 
 
+def slicer_wait_sentence(waiting: dict[str, int] | None) -> str:
+    """Why files stayed put because an open slicer lists them as recent, or "".
+
+    A slicer would say a moved project is missing, so those files wait until it
+    closes. The note names the slicer and what to do, so a Tidy that moved fewer
+    files than expected never reads as "nothing needed moving"."""
+    waiting = {name: n for name, n in (waiting or {}).items() if n > 0}
+    if not waiting:
+        return ""
+    n = sum(waiting.values())
+    names = list(waiting)
+    apps = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" and {names[-1]}"
+    noun = f"{n} file{'s' if n != 1 else ''}"
+    verb = "is" if len(names) == 1 else "are"
+    them = "them" if n != 1 else "it"
+    lists = "its recent list" if len(names) == 1 else "their recent lists"
+    return f"{noun} stayed in Downloads because {apps} {verb} open with {them} in {lists}. Close {apps} and tidy again."
+
+
 def day_label(when: float, now: float | None = None) -> str:
     """'Today', 'Yesterday', 'Monday' within a week, else 'Nov 30' (or 'Nov 30, 2025')."""
     import datetime as _dt

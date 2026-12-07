@@ -2324,6 +2324,7 @@ class SorterService:
         left = 0
         held = 0
         skipped_busy = 0
+        waiting_for_slicer: dict[str, int] = {}
 
         total = len(paths_list)
         for index, path in enumerate(paths_list, start=1):
@@ -2429,6 +2430,7 @@ class SorterService:
                     # The open slicer lists this file as a recent project and would say
                     # it is missing. It moves once the slicer is closed.
                     held += 1
+                    waiting_for_slicer[slicer] = waiting_for_slicer.get(slicer, 0) + 1
                     if requeue_unsettled:
                         self._note_busy(path, settle_seconds, f"listed as recent in {slicer}")
                     continue
@@ -2521,4 +2523,5 @@ class SorterService:
             "left": left,
             "held": held,
             "skipped_busy": skipped_busy,
+            "waiting_for_slicer": waiting_for_slicer,
         }
