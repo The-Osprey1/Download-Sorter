@@ -70,7 +70,6 @@ from download_sorter.config import (
     carry_over_setup,
     export_setup_file,
     display_watch_folder,
-    import_v2_config,
     stored_watch_folder,
 )
 from download_sorter.learning import (
@@ -4379,11 +4378,6 @@ class MainWindow(QMainWindow):
             return
         self.refresh_all()
 
-    def _open_downloads_folder(self) -> None:
-        target = self.service.watch_root
-        if sys.platform == "win32" and hasattr(os, "startfile") and target.exists():
-            os.startfile(str(target))
-
     def _toggle_pause(self) -> None:
         new_paused = not self.service.paused
         try:
@@ -4865,27 +4859,6 @@ class MainWindow(QMainWindow):
             self.lbl_footer.setText(msg)
         except Exception as exc:
             QMessageBox.critical(self, "Export Failed", str(exc))
-
-    def _import_v2_rules(self) -> None:
-        v2_path = AppPaths.v2_config_file()
-        if not v2_path.exists():
-            QMessageBox.information(self, "No Old Rules Found", f"No v2.8 config was found at:\n{v2_path}")
-            return
-        try:
-            imported = import_v2_config(v2_path)
-            cfg = copy.deepcopy(self.service.config)
-            existing = {r.name.lower() for r in cfg.rules}
-            added = 0
-            for rule in imported.rules:
-                if rule.name.lower() not in existing:
-                    cfg.rules.append(rule)
-                    existing.add(rule.name.lower())
-                    added += 1
-            self._commit_config(cfg)
-            self.banner.show_message(f"Imported {added} rule(s) from {v2_path.name}.", kind="success")
-            self.lbl_footer.setText(f"Imported {added} rule(s) from {v2_path.name}.")
-        except Exception as exc:
-            QMessageBox.critical(self, "Import Failed", str(exc))
 
     def _browse_extra_folder(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "Choose a Folder to Keep Tidy", str(Path.home()))

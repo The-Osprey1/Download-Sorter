@@ -1172,7 +1172,6 @@ class SorterService:
             default_cfg.tutorial_completed = cur.tutorial_completed
             default_cfg.notifications_enabled = cur.notifications_enabled
             default_cfg.check_for_updates = cur.check_for_updates
-            default_cfg.show_advanced_tools = cur.show_advanced_tools
             default_cfg.ribbon_timeout_seconds = cur.ribbon_timeout_seconds
             default_cfg.paused = cur.paused
             default_cfg.architecture = architecture_from_config(default_cfg).to_dict()
@@ -1632,41 +1631,6 @@ class SorterService:
         res = self.execute_move_plan(plan, on_progress=on_progress)
         res["held"] = len(plan.held)
         return res
-
-    def inspect_folder_on_disk(
-        self,
-        rel_path: str,
-        *,
-        root: Path | None = None,
-    ) -> dict[str, Any]:
-        """Inspect whether a subfolder exists inside ``watch_root`` and count its files."""
-        watch_dir = (root or self.watch_root).resolve()
-        clean_rel = to_relative_dest(rel_path, watch_root=watch_dir, fallback="")
-        if not clean_rel:
-            return {"exists": False, "file_count": 0, "sample_files": [], "rel_path": ""}
-        folder_dir = (watch_dir / clean_rel).resolve()
-        if (
-            folder_dir == watch_dir
-            or not is_under_watch_root(folder_dir, watch_dir)
-            or not folder_dir.is_dir()
-        ):
-            return {"exists": False, "file_count": 0, "sample_files": [], "rel_path": clean_rel}
-        file_count = 0
-        sample_files: list[str] = []
-        for _dirpath, dirnames, filenames in os.walk(folder_dir):
-            dirnames.sort(key=str.lower)
-            file_count += len(filenames)
-            if len(sample_files) < 5 and filenames:
-                for fn in sorted(filenames, key=str.lower):
-                    sample_files.append(fn)
-                    if len(sample_files) >= 5:
-                        break
-        return {
-            "exists": True,
-            "file_count": file_count,
-            "sample_files": sample_files,
-            "rel_path": clean_rel,
-        }
 
     def evacuate_or_remove_folder_on_disk(
         self,

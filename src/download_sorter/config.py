@@ -617,9 +617,6 @@ STARTER_PACK_LABELS: dict[str, tuple[str, str]] = {
 # person picks packs in the welcome or on the Rules page.
 NEW_INSTALL_TEMPLATES: tuple[str, ...] = ()
 
-# A new install starts with the simpler window (no Folder Architecture page).
-NEW_INSTALL_SHOW_ADVANCED = False
-
 # File holds (.3mf) and project burst grouping are strictly opt-in on a new install.
 NEW_INSTALL_HOLD_3MF = False
 
@@ -640,7 +637,6 @@ class Config:
     ribbon_timeout_seconds: float = 6.0
     hold_3mf_enabled: bool = True
     hold_3mf_days: int = 7
-    project_grouping_enabled: bool = False
     auto_align_existing: bool = False
     # Also sort brand-new files that land in a folder inside Downloads (for example a
     # STEP file Fusion saved into Images). Files you move yourself are never touched.
@@ -674,7 +670,6 @@ class Config:
     folder_tip_seen: bool = False
     skin_hints: bool = True
     # Folder Architecture and Sort Lower Tiers. Setups saved before this existed keep them.
-    show_advanced_tools: bool = True
     rules: list[Rule] = field(default_factory=list)
     # Projects come first: a file whose name holds a project word goes to that project.
     projects: list[Project] = field(default_factory=list)
@@ -737,7 +732,6 @@ class Config:
         self.customization_seen = bool(self.customization_seen)
         self.folder_tip_seen = bool(self.folder_tip_seen)
         self.skin_hints = bool(self.skin_hints)
-        self.show_advanced_tools = bool(self.show_advanced_tools)
         self.rules = [r if isinstance(r, Rule) else Rule.from_dict(r) for r in self.rules]
         projects = [p if isinstance(p, Project) else Project.from_dict(p) for p in (self.projects or [])]
         self.projects = [p for p in projects if p.name and p.keywords]
@@ -817,9 +811,7 @@ class Config:
     def new_install(cls) -> Config:
         """The settings a new install (or Return to Defaults) starts from."""
         cfg = cls.with_starter_defaults(NEW_INSTALL_TEMPLATES)
-        cfg.show_advanced_tools = NEW_INSTALL_SHOW_ADVANCED
         cfg.hold_3mf_enabled = NEW_INSTALL_HOLD_3MF
-        cfg.project_grouping_enabled = False
         # A new setup has nothing to repair.
         cfg.repairs_done = list(KNOWN_REPAIRS)
         return cfg
@@ -870,7 +862,6 @@ class Config:
             "ribbon_timeout_seconds": self.ribbon_timeout_seconds,
             "hold_3mf_enabled": self.hold_3mf_enabled,
             "hold_3mf_days": self.hold_3mf_days,
-            "project_grouping_enabled": self.project_grouping_enabled,
             "auto_align_existing": self.auto_align_existing,
             "sort_new_files_in_subfolders": self.sort_new_files_in_subfolders,
             "auto_unzip_all": self.auto_unzip_all,
@@ -893,7 +884,6 @@ class Config:
             "customization_seen": self.customization_seen,
             "folder_tip_seen": self.folder_tip_seen,
             "skin_hints": self.skin_hints,
-            "show_advanced_tools": self.show_advanced_tools,
             "rules": [r.to_dict() for r in self.rules],
             "projects": [p.to_dict() for p in self.projects],
             "other_places": [p.to_dict() for p in self.other_places],
@@ -926,7 +916,6 @@ class Config:
             ribbon_timeout_seconds=data.get("ribbon_timeout_seconds", 6.0),
             hold_3mf_enabled=data.get("hold_3mf_enabled", True),
             hold_3mf_days=data.get("hold_3mf_days", 7),
-            project_grouping_enabled=bool(data.get("project_grouping_enabled", False)),
             auto_align_existing=bool(data.get("auto_align_existing", False)),
             sort_new_files_in_subfolders=bool(data.get("sort_new_files_in_subfolders", True)),
             auto_unzip_all=bool(data.get("auto_unzip_all", False)),
@@ -949,7 +938,6 @@ class Config:
             customization_seen=bool(data.get("customization_seen", False)),
             folder_tip_seen=bool(data.get("folder_tip_seen", False)),
             skin_hints=bool(data.get("skin_hints", True)),
-            show_advanced_tools=bool(data.get("show_advanced_tools", True)),
             rules=[Rule.from_dict(item) for item in data.get("rules", []) if isinstance(item, dict)],
             projects=[Project.from_dict(item) for item in data.get("projects") or [] if isinstance(item, dict)],
             other_places=[item for item in data.get("other_places") or [] if isinstance(item, dict)],

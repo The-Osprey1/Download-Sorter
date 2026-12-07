@@ -133,36 +133,6 @@ def fade_in(widget: QWidget, duration: int = 200) -> None:
     anim.start()
 
 
-def breathe(widget: QWidget, on: bool, period_ms: int = 1800) -> None:
-    """Continuously pulse a status indicator's opacity while ``on`` is True."""
-    current = getattr(widget, "_motion_breathe", None)
-    if not on or not animations_enabled():
-        if current is not None:
-            try:
-                current.stop()
-            except RuntimeError:
-                pass
-            setattr(widget, "_motion_breathe", None)
-        effect = widget.graphicsEffect()
-        if isinstance(effect, QGraphicsOpacityEffect):
-            effect.setOpacity(1.0)
-        return
-
-    if current is not None and current.state() == QAbstractAnimation.State.Running:
-        return
-
-    effect = _opacity_effect(widget)
-    anim = QPropertyAnimation(effect, b"opacity", widget)
-    anim.setDuration(max(600, period_ms))
-    anim.setStartValue(1.0)
-    anim.setKeyValueAt(0.5, 0.35)
-    anim.setEndValue(1.0)
-    anim.setEasingCurve(QEasingCurve.Type.InOutSine)
-    anim.setLoopCount(-1)
-    _keep(widget, "_motion_breathe", anim)
-    anim.start()
-
-
 def _clear_flash(table: QTableWidget) -> None:
     for overlay in getattr(table, "_motion_flash_overlays", []) or []:
         try:
@@ -2627,49 +2597,6 @@ class _GlowOverlay(QWidget):
         painter.drawRoundedRect(rect, self._radius, self._radius)
 
 
-class _ButtonPressFilter(QObject):
-    """Event filter adding a tactile glow + OutBack spring release on QPushButton."""
-
-    def __init__(self, button: QPushButton, accent_hex: str = "#0A84FF") -> None:
-        super().__init__(button)
-        self._btn = button
-        self._overlay = _GlowOverlay(button, QColor(accent_hex))
-        self._overlay.show()
-
-    def _animate_glow(self, start: float, end: float, duration: int, curve: QEasingCurve.Type) -> None:
-        if not animations_enabled():
-            self._overlay.set_alpha(0.0)
-            return
-
-        anim = QVariantAnimation(self._btn)
-        anim.setStartValue(start)
-        anim.setEndValue(end)
-        anim.setDuration(duration)
-        anim.setEasingCurve(curve)
-        anim.valueChanged.connect(lambda v: self._overlay.set_alpha(float(v)))
-        _keep(self._btn, "_motion_btn_glow", anim)
-        anim.start()
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        et = event.type()
-        if et == QEvent.Type.Resize:
-            self._overlay.resize(self._btn.size())
-        elif et == QEvent.Type.MouseButtonPress and self._btn.isEnabled():
-            self._animate_glow(self._overlay._alpha, 1.0, 95, QEasingCurve.Type.OutCubic)
-        elif et == QEvent.Type.MouseButtonRelease and self._btn.isEnabled():
-            self._animate_glow(self._overlay._alpha, 0.0, 280, QEasingCurve.Type.OutBack)
-        elif et == QEvent.Type.Leave and self._overlay._alpha > 0:
-            self._animate_glow(self._overlay._alpha, 0.0, 180, QEasingCurve.Type.OutCubic)
-        return super().eventFilter(watched, event)
-
-
-def attach_press_feedback(button: QPushButton, accent_hex: str = "#0A84FF") -> None:
-    """Attach smooth press/release visual glow feedback to a QPushButton."""
-    filt = _ButtonPressFilter(button, accent_hex)
-    button.installEventFilter(filt)
-    setattr(button, "_ds_press_filter", filt)
-
-
 def flash_routed_widget(
     widget: QWidget,
     color_hex: str = "#30D158",
@@ -2701,39 +2628,6 @@ def flash_routed_widget(
     anim.finished.connect(overlay.hide)
 
     _keep(widget, "_motion_flash_row", anim)
-    anim.start()
-
-
-def flash_table_row(
-    table: QTableWidget,
-    row: int,
-    color_hex: str = "#30D158",
-    duration_ms: int = 950,
-) -> None:
-    """Flash all cells in ``row`` of a QTableWidget when a new file is routed."""
-    if not animations_enabled() or row < 0 or row >= table.rowCount():
-        return
-
-    base_color = QColor(color_hex)
-    anim = QVariantAnimation(table)
-    anim.setStartValue(0.32)
-    anim.setEndValue(0.0)
-    anim.setDuration(duration_ms)
-    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-    def _update_row_bg(alpha: float) -> None:
-        if row >= table.rowCount():
-            return
-        c = QColor(base_color)
-        c.setAlphaF(float(alpha))
-        brush_color = c if alpha > 0.01 else QColor(Qt.GlobalColor.transparent)
-        for col in range(table.columnCount()):
-            item = table.item(row, col)
-            if item is not None:
-                item.setBackground(brush_color)
-
-    anim.valueChanged.connect(_update_row_bg)
-    _keep(table, f"_motion_flash_table_row_{row}", anim)
     anim.start()
 
 

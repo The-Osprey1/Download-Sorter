@@ -1200,22 +1200,6 @@ class _FolderPage(QWidget):
         self.tab.apply(lambda cfg: fd.rename_folder(cfg, self.path, text))
 
     # -- sentence -----------------------------------------------------------
-    def _token(self, text: str, tip: str, menu_fn: Callable[[QMenu], None], *, empty: bool = False) -> QPushButton:
-        btn = QPushButton(_elide(text, 34), self.sentence_host)
-        btn.setObjectName("Token")
-        btn.setProperty("empty", "true" if empty else "false")
-        btn.setToolTip(tip if len(text) <= 34 else f"{text}\n\n{tip}")
-        btn.setAccessibleName(text)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        def _open() -> None:
-            menu = QMenu(btn)
-            menu_fn(menu)
-            menu.exec(btn.mapToGlobal(btn.rect().bottomLeft() + QPoint(0, 4)))
-
-        btn.clicked.connect(_open)
-        return btn
-
     def _open_change_menu(self, href: str = "change") -> None:
         """The sentence's Change link: kinds of files, words in the name, websites."""
         menu = QMenu(self.sentence_label)
@@ -3509,9 +3493,6 @@ class FoldersTab(QWidget):
         if self._page == PAGE_FOLDER:
             self.page_folder.set_hints(self._suggestions)
 
-    def set_watch_label(self, _label: str) -> None:  # kept for parity with the Sorting Flow tab
-        self.scan_disk()
-
     # ------------------------------------------------------------------
     # Tester
     # ------------------------------------------------------------------
@@ -4405,17 +4386,6 @@ class FoldersTab(QWidget):
         menu.addSeparator()
         menu.addAction("Move to Recycle Bin…").triggered.connect(lambda: self.recycle_requested.emit([path]))
         menu.exec(global_pos or self.tray_list.mapToGlobal(self.tray_list.visualItemRect(item).bottomLeft()))
-
-    def _move_once(self, path: Path, dest: str) -> None:
-        self.teach_move_requested.emit(path, dest)
-        QTimer.singleShot(0, self.scan_disk)
-
-    def _teach(self, path: Path, dest: str) -> None:
-        cand = next((c for c in self._loose if str(c.path) == str(path)), None)
-        url = cand.source_url if cand else ""
-        if self.apply(lambda cfg: fd.teach(cfg, dest, path.name, url)):
-            self.teach_move_requested.emit(path, dest)
-            QTimer.singleShot(0, self.scan_disk)
 
 
 __all__ = ["FlowLayout", "FoldersTab", "NameDialog", "TidyReviewDialog"]

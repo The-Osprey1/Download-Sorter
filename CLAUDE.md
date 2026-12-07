@@ -10,7 +10,7 @@ Download Sorter is a Windows local-first, single-process PySide6 desktop app (`D
 
 ## Layout
 - `src/download_sorter/`:
-  - `pipeline.py` — Unified v4 trace & Teach-by-Example engine (`trace_file`, `TYPE_BUCKETS`, `infer_teach_cues`, `build_rule_from_cues`).
+  - `pipeline.py` — Teach-by-Example helpers (`TYPE_BUCKETS`, `infer_teach_cues`, `build_rule_from_cues`).
   - `router.py` — Deterministic routing engine (`evaluate`, `extract_host`, `read_zone_url`, specificity ordering). Note: when a rule has both `extensions` and `keywords`/`domains`, `extensions` acts as an `AND` filter (`ext in extensions`) combined with `(any keyword OR any domain)`.
   - `architecture.py` — Multi-tier `FolderArchitecture`, `scan_folder_architecture`, `apply_architecture_to_config`, presets, and Tier-2 suggestions.
   - `service.py` — Watcher, `preview_architecture_shift`, `apply_architecture_and_shift`, bundle protection (`_is_project_or_bundle_dir`), and background sorting.
