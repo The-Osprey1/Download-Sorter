@@ -72,10 +72,40 @@ class _TopLevelEventHandler(FileSystemEventHandler):
         watch_root: Path,
         on_candidate: Callable[[Path], None],
         on_nested: Callable[[Path], None] | None = None,
+        on_folder: Callable[[str, bool], None] | None = None,
     ) -> None:
+        self.given_root = watch_root
         self.watch_root = watch_root.resolve()
         self.on_candidate = on_candidate
         self.on_nested = on_nested
+        self.on_folder = on_folder
+
+    def _tell_folder(self, raw_path: str | bytes, *, is_dir: bool) -> None:
+        """Pass a folder made, removed or renamed inside the watched folder to ``on_folder``.
+
+        Gets the path relative to the watched folder with backslashes, and whether it is
+        known to be a folder (a removed item on Windows can't say, so the listener checks).
+        """
+        if self.on_folder is None:
+            return
+        path = self._path(raw_path)
+        if path is None:
+            return
+        rel = None
+        for root in (self.given_root, self.watch_root):
+            try:
+                rel = path.relative_to(root)
+                break
+            except ValueError:
+                continue
+        if rel is None or not rel.parts:
+            return
+        if any(part.startswith((".", "$", "~")) for part in rel.parts):
+            return  # hidden, system and the app's own .staging folders never show in the list
+        try:
+            self.on_folder("\\".join(rel.parts), is_dir)
+        except Exception as exc:  # a listener must never stop the watcher
+            logging.debug("Folder listener failed: %s", exc)
 
     @staticmethod
     def _path(raw_path: str | bytes) -> Path | None:
@@ -101,8 +131,13 @@ class _TopLevelEventHandler(FileSystemEventHandler):
             self.on_nested(path)
 
     def on_created(self, event) -> None:  # type: ignore[no-untyped-def]
-        if not event.is_directory:
+        if event.is_directory:
+            self._tell_folder(event.src_path, is_dir=True)
+        else:
             self._enqueue_if_top_level(event.src_path, new_file=True)
+
+    def on_deleted(self, event) -> None:  # type: ignore[no-untyped-def]
+        self._tell_folder(event.src_path, is_dir=bool(event.is_directory))
 
     def on_modified(self, event) -> None:  # type: ignore[no-untyped-def]
         if not event.is_directory:
@@ -110,6 +145,8 @@ class _TopLevelEventHandler(FileSystemEventHandler):
 
     def on_moved(self, event) -> None:  # type: ignore[no-untyped-def]
         if event.is_directory:
+            self._tell_folder(event.src_path, is_dir=True)
+            self._tell_folder(event.dest_path, is_dir=True)
             return
         src, dest = self._path(event.src_path), self._path(event.dest_path)
         renamed_in_place = src is not None and dest is not None and self._parent(src) == self._parent(dest)
@@ -157,6 +194,8 @@ class SorterService:
         self._busy_backoff: dict[Path, tuple[int, float, str]] = {}
         self._clock: Callable[[], float] = time.monotonic
         self._observer: Observer | None = None
+        self._folder_listeners: list[Callable[[str, bool], None]] = []
+        self._folder_listeners_lock = threading.Lock()  # never _lock: the watcher thread takes it
         self._worker_thread: threading.Thread | None = None
         self._config_undo_stack: list[tuple[str, Config]] = []
 
@@ -1988,9 +2027,11 @@ class SorterService:
         if not roots:
             return
         observer = Observer()
+        main_root = self.watch_root
         for root in roots:
+            on_folder = self._tell_folder_listeners if root == main_root else None
             observer.schedule(
-                _TopLevelEventHandler(root, self._enqueue, self._enqueue_nested), str(root), recursive=True
+                _TopLevelEventHandler(root, self._enqueue, self._enqueue_nested, on_folder), str(root), recursive=True
             )
         observer.start()
         with self._lock:
@@ -1999,6 +2040,25 @@ class SorterService:
         if displaced is not None:
             # Two restarts raced; keep the newest watcher and retire the other.
             self._stop_observer(displaced)
+
+    def add_folder_listener(self, listener: Callable[[str, bool], None]) -> None:
+        """Call ``listener(relative path, is_dir)`` from the watcher thread when a folder
+        in Downloads is made, removed or renamed. Keeps the Folders list in step without
+        rescanning on a timer."""
+        with self._folder_listeners_lock:
+            if listener not in self._folder_listeners:
+                self._folder_listeners.append(listener)
+
+    def remove_folder_listener(self, listener: Callable[[str, bool], None]) -> None:
+        with self._folder_listeners_lock:
+            if listener in self._folder_listeners:
+                self._folder_listeners.remove(listener)
+
+    def _tell_folder_listeners(self, rel: str, is_dir: bool) -> None:
+        with self._folder_listeners_lock:
+            listeners = list(self._folder_listeners)
+        for listener in listeners:
+            listener(rel, is_dir)
 
     @staticmethod
     def _stop_observer(observer: Observer, timeout: float = 3.0) -> None:

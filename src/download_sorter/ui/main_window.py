@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import QAbstractAnimation, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
@@ -5230,6 +5230,15 @@ class MainWindow(QMainWindow):
         self._first_run_prompted = True
         if not self.service.config.tutorial_completed and self.isVisible():
             self.open_first_run_setup()
+
+    def changeEvent(self, event) -> None:  # noqa: ANN001
+        super().changeEvent(event)
+        # Coming back to the window: look for folders made or removed meanwhile, in case
+        # the watcher missed them.
+        if event is not None and event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            tab = getattr(self, "folders_tab", None)
+            if tab is not None and shiboken6.isValid(tab) and tab.isVisible():
+                tab.check_disk_folders()
 
     def showEvent(self, event) -> None:
         was_spontaneous = event.spontaneous() if event is not None else False

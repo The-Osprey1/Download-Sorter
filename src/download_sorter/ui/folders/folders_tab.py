@@ -475,6 +475,11 @@ UNLISTED_TAG = "not set up"
 UNLISTED_TIP = "A folder in Downloads. Nothing is sorted here on its own: only files you put here yourself."
 # How deep the sidebar looks into Downloads, and how many folders it lists at most.
 MIRROR_DEPTH = 5
+# The watcher says when a folder in Downloads is made, removed or renamed. This slow
+# check only catches what it can miss (a burst too big for Windows to report, or a
+# change while the app was busy).
+WATCH_FALLBACK_MS = 90_000
+FOLDER_EVENT_DELAY_MS = 400
 MIRROR_LIMIT = 3000
 MISSING_TAG = "not made yet"
 ROLE_MANUAL = Qt.ItemDataRole.UserRole + 7  # one of your folders that nothing is sorted into
@@ -2353,6 +2358,7 @@ class FoldersTab(QWidget):
     recycle_requested = Signal(object)  # [paths] in Downloads to send to the Recycle Bin, after a question
     easter_egg = Signal(str)  # a hidden word typed in the tester (see sorty_skins.tester_egg)
     _scan_ready = Signal(object)
+    _folder_event = Signal()  # sent from the watcher thread; handled on the main thread
 
     def __init__(
         self,
@@ -2373,13 +2379,27 @@ class FoldersTab(QWidget):
         self._missing: set[str] = set()
         self._leftover: set[str] = set()
         self._disk_dirs: dict[str, str] = {}
-        # Keep the sidebar in step with Downloads: a light check for added, renamed or
-        # removed folders every few seconds while the screen is showing.
+        # Keep the sidebar in step with Downloads: the watcher reports folders made,
+        # removed or renamed (a short pause gathers a burst into one look), with a slow
+        # timer and a look whenever the screen shows again as a safety net.
         self._watch_running = False
+        self._folders_changed_hidden = False
         self._watch_timer = QTimer(self)
-        self._watch_timer.setInterval(4000)
+        self._watch_timer.setInterval(WATCH_FALLBACK_MS)
         self._watch_timer.timeout.connect(self.check_disk_folders)
         self._watch_timer.start()
+        self._folder_delay = QTimer(self)
+        self._folder_delay.setSingleShot(True)
+        self._folder_delay.setInterval(FOLDER_EVENT_DELAY_MS)
+        self._folder_delay.timeout.connect(self._on_folders_changed)
+        self._folder_event.connect(self._folder_delay.start)
+        add_listener = getattr(service, "add_folder_listener", None)
+        if callable(add_listener):
+            listener = self._from_watcher
+            add_listener(listener)
+            remove = getattr(service, "remove_folder_listener", None)
+            if callable(remove):
+                self.destroyed.connect(lambda *_a, fn=listener, rm=remove: rm(fn))
         self._leftover_for: object = None
         self._scanned = False
         self._decisions: list[tuple[FileCandidate, RouteDecision]] = []
@@ -3326,6 +3346,32 @@ class FoldersTab(QWidget):
             for head in (types_head, proj_head):
                 head.sortChildren(0, Qt.SortOrder.AscendingOrder)
         return selected
+
+    def _from_watcher(self, rel: str, is_dir: bool) -> None:
+        """Runs on the watcher thread: pass on a change that can alter the Folders list."""
+        try:
+            if not shiboken6.isValid(self):
+                return
+            key = fd.norm_path(rel).lower()
+            if key.count("\\") >= MIRROR_DEPTH:
+                return  # deeper than the list shows
+            if not is_dir and key not in self._disk_dirs:
+                return  # a file was removed, not a folder
+            self._folder_event.emit()
+        except RuntimeError:
+            pass  # the screen closed while the watcher was reporting
+
+    def _on_folders_changed(self) -> None:
+        if not self.isVisible() or not self._scanned:
+            self._folders_changed_hidden = True
+            return
+        self.check_disk_folders()
+
+    def showEvent(self, event) -> None:  # noqa: ANN001
+        super().showEvent(event)
+        if self._scanned:
+            self._folders_changed_hidden = False
+            QTimer.singleShot(0, self.check_disk_folders)
 
     def check_disk_folders(self) -> None:
         """Rescan when a folder was added, renamed or removed in Downloads since the last look."""
