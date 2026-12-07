@@ -47,9 +47,10 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -2648,7 +2649,7 @@ class MainWindow(QMainWindow):
         card_win.add_row(
             SettingRow(
                 "Play Sorty's hello when the app opens",
-                "A two-second animation. Click or press any key to skip it.",
+                "A short hello of about four seconds. Click or press any key to skip it.",
                 controls=self.chk_startup_animation,
                 search_words="opening animation splash intro",
             )
@@ -2739,11 +2740,22 @@ class MainWindow(QMainWindow):
             SettingRow(
                 "Treat Downloads as an inbox",
                 "Files with a place outside Downloads that is set to “after a while” are offered a move there "
-                "once they have been in Downloads this long. Nothing moves until you say so.",
-                controls=[self.spin_inbox_days, self.chk_inbox],
-                search_words="inbox 30 days move on other places outside downloads onedrive drive",
+                "once they have been in Downloads for a while. Nothing moves until you say so.",
+                controls=self.chk_inbox,
+                search_words="inbox move on other places outside downloads onedrive drive",
             )
         )
+        inbox_sub = DependentSubGroup(self.chk_inbox, collapse_when_off=True)
+        inbox_sub.add_row(
+            SettingRow(
+                "Days in Downloads first",
+                "How long a file stays before it is offered a move.",
+                controls=self.spin_inbox_days,
+                compact=True,
+                search_words="inbox 30 days",
+            )
+        )
+        card_inbox.add_row(inbox_sub, with_divider=False)
         lay_sort.addWidget(card_inbox)
         lay_sort.addStretch(1)
 
@@ -3485,11 +3497,43 @@ class MainWindow(QMainWindow):
         row = entry.widget
         if row is None or not shiboken6.isValid(row):
             return
-        target = row if row.isVisible() or row.parentWidget() is None else row.parentWidget()
+        target, hint = self._settings_result_target(row)
         scroll = self._prefs_scrolls[entry.section]
         QTimer.singleShot(0, lambda: shiboken6.isValid(target) and scroll.ensureWidgetVisible(target, 0, 40))
-        if row.isVisible():
-            flash_routed_widget(row, "#0A84FF", 1100)
+        QTimer.singleShot(0, lambda: shiboken6.isValid(target) and flash_routed_widget(target, "#0A84FF", 1100))
+        self._settings_hint = hint
+        if hint:
+            QTimer.singleShot(
+                60,
+                lambda: shiboken6.isValid(target)
+                and QToolTip.showText(target.mapToGlobal(target.rect().bottomLeft()), hint, target),
+            )
+
+    @staticmethod
+    def _settings_result_target(row: QWidget) -> tuple[QWidget, str]:
+        """Where a settings search result should point, and a hint when it is tucked away.
+
+        A row inside a group that only opens when its switch is on points at that
+        switch's row instead, with "Turn on … to change …".
+        """
+        from download_sorter.ui.settings_widgets import DependentSubGroup, SettingRow
+
+        hidden_group = None
+        node = row.parentWidget()
+        while node is not None:
+            if isinstance(node, DependentSubGroup) and node.isHidden():
+                hidden_group = node
+            node = node.parentWidget()
+        if hidden_group is None:
+            return row, ""
+        master = hidden_group.master_toggle
+        master_row = master.parentWidget() if master is not None and shiboken6.isValid(master) else None
+        while master_row is not None and not isinstance(master_row, SettingRow):
+            master_row = master_row.parentWidget()
+        if master_row is None:
+            return hidden_group.parentWidget() or row, ""
+        name = row.lbl_title.text() if isinstance(row, SettingRow) else "this"
+        return master_row, f"Turn on “{master_row.lbl_title.text()}” to change “{name}”."
 
     def _show_prefs_saved(self, just_saved: bool) -> None:
         if not hasattr(self, "lbl_prefs_saved"):
