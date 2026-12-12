@@ -27,6 +27,8 @@ import subprocess
 import sys
 from typing import Callable
 
+from download_sorter.store_edition import is_store_install
+
 FALLBACK_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DownloadSorter"
 
 
@@ -68,6 +70,8 @@ def find_uninstaller(
     registered_location: Callable[[], str | None] = _registered_install_location,
 ) -> Uninstaller | None:
     """Return how to uninstall the copy in ``folder`` (default: this app's folder)."""
+    if folder is None and is_store_install():
+        return None  # the Store copy is removed from Installed apps in Windows Settings
     folder = folder if folder is not None else app_folder()
     if folder is None or not (folder / "DownloadSorter.exe").is_file():
         return None

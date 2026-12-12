@@ -21,6 +21,7 @@ from download_sorter.dest import _clean_parts, is_under_watch_root, to_relative_
 from download_sorter.fs_ops import execute_move
 from download_sorter.ipc import send_ipc_command
 from download_sorter.paths import AppPaths
+from download_sorter.store_edition import path_for_other_programs
 from download_sorter.router import FileCandidate, RouteDecision, evaluate, extract_host
 
 NATIVE_HOST_NAME = "com.devynfidel.download_sorter"
@@ -100,7 +101,7 @@ def resolve_native_host_target(data_dir: Path) -> Path:
     exe_dir = Path(sys.executable).resolve().parent
     frozen_cli = exe_dir / "DownloadSorter-cli.exe"
     if getattr(sys, "frozen", False) and frozen_cli.is_file():
-        return frozen_cli
+        return path_for_other_programs(frozen_cli)
 
     # In development checkouts, look for a built dist CLI exe only if desired, otherwise
     # write a clean .cmd shim so Chrome can pass chrome-extension://<id>/ without arg errors.

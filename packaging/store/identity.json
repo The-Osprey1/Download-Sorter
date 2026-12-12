@@ -1,0 +1,6 @@
+{
+  "_help": "Copy these three values from Partner Center > your app > Product management > Product identity. They are public, not secrets. Leave them empty until the app name is reserved.",
+  "identity_name": "",
+  "publisher": "",
+  "publisher_display_name": ""
+}
