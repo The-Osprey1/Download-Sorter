@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [4.3.0] - 2026-12-07
+## [4.3.0] - 2026-12-12
 
 ### Added
 - **Same folder in two places.** Check my folders now finds a folder you keep twice, like "Carvera Tool Files" in both Downloads and Documents or OneDrive, and offers to put the two copies together (unticked until you tick it). You pick which copy to keep. Files only in the other copy move in. Files in both are compared by their whole contents: exact copies are kept aside for 30 days in the app's own backup space (not in Downloads › Duplicates), then go to the Recycle Bin. Files with the same name but different contents are listed as conflicts and both stay where they are for you to decide. Files that are only online in OneDrive are never opened or moved. One Undo puts everything back.
@@ -19,13 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **The Folders list follows Downloads as it changes**, using the file watcher instead of looking through every folder every 4 seconds. That means less disk and battery use, most noticeable with a big Downloads folder or one in OneDrive.
 - **Tidy says why a .3mf file stayed put.** While Bambu Studio, OrcaSlicer or another slicer is open and lists a file as a recent project, that file waits in Downloads so the slicer can still find it. Tidy used to say "Downloads is already tidy" in that case. It now says how many files are waiting, for which slicer, and to close the slicer and tidy again.
+- **Activity shows where each file went.** Picking a change lists every file with the folder it moved to and the folder Undo puts it back in. Before, only the Undo folder was shown.
+- **Calmer search results and checkup.** In the Folders search, each sorted file's folder sits in smaller grey text under its name. In Check my folders, the Ask Claude box comes last, so the lists you tick sit together.
 - **Settings:** the days for "Treat Downloads as an inbox" sit under its switch and hide while it is off. A settings search result that is tucked away behind a switch now points at that switch. Sorty's hello no longer says it takes two seconds.
 
 ### Removed
 - The separate Quick Search window (the Folders search box does its job), about 700 lines of code left over from version 3, and two settings that no longer did anything.
 
 ### Fixed
+- **Only one Download Sorter in Settings › Apps.** A PC that once ran a setup of the other kind (some 4.0.0 betas) listed a second, out-of-date copy, such as "4.0.0-beta.4". The setup now removes that entry when it points at the same folder. No files are touched.
+- The setup and the README promised three welcome steps; there are two.
 - The update download refuses an installer name with a backslash on every system, not only on Windows.
+- Updated PySide6 to 6.12.1 and pypdf to 7.3.
 
 ## [4.2.0] - 2026-12-05
 

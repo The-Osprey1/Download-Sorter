@@ -19,6 +19,7 @@ class RestoreRow:
     filename: str
     restore_to: str  # folder, in words, like "Other" or "Downloads"
     move_id: int = 0
+    moved_to: str = ""  # where the app put it, in the same words
 
 
 @dataclass
@@ -67,7 +68,14 @@ def describe_batch(batch_id: str, moves: list[dict[str, Any]], root: Path) -> Re
         dest = _rel_dir(str(f["dest_path"]), root)
         title = f"Moved {f['filename']} to {' › '.join(dest[:-1]) or 'Downloads'}"
         subtitle = "Folder moved"
-        rows = [RestoreRow(str(f["filename"]), " › ".join(_rel_dir(str(f["src_path"]), root)[:-1]) or "Downloads", int(f["id"]))]
+        rows = [
+            RestoreRow(
+                str(f["filename"]),
+                " › ".join(_rel_dir(str(f["src_path"]), root)[:-1]) or "Downloads",
+                int(f["id"]),
+                " › ".join(dest[:-1]) or "Downloads",
+            )
+        ]
         return RecentChange(batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active))
     if n == 1 and str(moves[0].get("note") or "") == NOTE_KEPT_BOTH:
         m = moves[0]
@@ -100,7 +108,15 @@ def describe_batch(batch_id: str, moves: list[dict[str, Any]], root: Path) -> Re
             subtitle += " · kept both versions of a same-named file"
     if batch_id.startswith("claude-"):
         subtitle += " · by Claude"
-    rows = [RestoreRow(str(m["filename"]), _rel_folder(str(m["src_path"]), root), int(m["id"])) for m in shown]
+    rows = [
+        RestoreRow(
+            str(m["filename"]),
+            _rel_folder(str(m["src_path"]), root),
+            int(m["id"]),
+            _rel_folder(str(m.get("dest_path") or ""), root) if m.get("dest_path") else "",
+        )
+        for m in shown
+    ]
     return RecentChange(
         batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active), spread=_spread(moves, root)
     )

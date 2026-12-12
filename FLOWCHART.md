@@ -21,11 +21,12 @@ flowchart LR
         BackupConfig["config.json.bak (previous copy)"]
         State["state.db (move history, sparse-hash dedup)"]
         Learned["learned_routes.json (local route hints)"]
+        Kept["Kept copies (exact copies from combining folders, 30 days)"]
         Recent["recent_files.json (Recent File Insert)"]
         Logs["sorter_v3.log (2 MB rotating log)"]
     end
 
-    Window["Main window (Home, Folder Architecture, Custom Rules, Settings)"]
+    Window["Main window (Folders, Activity, Settings)"]
     Service["Sorter service (watcher + router)"]
     Chrome["Chrome Extension (Native Messaging)"]
     V2["2.x settings (%LOCALAPPDATA%\download-sorter\config.json)"]
@@ -38,6 +39,7 @@ flowchart LR
     Service -->|"Update offline pattern tallies"| Learned
     Service -->|"Note each filed file"| Recent
     Service -->|"Record diagnostics"| Logs
+    Service -->|"Keep exact copies when two folders are combined"| Kept
     V2 -->|"Carry Over (read only, 2.x files untouched)"| UserConfig
 ```
 
@@ -45,5 +47,5 @@ flowchart LR
 1. **Atomic saves**: settings are validated, written to a temporary file and swapped into place with `os.replace`. If `config.json` is damaged, the `.bak` copy is used.
 2. **New settings apply without a restart**: the window passes them to the running service, which swaps them in; the tray and watcher keep running.
 3. **Crash-safe history**: each move is recorded as pending before the file is touched and marked complete afterwards. On the next start, anything left pending is checked against what is on disk.
-4. **Reversible**: every batch can be undone from Home, from the ribbon, or with `--undo`. Undo never overwrites a newer file (it saves the old one as `name (Restored).ext`).
+4. **Reversible**: every change can be undone from the note after it, from Activity, with Ctrl+Z, or with `--undo`. Undo never overwrites a newer file (it saves the old one as `name (Restored).ext`).
 5. **2.x settings are never changed**: Carry Over only reads them.

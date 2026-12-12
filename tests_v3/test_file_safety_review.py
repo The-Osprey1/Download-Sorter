@@ -773,6 +773,17 @@ def test_activity_lists_changes_with_an_undo_preview(app_paths: AppPaths, v3_qap
         assert headline(ch) == "Moved 2 files into Desk Lamp"
         assert ch.undo_label == "Undo these 2 moves"
         assert sorted((r.filename, r.restore_to) for r in ch.rows) == [("lamp-shade.stl", "Downloads"), ("lamp-spec.pdf", "Other")]
+        # Each row also says where the file went (4.3.0).
+        assert all(r.moved_to.startswith("Projects › Desk Lamp") for r in ch.rows)
+
+        from download_sorter.ui.recent_changes import RecentChangesPanel
+
+        panel = RecentChangesPanel()
+        panel.set_changes([ch])
+        head = panel.table.headerItem()
+        assert [head.text(i) for i in range(3)] == ["File", "Moved to", "Undo puts it back in"]
+        assert panel.table.topLevelItem(0).text(1).startswith("Projects › Desk Lamp")
+        panel.deleteLater()
     finally:
         svc.stop(timeout=1.0)
 

@@ -109,8 +109,6 @@ class CheckupDialog(QDialog):
             for twin in twins:
                 bl.addWidget(self._twin_card(body, twin))
 
-        bl.addWidget(self._claude_card(body, claude_on))
-
         if empties:
             bl.addWidget(_label("EMPTY FOLDERS  ·  TICK TO REMOVE", body, "SideEyebrow", wrap=False))
             card, cl = self._card(body)
@@ -135,6 +133,8 @@ class CheckupDialog(QDialog):
             if len(notes) > _MAX_NOTES:
                 cl.addWidget(_label(f"and {len(notes) - _MAX_NOTES} more", card, "Muted"))
             bl.addWidget(card)
+        # Ask Claude comes last, so the lists you tick sit together above it.
+        bl.addWidget(self._claude_card(body, claude_on))
         bl.addStretch(1)
 
         foot = QHBoxLayout()

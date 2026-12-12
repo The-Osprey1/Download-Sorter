@@ -5,14 +5,14 @@ Thanks for helping test Download Sorter before more people use it. This page cov
 ## Before you start
 
 - **You need Windows 10 or 11.**
-- **Nothing is deleted.** Download Sorter only moves files, every move can be undone, and exact copies go to a `_Duplicates` folder instead of being removed. Still, it's a beta. If your Downloads folder holds something you can't lose, back it up first.
+- **Nothing is deleted.** Download Sorter only moves files, every move can be undone, and exact copies go to a `Duplicates` folder instead of being removed. Still, it's a beta. If your Downloads folder holds something you can't lose, back it up first.
 - **Your files stay on your PC.** The only thing Download Sorter sends over the internet is a once-a-day question to GitHub about which version is newest. See [Privacy](README.md#privacy).
 
 ## 1. Install
 
 1. Download `DownloadSorter-Setup-v<version>-windows-x64.exe` from the [latest release](https://github.com/The-Osprey1/Download-Sorter/releases/latest).
 2. Run it. Windows will probably show a blue **"Windows protected your PC"** screen: click **More info**, then **Run anyway**. ([Why this happens](README.md#windows-protected-your-pc).)
-3. Go through the welcome steps.
+3. Go through the two welcome steps.
 
 ## 2. Things to try
 
@@ -20,34 +20,29 @@ Tick these off as you go. You don't have to do them all, and anything that surpr
 
 **First day**
 
-- [ ] The three welcome steps made sense. Nothing was sorted until you finished or skipped them.
-- [ ] On the second welcome step you ticked what you download most, and those rules showed up on **Custom Rules**.
-- [ ] On **Home**, the preview of what is in Downloads showed where each file would go and why, before anything moved.
-- [ ] **Undo** on a row (and **Undo Last Batch** from the tray icon) put the file back where it was.
-- [ ] Download a PDF, a picture and a zip from your browser. Each one was filed a few seconds after it finished, and a ribbon showed where it went.
+- [ ] The two welcome steps made sense. Nothing already in Downloads moved until you said so.
+- [ ] On **Folders**, the list on the left shows exactly the folders really in your Downloads.
+- [ ] Download a PDF, a picture and a zip from your browser. Each one was filed a few seconds after it finished.
 - [ ] Download something large (a few hundred MB). It wasn't moved while it was still downloading.
-- [ ] Click a ribbon. File Explorer opened with the file selected.
-- [ ] Pause sorting from the tray icon (near the clock, possibly under the **^** arrow), download a file, then resume.
+- [ ] The note after a sort, **Ctrl+Z**, or **Undo** in **Activity** put the files back where they were.
+- [ ] Type part of a file name in the Folders search box. It showed where that file was sorted, and clicking it opened the folder.
+- [ ] Turn **Sorting** off in the top bar, download a file, then turn it back on.
 
 **During the week**
 
-- [ ] Use your PC as normal. Did any file end up somewhere you didn't expect?
-- [ ] On **Custom Rules**, make a rule for a word in a file name, then download a file with that word. Did it go where you chose?
-- [ ] On **Folder Architecture**, try **Auto-Create Basic**, then **Apply & Shift Files**, then **Undo**. Did the folders and files come back as they were?
+- [ ] Use your PC as normal. Did any file end up somewhere you didn't expect? Use **Move to…** in **Activity** to fix it and say whether it should always go there.
+- [ ] Press **+** on Folders and make a folder for one kind of file, or a project for one word. Did new downloads go there?
+- [ ] Make, rename or remove a folder in File Explorer. Did the Folders list follow within a second or two?
+- [ ] Press **Check my folders**. Did its suggestions make sense? Tick one, apply it, then **Undo**.
 - [ ] Restart your PC. Did Download Sorter start again by itself (if you chose that in Settings)?
-- [ ] When a program asks you to pick a file to open or upload, did the **Recent File Insert** pill offer the file that was just filed?
-- [ ] If a new version comes out during the test: did **Download and install** on Home work, and were your rules kept?
-
-**Coming from 2.x**
-
-- [ ] After installing over a 2.x copy, your word rules and watched folder were there. **Carry Over v2.8 / Setup...** in Settings imports them again.
+- [ ] If a new version comes out during the test: did the update work, and were your folders and rules kept?
 
 **If you have time**
 
-- [ ] 3D printing: download a 3MF from MakerWorld or Printables. Was it held in Downloads, and did **Move Held .3MF** work? Did it stay put while your slicer was open?
-- [ ] Extra folders: add a test folder under Settings → **Also Tidy These Folders** and check that loose files inside it are sorted into subfolders there.
-- [ ] Chrome Extension (optional): open Settings → **Chrome Extension** → `?` (**Setup Guide**), load the unpacked extension, and test **Pin site...** or **Sort Downloads Now**.
-- [ ] Uninstall from Windows Settings → Apps. Your sorted files should stay where they are.
+- [ ] 3D printing: download a 3MF from MakerWorld or Printables while your slicer is open with it. Did Tidy say it was waiting for the slicer, and did the file move once the slicer closed?
+- [ ] Other places: add a folder outside Downloads under **Other places** on Folders and check that the files you chose go there.
+- [ ] Chrome extension (optional): Settings › **Chrome** shows how to add it.
+- [ ] Uninstall from Windows Settings › Apps. Your sorted files should stay where they are, and only one Download Sorter should be listed before you uninstall.
 
 ## 3. Tell us what you found
 
@@ -76,6 +71,6 @@ Tick these off as you go. You don't have to do them all, and anything that surpr
 
 ## Stopping the test
 
-- **Pause:** tray icon → **Pause / Resume**. Nothing moves until you resume.
-- **Put files back:** **Undo** on Home or **Undo Last Batch** on the tray icon, as many times as needed. Each use undoes one batch.
+- **Pause:** turn **Sorting** off in the top bar, or use **Pause / Resume** on the tray icon. Nothing moves until you turn it back on.
+- **Put files back:** pick a change in **Activity** and press **Undo**, as many times as needed. Each Undo puts back one change.
 - **Uninstall:** Windows Settings → Apps → Installed apps → Download Sorter → Uninstall. Your sorted files stay where they are. It asks whether to also delete your rules and history.

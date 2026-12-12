@@ -62,7 +62,7 @@ def test_the_folders_search_lists_sorted_files_without_an_extension(app_paths: A
         shown = [b for b in tab.sorted_rows if b.isVisible()]
         assert len(shown) == 2
         assert all(str(b.property("path")) for b in shown)
-        assert "Downloads ›" in shown[0].text()
+        assert "Downloads ›" in shown[0].toolTip()
 
         tab.tester.setText("in")  # too short to look up
         v3_qapp.processEvents()

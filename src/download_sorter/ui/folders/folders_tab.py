@@ -2510,9 +2510,22 @@ class FoldersTab(QWidget):
         self.sorted_title.setObjectName("SectionLabel")
         sorted_lay.addWidget(self.sorted_title)
         self.sorted_rows: list[QPushButton] = []
+        self._sorted_labels: dict[QPushButton, tuple[QLabel, QLabel]] = {}
         for _ in range(SORTED_SEARCH_ROWS):
             btn = QPushButton("", self.sorted_box)
             btn.setObjectName("SideRow")
+            btn.setMinimumHeight(40)
+            two = QVBoxLayout(btn)
+            two.setContentsMargins(8, 4, 8, 4)
+            two.setSpacing(0)
+            labels = []
+            for name in ("SideRowTitle", "SideRowSub"):
+                lab = QLabel("", btn)
+                lab.setObjectName(name)
+                lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                two.addWidget(lab)
+                labels.append(lab)
+            self._sorted_labels[btn] = (labels[0], labels[1])
             btn.setToolTip("Show in folder")
             btn.setAccessibleName("Show a sorted file in its folder")
             btn.clicked.connect(lambda _=False, b=btn: self._show_sorted(str(b.property("path") or "")))
@@ -3781,7 +3794,9 @@ class FoldersTab(QWidget):
                 btn.hide()
                 btn.setProperty("path", "")
                 continue
-            btn.setText(f"{_elide(row['name'], 34)}\n{_elide(row['folder'], 44)}")
+            title, sub = self._sorted_labels[btn]
+            title.setText(_elide(row["name"], 34))
+            sub.setText(_elide(row["folder"], 44))
             btn.setProperty("path", row["path"])
             btn.setToolTip(f"Show {row['name']} in {row['folder']}")
             btn.setAccessibleName(f"Show {row['name']} in its folder")
