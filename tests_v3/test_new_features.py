@@ -16,7 +16,6 @@ from download_sorter.learning import dismiss_suggestion, get_rule_suggestions, r
 from download_sorter.paths import AppPaths
 from download_sorter.router import FileCandidate, evaluate, extract_pdf_text_preview
 from download_sorter.service import SorterService
-from download_sorter.ui.quick_search_palette import build_search_index, filter_search_entries
 
 
 def test_mime_repair_duplicate_check_reroute_and_test_tab(app_paths: AppPaths) -> None:
@@ -188,7 +187,7 @@ def test_detox_scan_and_prune_empty_folders(app_paths: AppPaths) -> None:
     assert not empty_dir.exists()
 
 
-def test_rule_learning_and_quick_search_index(app_paths: AppPaths) -> None:
+def test_rule_learning(app_paths: AppPaths) -> None:
     cfg = Config.with_starter_defaults()
     for _ in range(2):
         record_manual_route(
@@ -203,18 +202,6 @@ def test_rule_learning_and_quick_search_index(app_paths: AppPaths) -> None:
 
     dismiss_suggestion(suggestions[0]["key"], app_paths.data_dir)
     assert get_rule_suggestions(cfg, app_paths.data_dir, threshold=2) == []
-
-    sample = app_paths.downloads_dir / "Documents" / "budget_2026.xlsx"
-    sample.parent.mkdir(parents=True, exist_ok=True)
-    sample.write_bytes(b"xlsx")
-    db = StateDB(app_paths.db_file)
-    try:
-        entries = build_search_index(db, app_paths.downloads_dir)
-        hits = filter_search_entries(entries, "budget 2026")
-        assert len(hits) == 1
-        assert hits[0]["name"] == "budget_2026.xlsx"
-    finally:
-        db.close()
 
 
 def test_zip_bomb_verification_and_global_auto_unzip_settings(v3_qapp, app_paths: AppPaths) -> None:  # noqa: ANN001

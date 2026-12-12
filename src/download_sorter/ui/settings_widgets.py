@@ -224,6 +224,7 @@ class DependentSubGroup(QFrame):
         super().__init__(parent)
         set_widget_prop(self, "dependentGroup", True)
         self._collapse_when_off = collapse_when_off
+        self.master_toggle = master_toggle
 
         self.body_layout = QVBoxLayout(self)
         self.body_layout.setContentsMargins(14, 2, 0, 4)

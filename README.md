@@ -72,7 +72,7 @@ If your browser warns that the file "isn't commonly downloaded", choose **Keep**
 
 The installer only takes a few seconds. You don't need an administrator password: it installs just for you.
 
-When Download Sorter opens, Sorty says hello and walks you through three short steps. **Nothing already in your Downloads folder moves until you say so.** After that, Download Sorter keeps running quietly in the corner of your taskbar (near the clock) and sorts new downloads as they arrive.
+When Download Sorter opens, Sorty says hello and walks you through two short steps. **Nothing already in your Downloads folder moves until you say so.** After that, Download Sorter keeps running quietly in the corner of your taskbar (near the clock) and sorts new downloads as they arrive.
 
 <img src="docs/images/v4/welcome-hi-im-sorty.png" alt="The first welcome step: Sorty says Hi, I'm Sorty, explains that new downloads go into the right folder, and shows which folder will be kept tidy" width="330">
 

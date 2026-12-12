@@ -147,3 +147,26 @@ def test_match_settings_ranks_title_words_first() -> None:
     assert [e.title for e in match_settings(entries, "delay")] == ["Wait after a download finishes"]
     assert match_settings(entries, "   ") == []
     assert match_settings(entries, "alert delay") == []
+
+
+def test_a_result_hidden_behind_its_switch_points_at_the_switch(win: MainWindow, v3_qapp) -> None:
+    win.chk_hold_3mf.setChecked(False)
+    v3_qapp.processEvents()
+    win.edit_settings_search.setText("Keep .3MF files for")
+    buttons = [b for b in win._settings_result_buttons if b.accessibleName().startswith("Keep .3MF files for")]
+    assert buttons
+    buttons[0].click()
+    v3_qapp.processEvents()
+    assert win.current_preferences_section() == "special"
+    assert win._settings_hint.startswith("Turn on “Keep new .3MF files in Downloads for a while”")
+
+
+def test_inbox_days_hide_until_the_inbox_is_on(win: MainWindow, v3_qapp) -> None:
+    win.tabs.setCurrentIndex(2)
+    win.select_preferences_section("sorting")
+    win.chk_inbox.setChecked(False)
+    v3_qapp.processEvents()
+    assert not win.spin_inbox_days.isVisible()
+    win.chk_inbox.setChecked(True)
+    v3_qapp.processEvents()
+    assert win.spin_inbox_days.isVisible()

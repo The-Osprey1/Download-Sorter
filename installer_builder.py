@@ -541,7 +541,33 @@ namespace DownloadSorterInstaller
             if (registerUninstall)
             {
                 RegisterUninstall(targetDir);
+                RemoveInnoEntryForSameFolder(targetDir);
             }
+        }
+
+        // A setup built with Inno Setup (installer.iss) lists the app under its own entry.
+        // When that entry points at the folder this setup just filled, Settings > Apps would
+        // show a second, out-of-date Download Sorter, so it is removed. Files are untouched.
+        private static void RemoveInnoEntryForSameFolder(string targetDir)
+        {
+            const string innoKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{E14A89E2-7634-4C3D-8824-A821946DF944}_is1";
+            try
+            {
+                string location = null;
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(innoKey))
+                {
+                    if (key == null) return;
+                    location = key.GetValue("InstallLocation") as string;
+                }
+                if (string.IsNullOrEmpty(location)) return;
+                string a = Path.GetFullPath(location).TrimEnd('\\', '/');
+                string b = Path.GetFullPath(targetDir).TrimEnd('\\', '/');
+                if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+                {
+                    Registry.CurrentUser.DeleteSubKeyTree(innoKey, false);
+                }
+            }
+            catch { }
         }
 
         private static void CreateShortcuts(string targetDir, bool desktop, bool startMenu)
@@ -788,7 +814,7 @@ namespace DownloadSorterInstaller
                 // Page 3: Done
                 var done = NewPage();
                 done.Controls.Add(MakeLabel("✔", 28f, FontStyle.Bold, Good, 26, 14, 60, 52));
-                done.Controls.Add(MakeLabel("When it opens, Sorty shows you around in three short steps.", 10f, FontStyle.Regular, Ink, 28, 76, 500, 22));
+                done.Controls.Add(MakeLabel("When it opens, Sorty shows you around in two short steps.", 10f, FontStyle.Regular, Ink, 28, 76, 500, 22));
                 done.Controls.Add(MakeLabel("Then open the Folders screen to design your folders. Press + to make one.", 9.5f, FontStyle.Regular, Muted, 28, 100, 500, 22));
                 done.Controls.Add(MakeLabel("It keeps running in the system tray, by the clock.", 9.5f, FontStyle.Regular, Muted, 28, 124, 500, 22));
                 _chkLaunch = MakeCheck("Open Download Sorter now", 170);

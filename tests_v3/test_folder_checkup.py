@@ -254,9 +254,11 @@ def test_empty_and_unnamed_folders_are_notes_only(tmp_path: Path) -> None:
     (tmp_path / "Old stuff").mkdir()
     _make(tmp_path, "New folder (2)/a.txt")
     result = ck.run_checkup(tmp_path, Config(), now=NOW)
-    assert _one(result, ck.EMPTY).level == ck.INFO
+    empty = _one(result, ck.EMPTY)
+    assert empty.level == ck.INFO
+    assert empty.removable and empty.can_apply  # offered on the sheet, never ticked for you
     assert _one(result, ck.ODD_NAME).level == ck.INFO
-    assert not any(f.can_apply for f in result.info)
+    assert not any(f.can_apply for f in result.info if f.kind != ck.EMPTY)
 
 
 def test_ask_claude_asks_for_a_tidy_and_adds_only_what_the_checkup_is_unsure_about(tmp_path: Path) -> None:
@@ -696,6 +698,82 @@ def test_applying_a_gather_moves_only_the_listed_files_with_one_undo(app_paths, 
         tab.last_undo()
         _settle(v3_qapp, 80)
         assert (root / "3D Models" / "STL" / "lamp_base.stl").exists()
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_empty_folders_with_hidden_files_or_still_set_up_are_not_offered(tmp_path: Path) -> None:
+    (tmp_path / "Shortcuts").mkdir()
+    (tmp_path / "Shortcuts" / "desktop.ini").write_bytes(b"[.ShellClassInfo]")
+    (tmp_path / "Plans" / "Phase 1" / "Drafts").mkdir(parents=True)
+    _make(tmp_path, "receipt.pdf")
+    cfg = Config()
+    cfg = fd.add_project(cfg, "Lamp", ["lamp"]).config
+    (tmp_path.joinpath(*fd.norm_path(cfg.projects[0].folder).split("\\"))).mkdir(parents=True)
+    (tmp_path / "Ebooks").mkdir()
+    cfg.category_map[".epub"] = "Ebooks"
+    result = ck.run_checkup(tmp_path, cfg, now=NOW)
+    empties = {f.folders[0]: f for f in result.findings if f.kind == ck.EMPTY}
+    assert empties["Shortcuts"].removable is False
+    assert "desktop.ini" in empties["Shortcuts"].why
+    assert empties["Ebooks"].removable is False
+    assert "still set up for .epub files" in empties["Ebooks"].why
+    plans = empties["Plans"]
+    assert plans.removable is True
+    assert "Plans\\Phase 1" not in empties  # listed once, with its empty folders
+
+
+def test_removing_empty_folders_goes_deepest_first_keeps_anything_with_a_file_and_comes_back(app_paths) -> None:  # noqa: ANN001
+    from download_sorter.service import SorterService
+
+    root = app_paths.downloads_dir
+    (root / "Plans" / "Phase 1" / "Drafts").mkdir(parents=True)
+    (root / "Keep" / "Inner").mkdir(parents=True)
+    (root / "Keep" / "Inner" / "desktop.ini").write_bytes(b"x")
+    (root / "Gone").mkdir()
+    svc = SorterService(app_paths)
+    try:
+        res = svc.remove_empty_folders(["Plans", "Keep", "Gone", "..", ""])
+        assert res["removed"] == ["Plans\\Phase 1\\Drafts", "Plans\\Phase 1", "Plans", "Gone"]
+        assert "Keep" in res["kept"]
+        assert (root / "Keep" / "Inner" / "desktop.ini").exists()
+        assert not (root / "Plans").exists() and not (root / "Gone").exists()
+        assert root.is_dir()
+        assert svc.restore_empty_folders(res["removed"]) == 4
+        assert (root / "Plans" / "Phase 1" / "Drafts").is_dir() and (root / "Gone").is_dir()
+    finally:
+        svc.stop(timeout=1.0)
+
+
+def test_ticking_an_empty_folder_removes_it_and_undo_brings_it_back(app_paths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
+    root = app_paths.downloads_dir
+    (root / "Old plans" / "Sketches").mkdir(parents=True)
+    _make(root, "Documents/notes.txt")
+    win, svc = _window(app_paths, v3_qapp)
+    tab = win.folders_tab
+    settings_before = svc.config.to_dict()
+
+    def _tick(dlg) -> bool:  # noqa: ANN001
+        boxes = [(b, f) for b, f in dlg._boxes if f.kind == ck.EMPTY]
+        assert boxes and not any(b.isChecked() for b, _f in boxes)
+        for b, f in boxes:
+            if f.folders[0] == "Old plans":
+                b.setChecked(True)
+        assert dlg.apply_btn.isVisible() or not dlg.isVisible()
+        return True
+
+    monkeypatch.setattr(tab, "exec_checkup", _tick)
+    try:
+        tab.open_checkup()
+        _settle(v3_qapp, 60)
+        assert not (root / "Old plans").exists()
+        assert (root / "Documents" / "notes.txt").exists()
+        assert tab.last_undo is not None
+        tab.last_undo()
+        _settle(v3_qapp, 60)
+        assert (root / "Old plans" / "Sketches").is_dir()
+        assert svc.config.to_dict() == settings_before
     finally:
         win.close()
         svc.stop(timeout=1.0)

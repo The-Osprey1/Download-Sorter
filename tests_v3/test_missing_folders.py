@@ -329,3 +329,74 @@ def test_sidebar_follows_folders_made_or_removed_on_disk(app_paths: AppPaths, v3
     finally:
         win.close()
         svc.stop(timeout=1.0)
+
+
+def test_the_watcher_updates_the_sidebar_without_a_quick_timer(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    """Folders made or removed in Explorer show up from the watcher's report, not a 4-second rescan."""
+    from download_sorter.ui.folders.folders_tab import WATCH_FALLBACK_MS
+
+    dl = app_paths.downloads_dir
+    cfg = Config.with_starter_defaults()
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    try:
+        svc.start()
+        _scan(tab, v3_qapp)
+        assert tab._watch_timer.interval() == WATCH_FALLBACK_MS  # noqa: SLF001
+        assert WATCH_FALLBACK_MS >= 60_000
+        (dl / "From Explorer").mkdir()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and "from explorer" not in _all_rows(tab):
+            v3_qapp.processEvents()
+            time.sleep(0.02)
+        assert "from explorer" in _all_rows(tab)
+
+        (dl / "From Explorer").rename(dl / "Renamed There")
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and "renamed there" not in _all_rows(tab):
+            v3_qapp.processEvents()
+            time.sleep(0.02)
+        assert "renamed there" in _all_rows(tab)
+        assert "from explorer" not in _all_rows(tab)
+
+        (dl / "Renamed There").rmdir()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and "renamed there" in _all_rows(tab):
+            v3_qapp.processEvents()
+            time.sleep(0.02)
+        assert "renamed there" not in _all_rows(tab)
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_files_and_hidden_folders_do_not_wake_the_sidebar(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    cfg = Config.with_starter_defaults()
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    tab = win.folders_tab
+    try:
+        _scan(tab, v3_qapp)
+        woke: list[int] = []
+        tab._folder_event.connect(lambda: woke.append(1))  # noqa: SLF001
+        tab._from_watcher("bill.pdf", False)  # noqa: SLF001 - a file left Downloads
+        tab._from_watcher("A\\B\\C\\D\\E\\F", True)  # noqa: SLF001 - deeper than the list shows
+        v3_qapp.processEvents()
+        assert woke == []
+        tab._from_watcher("New Folder", True)  # noqa: SLF001
+        v3_qapp.processEvents()
+        assert woke == [1]
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_the_watcher_reports_folders_but_not_its_own_staging(tmp_path: Path) -> None:
+    from download_sorter.service import _TopLevelEventHandler
+
+    seen: list[tuple[str, bool]] = []
+    handler = _TopLevelEventHandler(tmp_path, lambda p: None, None, lambda rel, d: seen.append((rel, d)))
+    handler._tell_folder(str(tmp_path / "Bills" / "2026"), is_dir=True)  # noqa: SLF001
+    handler._tell_folder(str(tmp_path / ".staging" / "abc"), is_dir=True)  # noqa: SLF001
+    handler._tell_folder(str(tmp_path / "Bills" / "~$lock"), is_dir=False)  # noqa: SLF001
+    handler._tell_folder(str(tmp_path.parent / "elsewhere"), is_dir=True)  # noqa: SLF001
+    assert seen == [("Bills\\2026", True)]

@@ -12,6 +12,8 @@ Covers primary behavior (happy paths) for all 7 architectural feature areas:
 
 from __future__ import annotations
 
+import pytest
+
 import ast
 from pathlib import Path
 import time
@@ -440,6 +442,7 @@ def test_t1_f5_03_undo_batch_invalidates_all_batch_recent_state(
     assert get_recent_file(data_dir=app_paths.data_dir) is None
 
 
+@pytest.mark.windows_only("the Open-dialog watcher only starts on Windows")
 def test_t1_f5_04_quick_switcher_monitor_start_and_stop_lifecycle(
     service_instance: Any
 ) -> None:

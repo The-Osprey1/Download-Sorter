@@ -688,11 +688,6 @@ class ToastNotification(QFrame):
         pos = QPoint(x, y)
         return pos
 
-    def _anchor_bottom_right(self) -> QPoint:
-        pos = self._anchor_top_right()
-        self.move(pos)
-        return pos
-
     def _on_tick(self) -> None:
         if self._closing:
             return
@@ -845,11 +840,6 @@ class ToastNotification(QFrame):
         self.close()
         if not already_closing:
             self.closed.emit(self)
-
-    def _finalize_close(self) -> None:
-        self._stop_runtime()
-        self.hide()
-        self.close()
 
 
 class ToastManager(QObject):
