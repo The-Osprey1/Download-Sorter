@@ -271,23 +271,11 @@ def test_startup_shows_counts_selects_a_folder_and_hides_repeated_buttons(app_pa
             it += 1
         assert counts.get("Documents") == 1
         assert tab._page == PAGE_FOLDER and tab.selected_path()
-        assert not win.btn_sort_now.isVisible()
-        assert not win.btn_file_held.isVisible()
-        # Tidy lives only at the bottom of the Folders screen.
-        win.tabs.setCurrentIndex(1)
-        v3_qapp.processEvents()
-        assert not win.btn_sort_now.isVisible()
+        # Tidy lives only at the bottom of the Folders screen; the header has no copy.
+        assert not hasattr(win, "btn_sort_now") and not hasattr(win, "btn_file_held")
     finally:
         win.close()
         svc.stop(timeout=1.0)
-
-
-def test_type_pill_label_stays_short() -> None:
-    from download_sorter.ui.folders.folders_tab import _short_type_label
-
-    assert _short_type_label(["Documents"], [".odt", ".xlsm", ".ods"]) == "Documents + 3 more"
-    assert _short_type_label([], [".a", ".b", ".c", ".d"]) == ".a .b .c + 1 more"
-    assert _short_type_label([], []) == "any kind of file"
 
 
 def test_saved_folder_missing_on_disk_offers_to_move_its_files_in(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
@@ -436,6 +424,35 @@ def test_folder_page_shows_recent_sorts_when_nothing_is_waiting(app_paths: AppPa
             v3_qapp.processEvents()
         page.refresh_preview()
         assert page.land_title.text().startswith("Waiting in Downloads to go here")
+    finally:
+        win.close()
+        svc.stop(timeout=1.0)
+
+
+def test_a_type_folder_whose_files_went_into_its_folders_inside_is_not_called_empty(
+    app_paths: AppPaths, v3_qapp  # noqa: ANN001
+) -> None:
+    from download_sorter.ui.folders.folders_tab import _folder_summary
+
+    assert _folder_summary(0, 0, False) == "Empty for now"
+    assert _folder_summary(0, 0, False, below=2) == "2 files in folders inside"
+    assert _folder_summary(3, 0, False, below=1) == "3 files inside  ·  1 more in folders inside"
+
+    cfg = Config.with_starter_defaults()
+    cfg.tutorial_completed = True
+    cfg.settle_seconds = 0.0
+    (app_paths.downloads_dir / "report.pdf").write_bytes(b"%PDF-1.4")
+    win, svc = _window(app_paths, v3_qapp, cfg)
+    try:
+        assert len(svc.scan_top_level_now()["moved"]) == 1
+        tab = win.folders_tab
+        tab.scan_disk()
+        v3_qapp.processEvents()
+        assert tab.files_inside("Documents") == 0
+        assert tab.files_below("Documents") == 1
+        # It was sorted into Documents\PDF, so Documents lists it as recently sorted too.
+        assert "report.pdf" in tab.recently_sorted("Documents")
+        assert "report.pdf" in tab.recently_sorted(r"Documents\PDF")
     finally:
         win.close()
         svc.stop(timeout=1.0)

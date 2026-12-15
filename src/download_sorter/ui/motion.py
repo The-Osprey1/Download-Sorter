@@ -2713,47 +2713,6 @@ def crossfade_stacked_widget(
     group.start()
 
 
-def spring_pop_in(widget: QWidget, duration_ms: int = 260, offset_y: int = 10) -> None:
-    """Animate a widget into place with an OutBack spring curve and OutCubic opacity."""
-    if not animations_enabled():
-        widget.show()
-        return
-
-    widget.show()
-    end_pos = widget.pos()
-    start_pos = QPoint(end_pos.x(), end_pos.y() + offset_y)
-    widget.move(start_pos)
-
-    eff = QGraphicsOpacityEffect(widget)
-    eff.setOpacity(0.0)
-    widget.setGraphicsEffect(eff)
-
-    group = QParallelAnimationGroup(widget)
-
-    pos_anim = QPropertyAnimation(widget, b"pos", group)
-    pos_anim.setDuration(duration_ms)
-    pos_anim.setStartValue(start_pos)
-    pos_anim.setEndValue(end_pos)
-    pos_anim.setEasingCurve(QEasingCurve.Type.OutBack)
-
-    fade_anim = QPropertyAnimation(eff, b"opacity", group)
-    fade_anim.setDuration(int(duration_ms * 0.8))
-    fade_anim.setStartValue(0.0)
-    fade_anim.setEndValue(1.0)
-    fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-    group.addAnimation(pos_anim)
-    group.addAnimation(fade_anim)
-
-    def _cleanup() -> None:
-        widget.setGraphicsEffect(None)
-        widget.move(end_pos)
-
-    group.finished.connect(_cleanup)
-    _keep(widget, "_motion_spring_pop_in", group)
-    group.start()
-
-
 def play_window_open_animation(window: QWidget, duration_ms: int = 165) -> None:
     """Subtle, quick DWM-composited fade-in when the main window opens."""
     if (

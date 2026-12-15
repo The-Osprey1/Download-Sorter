@@ -133,7 +133,7 @@ def test_duplicate_listing_boundary_and_manager_dialog(v3_qapp, app_paths: AppPa
 
     win = _make_window(v3_qapp, app_paths)
     try:
-        assert "Duplicates (3)" in win.btn_duplicates.text()
+        assert len(win.service.list_duplicate_files()) == 3
 
         # Security boundary: delete_duplicate_files must refuse non-Duplicates paths
         refused = win.service.delete_duplicate_files([outside_file, sorted_original])
@@ -168,17 +168,16 @@ def test_duplicate_listing_boundary_and_manager_dialog(v3_qapp, app_paths: AppPa
         finally:
             dlg.close()
 
-        win.refresh_all()
-        assert win.btn_duplicates.text() == "Duplicates"
+        assert win.service.list_duplicate_files() == []
     finally:
         win.close()
         win.service.stop(timeout=1.0)
 
 
 # ---------------------------------------------------------------------------
-# 3. Direct Selection & Deletion Inside Downloads Folder Preview (tbl_sim)
+# 3. Deleting files still in Downloads (the Folders screen's Still in Downloads menu)
 # ---------------------------------------------------------------------------
-def test_select_and_delete_files_in_preview_table(v3_qapp, app_paths: AppPaths, monkeypatch) -> None:  # noqa: ANN001
+def test_delete_files_still_in_downloads(v3_qapp, app_paths: AppPaths, monkeypatch) -> None:  # noqa: ANN001
     monkeypatch.setattr(fs_ops, "_send_to_recycle_bin_win32", _fake_recycle_unlink)
 
     f_pdf = app_paths.downloads_dir / "bank_october.pdf"
@@ -187,41 +186,14 @@ def test_select_and_delete_files_in_preview_table(v3_qapp, app_paths: AppPaths, 
     for f in (f_pdf, f_zip, f_keep):
         f.write_bytes(b"hello-world")
 
-    # Add a quarantined duplicate too so we test 900x560 layout with BOTH badges visible!
-    dup_file = app_paths.downloads_dir / "Duplicates" / "2026-11" / "extra.zip"
-    dup_file.parent.mkdir(parents=True, exist_ok=True)
-    dup_file.write_bytes(b"dup")
-
     win = _make_window(v3_qapp, app_paths)
     try:
         win.show()
-        win.tabs.setCurrentWidget(win._home_tab)
         v3_qapp.processEvents()
-        assert win.tbl_sim.rowCount() == 3
-
-        # Select two rows cleanly in tbl_sim
-        win.tbl_sim.selectRow(0)
-        from PySide6.QtCore import QItemSelectionModel
-
-        row1_idx = win.tbl_sim.model().index(1, 0)
-        win.tbl_sim.selectionModel().select(
-            row1_idx,
-            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-        )
+        win._delete_watch_files([f_pdf, f_zip], confirm=False)
         v3_qapp.processEvents()
-
-        selected_paths = win._selected_sim_paths()
-        assert len(selected_paths) == 2
-        assert win.btn_delete_selected.text() == "Delete (2)"
-
-        # Delete only the 2 selected rows
-        deleted_names = {p.name for p in selected_paths}
-        win._delete_selected_sim_files(confirm=False)
-        for p in selected_paths:
-            assert not p.exists()
-        assert win.tbl_sim.rowCount() == 1
-        remaining = {win.tbl_sim.item(0, 0).text()}
-        assert remaining == ({f.name for f in (f_pdf, f_zip, f_keep)} - deleted_names)
+        assert not f_pdf.exists() and not f_zip.exists()
+        assert f_keep.exists()
         assert win.progress_hud.mode == "success"
 
         # The Folders screen's Still in Downloads menu uses the same step (after its question).

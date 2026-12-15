@@ -109,7 +109,6 @@ def test_table_columns_and_rows_grow_with_the_text(service_instance, v3_qapp) ->
 
     text_scale.install_text_scaling(1.5)
     win = MainWindow(service_instance)
-    assert win.tbl_sim.columnWidth(1) == 222  # 148 at 100%
-    assert win.tbl_rules.columnWidth(1) == 270  # 180 at 100%
-    assert win.tbl_sim.verticalHeader().defaultSectionSize() == 60  # 40 at 100%
+    assert win.tbl_activity.columnWidth(1) == 330  # 220 at 100%
+    assert win.tbl_activity.verticalHeader().defaultSectionSize() == 60  # 40 at 100%
     win.close()

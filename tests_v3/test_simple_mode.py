@@ -21,12 +21,22 @@ def test_old_settings_that_are_no_longer_used_still_load() -> None:
     assert cfg.watch_folder == Config().watch_folder
 
 
-def test_tidy_inside_folders_is_always_shown(service_instance, v3_qapp) -> None:
-    from download_sorter.ui.main_window import MainWindow
+def test_tidy_inside_folders_is_always_offered(service_instance, v3_qapp, monkeypatch) -> None:
+    from PySide6.QtWidgets import QMenu
 
-    win = MainWindow(service_instance)
+    from download_sorter.ui import main_window as mw
+
+    seen: list[str] = []
+
+    class _Menu(QMenu):
+        def exec(self, *_a):  # noqa: ANN002, ANN202
+            seen.extend(a.text() for a in self.actions())
+
+    monkeypatch.setattr(mw, "QMenu", _Menu)
+    win = mw.MainWindow(service_instance)
     assert win.tabs.count() == 3
-    assert win.btn_sort_tiers.isHidden() is False
+    win._open_activity_more_menu()
+    assert "Tidy files inside folders" in seen
     assert not hasattr(win, "chk_show_advanced")
     win.close()
 
