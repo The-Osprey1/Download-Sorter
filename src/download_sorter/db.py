@@ -459,26 +459,6 @@ class StateDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def list_batches(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self._lock, self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    batch_id,
-                    COUNT(*) AS count,
-                    MIN(moved_at) AS started_at,
-                    MAX(moved_at) AS finished_at,
-                    SUM(CASE WHEN undone_at IS NULL THEN 1 ELSE 0 END) AS active_count
-                FROM moves
-                WHERE status IN ('COMPLETED', 'ORPHANED')
-                GROUP BY batch_id
-                ORDER BY MAX(moved_at) DESC, MAX(id) DESC
-                LIMIT ?
-                """,
-                (int(limit),),
-            ).fetchall()
-            return [dict(r) for r in rows]
-
     def get_batch_moves(self, batch_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock, self._connection() as conn:
             target_batch = batch_id

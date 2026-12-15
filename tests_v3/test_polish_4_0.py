@@ -61,7 +61,7 @@ def test_the_toolbar_switches_sections_and_the_version_shows_once(window) -> Non
     assert window.tabs.currentIndex() == 2 and window.section_buttons[2].isChecked()
     window.tabs.setCurrentIndex(1)
     assert window.section_buttons[1].isChecked() and not window.section_buttons[0].isChecked()
-    assert not window.lbl_version_badge.isVisibleTo(window)
+    assert not hasattr(window, "lbl_version_badge")
 
 
 def test_appearance_setting_switches_now_and_is_saved(window) -> None:  # noqa: ANN001

@@ -991,41 +991,6 @@ def copy_files_to_clipboard(paths: Iterable[str | Path]) -> bool:
         u32.CloseClipboard()
 
 
-def read_clipboard_files() -> list[str]:
-    """Diagnostic/test helper: read CF_HDROP file paths currently on clipboard."""
-    if sys.platform != "win32":
-        return []
-    u32 = ctypes.windll.user32
-    s32 = ctypes.windll.shell32
-
-    u32.OpenClipboard.restype = wintypes.BOOL
-    u32.OpenClipboard.argtypes = [wintypes.HWND]
-    u32.CloseClipboard.restype = wintypes.BOOL
-    u32.CloseClipboard.argtypes = []
-    u32.GetClipboardData.restype = wintypes.HANDLE
-    u32.GetClipboardData.argtypes = [wintypes.UINT]
-
-    s32.DragQueryFileW.restype = wintypes.UINT
-    s32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
-
-    if not u32.OpenClipboard(None):
-        return []
-    try:
-        hdrop = u32.GetClipboardData(CF_HDROP)
-        if not hdrop:
-            return []
-        count = s32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0)
-        out = []
-        for i in range(count):
-            length = s32.DragQueryFileW(hdrop, i, None, 0)
-            buf = ctypes.create_unicode_buffer(length + 1)
-            s32.DragQueryFileW(hdrop, i, buf, length + 1)
-            out.append(buf.value)
-        return out
-    finally:
-        u32.CloseClipboard()
-
-
 def _com_call(obj: Any, index: int, restype: Any, argtypes: list[Any], *args: Any) -> Any:
     vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
     prototype = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
