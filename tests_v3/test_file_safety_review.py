@@ -94,7 +94,8 @@ def test_two_same_name_files_racing_both_survive_and_undo_each(tmp_path: Path, m
     assert fs_ops.undo_batch(db, "ba")["restored"] == 1
     assert a.read_bytes() == b"AAAA first file"
     assert b.read_bytes() == b"BBBB second, different file"
-    assert not any(docs.iterdir())
+    # The moves made Documents; with both files back, Undo removes it again.
+    assert not docs.exists()
 
 
 def test_cross_drive_staged_copy_never_replaces_a_file_that_appeared(tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
