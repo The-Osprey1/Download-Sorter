@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
 
 from download_sorter.ui.appearance import qcolor
 from download_sorter.about import __version__
+from download_sorter.activity import not_recycled_sentence, unplugged_sentence
 from download_sorter.ui.settings_widgets import MacToggle
 from download_sorter.chrome_bridge import (
     EXTENSION_ID as CHROME_EXTENSION_ID,
@@ -961,8 +962,10 @@ class DetoxDialog(QDialog):
         ]
         if not paths:
             return
-        self.service.delete_detox_installers(paths, use_recycle_bin=True)
+        res = self.service.delete_detox_installers(paths, use_recycle_bin=True)
         self._reload()
+        if res["failed"]:
+            QMessageBox.warning(self, "Some Files Skipped", not_recycled_sentence(len(res["failed"])))
 
     def _on_prune_folders(self) -> None:
         if self._empty_folders:
@@ -1767,11 +1770,14 @@ class DuplicateManagerDialog(QDialog):
         res = self.service.delete_duplicate_files(paths)
         self.reload()
         self.duplicates_changed.emit()
-        if res["skipped_locked"]:
+        if res["skipped_locked"] or res["failed"]:
+            why = []
+            if res["skipped_locked"]:
+                why.append(f"{len(res['skipped_locked'])} file(s) were open in another app.")
+            if res["failed"]:
+                why.append(not_recycled_sentence(len(res["failed"])))
             QMessageBox.warning(
-                self,
-                "Some Files Skipped",
-                f"Deleted {len(res['deleted'])} file(s), but {len(res['skipped_locked'])} file(s) were open in another app.",
+                self, "Some Files Skipped", f"Deleted {len(res['deleted'])} file(s). {' '.join(why)}"
             )
         return res
 
@@ -4623,7 +4629,9 @@ class MainWindow(QMainWindow):
         orphaned = int(res.get("orphaned", 0) or 0)
         if orphaned:
             notes.append(f"{orphaned} no longer exist and were dropped from history")
-        return ("  " + "; ".join(notes) + ".") if notes else ""
+        text = ("  " + "; ".join(notes) + ".") if notes else ""
+        unplugged = unplugged_sentence(list(res.get("unreachable") or []))
+        return f"{text}  {unplugged}" if unplugged else text
 
     def _on_undo_last(self) -> None:
         def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
@@ -5183,7 +5191,15 @@ class MainWindow(QMainWindow):
         deleted_n = len(res.get("deleted", []))
         locked_n = len(res.get("skipped_locked", []))
         freed = _format_bytes(int(res.get("freed_bytes", 0)))
-        if deleted_n and not locked_n:
+        refused = not_recycled_sentence(len(res.get("failed", [])))
+        if deleted_n and refused:
+            msg = f"Moved {deleted_n} file(s) ({freed}) to Recycle Bin. {refused}"
+            if locked_n:
+                msg += f" {locked_n} file(s) are open in another app."
+            self.progress_hud.finish("Deleted with Warnings", detail=msg, kind="warning")
+            self.banner.show_message(msg, kind="warning")
+            self.lbl_footer.setText(msg)
+        elif deleted_n and not locked_n:
             where = "Recycle Bin" if res.get("recycled") else "disk"
             msg = f"Moved {deleted_n} file(s) ({freed}) to {where}."
             self.progress_hud.finish("Files Moved to Recycle Bin", detail=msg, kind="success")
@@ -5199,6 +5215,10 @@ class MainWindow(QMainWindow):
             self.progress_hud.finish("Files Locked", detail=msg, kind="warning")
             self.banner.show_message(msg, kind="warning")
             self.lbl_footer.setText(msg)
+        elif refused:
+            self.progress_hud.finish("Not Moved", detail=refused, kind="warning")
+            self.banner.show_message(refused, kind="warning")
+            self.lbl_footer.setText(refused)
 
     def _open_duplicates_dialog(self) -> DuplicateManagerDialog:
         dlg = DuplicateManagerDialog(self.service, self)
@@ -5884,14 +5904,19 @@ class MainWindow(QMainWindow):
             remaining: list[str] = []
             locked: list[str] = []
             blocked: list[str] = []
+            unreachable: list[str] = []
             for bid in todo:
                 res = undo_batch(db, bid, on_progress=report)
                 restored += int(res.get("restored", 0) or 0)
                 locked += list(res.get("locked_files") or [])
                 blocked += list(res.get("blocked") or [])
+                unreachable += list(res.get("unreachable") or [])
                 if int(res.get("remaining", 0) or 0):
                     remaining.append(bid)
-            return {"restored": restored, "remaining": remaining, "locked": locked, "blocked": blocked}
+            return {
+                "restored": restored, "remaining": remaining, "locked": locked, "blocked": blocked,
+                "unreachable": unreachable,
+            }
 
         def _done(res: dict[str, Any]) -> None:
             self.refresh_all()
@@ -5900,9 +5925,14 @@ class MainWindow(QMainWindow):
             n = int(res.get("restored", 0) or 0)
             left = list(res.get("remaining") or [])
             stuck = len(res.get("locked") or []) + len(res.get("blocked") or [])
+            unplugged = unplugged_sentence(list(res.get("unreachable") or []))
             if left:
-                text = f"Put back {n} item{'s' if n != 1 else ''}. {stuck or 'Some'} could not go back yet"
-                text += " (open in another program, or their old place is taken). Try again when ready."
+                text = f"Put back {n} item{'s' if n != 1 else ''}."
+                if stuck or not unplugged:
+                    text += f" {stuck or 'Some'} could not go back yet"
+                    text += " (open in another program, or their old place is taken). Try again when ready."
+                if unplugged:
+                    text += f" {unplugged}"
                 self.banner.show_message(
                     text, kind="warning", action_text="Try again", action=self._undo_batches_action(list(reversed(left)), label), timeout_ms=12000
                 )

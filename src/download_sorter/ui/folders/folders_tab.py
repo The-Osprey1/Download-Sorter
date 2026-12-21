@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
 from download_sorter.ui.appearance import c as live_color, qcolor
 from download_sorter import fixes
 from download_sorter import folder_designer as fd
+from download_sorter.activity import unplugged_sentence
 from download_sorter.config import Config
 from download_sorter.fs_ops import DUPLICATES_DIR
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
@@ -3982,14 +3983,17 @@ class FoldersTab(QWidget):
 
             def _undo() -> None:
                 def _uwork(progress: Callable[..., None]) -> dict[str, Any]:
-                    restored = 0
+                    restored, unplugged = 0, []
                     for batch, dirs in undo_parts:
-                        restored += int(svc.undo_twin_combine(batch, dirs, on_progress=progress).get("restored", 0))
-                    return {"restored": restored}
+                        one = svc.undo_twin_combine(batch, dirs, on_progress=progress)
+                        restored += int(one.get("restored", 0))
+                        unplugged += list(one.get("unreachable") or [])
+                    return {"restored": restored, "unreachable": unplugged}
 
                 def _udone(r: dict[str, Any]) -> None:
                     n = int(r.get("restored", 0))
-                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were.", None)
+                    tail = unplugged_sentence(list(r.get("unreachable") or []))
+                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were. {tail}".rstrip(), None)
                     QTimer.singleShot(0, self.scan_disk)
 
                 self.run_action(_uwork, _udone, "Putting files back")
@@ -4243,14 +4247,17 @@ class FoldersTab(QWidget):
         svc = self.service
 
         def _work(progress: Callable[..., None]) -> dict[str, Any]:
-            restored = 0
+            restored, unplugged = 0, []
             for b in batch_ids:
-                restored += int(svc.undo_batch_id(b, on_progress=progress).get("restored", 0))
-            return {"restored": restored}
+                one = svc.undo_batch_id(b, on_progress=progress)
+                restored += int(one.get("restored", 0))
+                unplugged += list(one.get("unreachable") or [])
+            return {"restored": restored, "unreachable": unplugged}
 
         def _done(res: dict[str, Any]) -> None:
             n = int(res.get("restored", 0))
-            self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back.", None)
+            tail = unplugged_sentence(list(res.get("unreachable") or []))
+            self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back. {tail}".rstrip(), None)
             QTimer.singleShot(0, self.scan_disk)
 
         self.run_action(_work, _done, "Putting files back")

@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Renaming or moving a folder is one step.** The whole folder moves at once instead of file by file, however much is inside. In a test on Linux, renaming a folder with 1,000 files went from 0.6 seconds to 0.01. Empty folders inside come along, Activity shows one line ("Renamed Images to Pictures"), and one Undo puts it back. Combining two folders, or a folder with a file open in another program, still goes file by file.
+- **Only exact copies count as duplicates.** A file named "statement (1).pdf" used to go to Duplicates whenever "statement.pdf" was already there, even when it was another month's statement, and so did "Vacation (2025).jpg" next to "Vacation.jpg". Now the contents decide, and a different file stays beside the first one under its own name.
+
+### Fixed
+- **Folders keep their files together.** Renaming, moving, combining or removing a folder sent the second of two identical files inside it, like the same LICENSE.txt in two code projects, to Duplicates.
+- **Putting the same folder in two places together never hides a one-of-a-kind file.** A file like "W2 (1).pdf" could be put with the kept copies, which go to the Recycle Bin after 30 days, only because the other folder had a "W2.pdf".
+- **Sorting keeps going after a problem.** A zip the app can't read, a damaged zip with automatic unzip on, or an error in the history file stopped automatic sorting until the next start, with no sign of it. Now that one file is skipped and tried again later.
+- **Files that had to wait are tried again.** A file that was open in another program when the app started, or a .3mf whose waiting days ran out while the app was running, stayed in Downloads until the next start.
+- **Nothing is deleted for good when the Recycle Bin says no.** If Windows can't move a file to the Recycle Bin, the file stays where it is and the app says so.
+- **Undo waits for a drive that isn't plugged in.** Before, Undo dropped the file from the history, so it did nothing once the drive was back. Now it names the drive to plug in and keeps the Undo.
+- **Bambu Studio and OrcaSlicer keep finding a project after its folder moves**, for example when you mark it done.
+- **No copy is left behind when a file goes to another drive.** If the original couldn't be removed on the first try, or was read-only, it ended up in Duplicates.
+
 ## [4.3.0] - 2026-12-12
 
 ### Added

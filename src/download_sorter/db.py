@@ -535,11 +535,24 @@ class StateDB:
             return dict(row) if row else None
 
     def rewrite_dest_prefix(self, old_prefix: str, new_prefix: str, *, exclude_id: int | None = None) -> int:
-        """Point history rows whose destination is under ``old_prefix`` at ``new_prefix``."""
+        """Point history rows whose destination is under ``old_prefix`` at ``new_prefix``.
+
+        The remembered fingerprints of the files inside follow too, so a later copy of
+        one of them is still recognised. Returns how many history rows changed.
+        """
         old_prefix = str(old_prefix).rstrip("\\/")
         new_prefix = str(new_prefix).rstrip("\\/")
         changed = 0
         with self._lock, self._connection() as conn:
+            hashed = [str(r["path"]) for r in conn.execute("SELECT path FROM file_hashes").fetchall()]
+            conn.executemany(
+                "UPDATE OR REPLACE file_hashes SET path = ? WHERE path = ?",
+                [
+                    (new_prefix + path[len(old_prefix) :], path)
+                    for path in hashed
+                    if path.startswith((old_prefix + "\\", old_prefix + "/"))
+                ],
+            )
             rows = conn.execute("SELECT id, dest_path FROM moves").fetchall()
             for row in rows:
                 if exclude_id is not None and int(row["id"]) == int(exclude_id):
@@ -559,10 +572,18 @@ class StateDB:
 
         Written before the file moves: the watcher sees it the moment it lands.
         """
+        self.hold_undone_files([(path, st)])
+
+    def hold_undone_files(self, files: list[tuple[Path, os.stat_result]]) -> None:
+        """``hold_undone`` for every file of a folder that Undo puts back in one step."""
+        now = time.time()
         with self._lock, self._connection() as conn:
-            conn.execute(
+            conn.executemany(
                 "INSERT OR REPLACE INTO undo_holds (path, file_id, size_bytes, mtime_ns, held_at) VALUES (?, ?, ?, ?, ?)",
-                (os.path.normcase(str(path)), str(st.st_ino), int(st.st_size), int(st.st_mtime_ns), time.time()),
+                [
+                    (os.path.normcase(str(path)), str(st.st_ino), int(st.st_size), int(st.st_mtime_ns), now)
+                    for path, st in files
+                ],
             )
             conn.commit()
 

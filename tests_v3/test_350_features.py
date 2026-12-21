@@ -43,14 +43,20 @@ def test_browser_copy_suffix_and_counterpart_quarantine(app_paths: AppPaths, mon
     dest_pdf.parent.mkdir(parents=True, exist_ok=True)
     dest_pdf.write_bytes(b"%PDF-1.4 original copy")
 
-    incoming = dl / "report (1).pdf"
-    incoming.write_bytes(b"%PDF-1.4 updated v2 download")
+    # The browser numbered an exact copy: it goes to Duplicates.
+    (dl / "report (1).pdf").write_bytes(b"%PDF-1.4 original copy")
     res = svc.scan_top_level_now(settle_seconds=0.0)
     assert len(res["moved"]) == 1
     rec = res["moved"][0]
     assert rec["is_duplicate"] is True
     assert "Duplicates" in Path(rec["dest_path"]).parts
     assert Path(rec["existing_path"]).resolve() == dest_pdf.resolve()
+
+    # Other contents under a numbered name is a file of its own, kept beside the first.
+    (dl / "report (2).pdf").write_bytes(b"%PDF-1.4 updated v2 download")
+    rec = svc.scan_top_level_now(settle_seconds=0.0)["moved"][0]
+    assert rec["is_duplicate"] is False
+    assert Path(rec["dest_path"]).resolve() == dest_pdf.with_name("report (2).pdf").resolve()
 
 
 def test_duplicate_actions_replace_delete_locate_and_keep_both(

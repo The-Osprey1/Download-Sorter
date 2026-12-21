@@ -157,7 +157,7 @@ def sniff_magic_extension(path: Path | None) -> str:
                     return ".xlsx"
                 if "ppt/presentation.xml" in names:
                     return ".pptx"
-        except (zipfile.BadZipFile, OSError):
+        except Exception:  # noqa: BLE001 - damaged, or made by a newer program: still a zip
             pass
         return ".zip"
     head_lower = head[:512].lstrip().lower()
@@ -865,7 +865,7 @@ def peek_zip_contents(
     try:
         with zipfile.ZipFile(path, "r") as zf:
             raw_names = zf.namelist()
-    except (zipfile.BadZipFile, OSError, ValueError):
+    except Exception:  # noqa: BLE001 - zipfile raises several kinds for a zip it can't read
         return ZipPeekResult(valid=False, file_count=0)
 
     has_traversal = any(_is_zip_slip_entry(n) for n in raw_names)
