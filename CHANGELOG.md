@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [4.4.0] - 2026-12-21
 
 ### Changed
 - **Renaming or moving a folder is one step.** The whole folder moves at once instead of file by file, however much is inside. In a test on Linux, renaming a folder with 1,000 files went from 0.6 seconds to 0.01. Empty folders inside come along, Activity shows one line ("Renamed Images to Pictures"), and one Undo puts it back. Combining two folders, or a folder with a file open in another program, still goes file by file.
