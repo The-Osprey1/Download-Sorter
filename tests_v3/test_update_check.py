@@ -136,7 +136,6 @@ def test_check_asks_at_most_once_a_day_and_answers_from_cache(tmp_path: Path) ->
     assert update_check.check(tmp_path, now=start, fetch=fetch) == newer
     assert update_check.check(tmp_path, now=start + day - 1, fetch=fetch) == newer
     assert len(calls) == 1, "second check inside 24 h must not ask GitHub again"
-    assert update_check.cached_update(tmp_path) == newer
 
     assert update_check.check(tmp_path, now=start + day, fetch=fetch) == newer
     assert len(calls) == 2
@@ -150,7 +149,6 @@ def test_check_asks_at_most_once_a_day_and_answers_from_cache(tmp_path: Path) ->
 def test_check_returns_nothing_when_up_to_date_or_offline(tmp_path: Path) -> None:
     same = {"version": f"v{__version__}", "url": update_check.RELEASES_PAGE}
     assert update_check.check(tmp_path, now=1.0e6, fetch=lambda: same) is None
-    assert update_check.cached_update(tmp_path) is None
 
     offline_dir = tmp_path / "offline"
     assert update_check.check(offline_dir, now=1.0e6, fetch=lambda: None) is None

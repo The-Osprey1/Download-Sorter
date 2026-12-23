@@ -251,7 +251,6 @@ def test_the_window_fits_and_no_button_is_cut_off(window, width: int, height: in
 def test_a_narrow_window_keeps_the_sorting_switch_and_drops_its_words(window) -> None:  # noqa: ANN001
     _resize(window, 1400, 900)
     assert window.lbl_sorting.isVisible() and window.switch_sorting.isVisible()
-    assert not window.lbl_status_badge.isVisible()
     _resize(window, 900, 560)
     assert not window.lbl_sorting.isVisible() and window.switch_sorting.isVisible()
     assert window.switch_sorting.accessibleName()

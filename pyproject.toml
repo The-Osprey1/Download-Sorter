@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "download-sorter"
 dynamic = ["version"]
-description = "Local-first automated Downloads and Documents organizer with background daemon, visual rules editor, live sandbox simulator, and 3D/CNC intelligence."
+description = "Local-first Downloads organizer for Windows: sorts new downloads into your folders, with Undo for every move."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -65,7 +65,7 @@ download-sorter = "main:main"
 
 [tool.setuptools]
 py-modules = ["about", "main"]
-packages = ["download_sorter", "download_sorter.ui"]
+packages = ["download_sorter", "download_sorter.ui", "download_sorter.ui.folders"]
 
 [tool.setuptools.package-dir]
 download_sorter = "src/download_sorter"

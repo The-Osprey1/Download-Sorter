@@ -56,8 +56,7 @@ def test_main_window_sort_lower_tiers_button(v3_qapp, app_paths: AppPaths) -> No
 
     svc = SorterService(app_paths)
     win = MainWindow(svc)
-    assert hasattr(win, "btn_sort_tiers")
-    win.btn_sort_tiers.click()
+    win._on_sort_tiers_now()  # Activity › More › Tidy files inside folders
 
     assert (dl / "Documents" / "PDF" / "manual.pdf").exists()
     assert not misplaced.exists()

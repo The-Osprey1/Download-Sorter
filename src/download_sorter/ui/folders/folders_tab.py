@@ -268,20 +268,6 @@ def _clear_layout(layout: QLayout) -> None:
             _clear_layout(item.layout())
 
 
-def _short_type_label(names: list[str], extra: list[str]) -> str:
-    """A short pill label: whole type names first, then a count, never a wall of endings."""
-    if not names and not extra:
-        return "any kind of file"
-    if names:
-        shown = names[:2]
-        rest = len(names) - len(shown) + len(extra)
-    else:
-        shown = extra[:3]
-        rest = len(extra) - len(shown)
-    label = " & ".join(shown) if names else " ".join(shown)
-    return f"{label} + {rest} more" if rest else label
-
-
 def _elide(text: str, limit: int = 30) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
@@ -359,13 +345,21 @@ def _folder_sentence(cues: fd.FolderCues, *, has_extra: bool = False) -> str:
     return f'{text}. <a href="change" style="color:{link};text-decoration:none">Change</a>'
 
 
-def _folder_summary(inside: int, waiting: int, missing: bool) -> str:
-    """The line under a folder's name: '86 files inside · 3 waiting in Downloads'."""
+def _folder_summary(inside: int, waiting: int, missing: bool, below: int = 0) -> str:
+    """The line under a folder's name: '86 files inside · 3 waiting in Downloads'.
+
+    ``below`` counts the files in the folders inside it, so a type folder whose
+    files all went into its PDF and Word folders is not called empty.
+    """
     parts = []
     if missing:
         parts.append("Not in Downloads yet")
     elif inside:
         parts.append(f"{inside} file{'s' if inside != 1 else ''} inside")
+        if below:
+            parts.append(f"{below} more in folders inside")
+    elif below:
+        parts.append(f"{below} file{'s' if below != 1 else ''} in folders inside")
     else:
         parts.append("Empty for now")
     if waiting:
@@ -1514,7 +1508,14 @@ class _FolderPage(QWidget):
         # sorted here lately, since new downloads are moved the moment they arrive.
         recent = self.tab.recently_sorted(self.path)
         shown = landing if landing else recent
-        self.summary.setText(_folder_summary(self.tab.files_inside(self.path), len(landing), self.tab.is_missing(self.path)))
+        self.summary.setText(
+            _folder_summary(
+                self.tab.files_inside(self.path),
+                len(landing),
+                self.tab.is_missing(self.path),
+                self.tab.files_below(self.path),
+            )
+        )
         _clear_layout(self.tiles)
         for name in shown[:12]:
             self.tiles.addWidget(_Tile(name, self.tiles_host))
@@ -2931,9 +2932,12 @@ class FoldersTab(QWidget):
                         rel = str(dest.parent.resolve().relative_to(root_r)).replace("/", "\\").lower()
                     except (OSError, ValueError):
                         continue
-                    names = recent.setdefault(rel, [])
-                    if dest.name not in names and len(names) < 24:
-                        names.append(dest.name)
+                    # A file sorted into Documents\PDF was also sorted into Documents.
+                    parts = [x for x in rel.split("\\") if x and x != "."]
+                    for depth in range(len(parts), 0, -1):
+                        names = recent.setdefault("\\".join(parts[:depth]), [])
+                        if dest.name not in names and len(names) < 24:
+                            names.append(dest.name)
             except Exception:  # noqa: BLE001 - history is a nice-to-have here
                 recent = {}
             return {
@@ -3214,6 +3218,11 @@ class FoldersTab(QWidget):
 
     def files_inside(self, path: str) -> int:
         return int(self._inside_counts.get(fd.norm_path(path).lower(), 0))
+
+    def files_below(self, path: str) -> int:
+        """Files in the folders inside ``path`` (any depth), not counting its own."""
+        prefix = fd.norm_path(path).lower() + "\\"
+        return sum(int(n) for key, n in self._inside_counts.items() if key.startswith(prefix))
 
     def fallback_count(self) -> int:
         return sum(1 for _c, d in self._route_all() if d.match_type == "fallback" and d.action == "move")

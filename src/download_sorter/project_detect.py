@@ -123,14 +123,6 @@ class DetectedProject:
     sample_files: tuple[str, ...]
     matched_paths: tuple[Path, ...]
 
-    @property
-    def confidence_label(self) -> str:
-        if self.confidence >= 75:
-            return "High"
-        if self.confidence >= 50:
-            return "Medium"
-        return "Low"
-
 
 def _split_word_edges(text: str) -> str:
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)

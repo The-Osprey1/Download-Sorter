@@ -220,11 +220,3 @@ def check(
     if latest and is_newer(latest.get("version")):
         return latest
     return None
-
-
-def cached_update(data_dir: Path) -> Release | None:
-    """The newer release the last check found, without asking GitHub."""
-    latest = load_state(data_dir).get("latest")
-    if isinstance(latest, dict) and is_newer(latest.get("version")):
-        return latest
-    return None
