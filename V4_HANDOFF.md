@@ -9,7 +9,7 @@
 
 > Easy to use, fluid and calm, like an Apple app. The Folders list is a strict mirror of what is really in Downloads. The app never makes a folder you didn't ask for, never deletes a file, and every change can be undone.
 
-What shipped in each release is in `CHANGELOG.md`. Ideas not built yet: split `main_window.py` and `folders_tab.py` into smaller files, Do Not Disturb awareness, the Chrome Web Store listing, a Microsoft Store package (draft pull request #127).
+What shipped in each release is in `CHANGELOG.md`. Ideas not built yet: split `folders_tab.py` and more of `main_window.py` into smaller files (Settings already has its own file), Do Not Disturb awareness, the Chrome Web Store listing, a Microsoft Store package (draft pull request #127).
 
 ## 2. How the app is laid out now
 

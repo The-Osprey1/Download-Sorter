@@ -83,19 +83,39 @@ a = Analysis(
 
 # QtNetwork only handles local IPC; HTTPS updates use Python's urllib/OpenSSL (libcrypto-3.dll, libssl-3.dll),
 # so drop Qt's OpenSSL TLS backend and runner-PATH OpenSSL DLLs while keeping qschannelbackend.dll.
+#
+# The rest are parts of Qt the app never loads, about a third of the download. The window is drawn
+# with plain widgets: no 3D graphics, no QML screens, no PDF pages, no on-screen keyboard. Each
+# plugin is listed with the libraries that only it needs.
 _EXCLUDED_BINARIES = frozenset(
     {
         "libcrypto-3-x64.dll",
         "libssl-3-x64.dll",
         "pyside6/plugins/tls/qopensslbackend.dll",
+        "pyside6/opengl32sw.dll",
+        "pyside6/plugins/platforms/qdirect2d.dll",
+        "pyside6/plugins/imageformats/qpdf.dll",
+        "pyside6/qt6pdf.dll",
+        "pyside6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll",
+        "pyside6/qt6virtualkeyboard.dll",
+        "pyside6/qt6quick.dll",
+        "pyside6/qt6qml.dll",
+        "pyside6/qt6qmlmeta.dll",
+        "pyside6/qt6qmlmodels.dll",
+        "pyside6/qt6qmlworkerscript.dll",
+        "pyside6/qt6opengl.dll",
     }
 )
-a.binaries = [
-    entry
-    for entry in a.binaries
-    if PurePosixPath(entry[0].replace("\\", "/")).as_posix().lower().removeprefix("_internal/")
-    not in _EXCLUDED_BINARIES
-]
+
+
+def _bundle_path(entry):
+    """Where a file lands in the app folder, in lower case with forward slashes."""
+    return PurePosixPath(entry[0].replace("\\", "/")).as_posix().lower().removeprefix("_internal/")
+
+
+a.binaries = [entry for entry in a.binaries if _bundle_path(entry) not in _EXCLUDED_BINARIES]
+# Qt's own translations: the app is in English and never loads them.
+a.datas = [entry for entry in a.datas if not _bundle_path(entry).startswith("pyside6/translations/")]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

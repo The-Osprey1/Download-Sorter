@@ -12,8 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Renaming or moving a folder is one step.** The whole folder moves at once instead of file by file, however much is inside. In a test on Linux, renaming a folder with 1,000 files went from 0.6 seconds to 0.01. Empty folders inside come along, Activity shows one line ("Renamed Images to Pictures"), and one Undo puts it back. Combining two folders, or a folder with a file open in another program, still goes file by file.
 - **Only exact copies count as duplicates.** A file named "statement (1).pdf" used to go to Duplicates whenever "statement.pdf" was already there, even when it was another month's statement, and so did "Vacation (2025).jpg" next to "Vacation.jpg". Now the contents decide, and a different file stays beside the first one under its own name.
+- **Faster, with the same screens.** In tests on Linux, tidying 1,000 files went from 2.0 seconds to 0.4, and building the window from 0.45 seconds to 0.14. With 1,000 files waiting in Downloads, redrawing the Folders screen went from 57 thousandths of a second to 18. Settings is built when you first open it, the recent files list is saved once per Tidy instead of once per file, and where waiting files go is worked out in the background.
+- **A smaller download.** The app no longer ships parts of its window toolkit it never used: a 3D graphics fallback, a PDF viewer, an on-screen keyboard and the toolkit's own translations. That is about 19 MB less to download out of 61, and 49 MB less on disk.
+
+### Removed
+- Code nothing used, like the old folder presets.
 
 ### Fixed
+- **Undo removes the folders it made.** When undoing a move leaves a folder empty, and the app made that folder for the move, the folder goes too.
 - **Folders keep their files together.** Renaming, moving, combining or removing a folder sent the second of two identical files inside it, like the same LICENSE.txt in two code projects, to Duplicates.
 - **Putting the same folder in two places together never hides a one-of-a-kind file.** A file like "W2 (1).pdf" could be put with the kept copies, which go to the Recycle Bin after 30 days, only because the other folder had a "W2.pdf".
 - **Sorting keeps going after a problem.** A zip the app can't read, a damaged zip with automatic unzip on, or an error in the history file stopped automatic sorting until the next start, with no sign of it. Now that one file is skipped and tried again later.
