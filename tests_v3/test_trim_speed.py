@@ -110,3 +110,99 @@ def test_an_empty_batch_leaves_the_recent_list_alone(tmp_path: Path) -> None:
     record_recent_files([], tmp_path, "tidy-1", data_dir=tmp_path)
 
     assert get_recent_file(data_dir=tmp_path) is None
+
+
+# --- watching keys and windows ----------------------------------------------
+# A Python filter on the whole application runs for every event of every widget. Two of
+# them made opening the window about a quarter slower.
+
+
+def _type(widget, keys) -> None:
+    from itertools import count
+
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+
+    ticks = _type.__dict__.setdefault("ticks", count(1))
+    for key in keys:
+        event = QKeyEvent(QEvent.Type.KeyPress, int(key), Qt.KeyboardModifier.NoModifier)
+        event.setTimestamp(next(ticks))  # as from a real keyboard: no two presses at the same time
+        QApplication.sendEvent(widget, event)
+
+
+@pytest.fixture
+def key_window(v3_qapp):
+    from PySide6.QtWidgets import QLineEdit, QListWidget, QVBoxLayout, QWidget
+
+    from download_sorter.ui.sorty_scenes import KonamiWatcher
+
+    win = QWidget()
+    win.box, win.list = QLineEdit(win), QListWidget(win)
+    win.list.addItems(["one", "two", "three"])
+    layout = QVBoxLayout(win)
+    layout.addWidget(win.box)
+    layout.addWidget(win.list)
+    win.found = []
+    win.watcher = KonamiWatcher(win)
+    win.watcher.matched.connect(lambda: win.found.append(1))
+    win.show()
+    win.activateWindow()
+    v3_qapp.processEvents()
+    yield win
+    win.close()
+    win.deleteLater()
+    v3_qapp.processEvents()
+
+
+@pytest.mark.parametrize("where", ["box", "list"])
+def test_the_secret_code_works_wherever_the_cursor_is(key_window, where) -> None:
+    from download_sorter.ui.sorty_scenes import KONAMI
+
+    getattr(key_window, where).setFocus()
+    _type(getattr(key_window, where), KONAMI)
+    key_window.box.setFocus()
+    _type(key_window.box, KONAMI)
+
+    assert len(key_window.found) == 2
+
+
+def test_the_secret_code_ignores_other_windows(key_window, v3_qapp) -> None:
+    from PySide6.QtWidgets import QLineEdit
+
+    from download_sorter.ui.sorty_scenes import KONAMI
+
+    other = QLineEdit()
+    other.show()
+    other.activateWindow()
+    other.setFocus()
+    v3_qapp.processEvents()
+    _type(other, KONAMI)
+    other.close()
+
+    assert key_window.found == []
+
+
+def test_nothing_listens_to_every_event_in_the_app(service_instance, v3_qapp, monkeypatch) -> None:
+    from download_sorter.ui import accessibility
+    from download_sorter.ui.main_window import MainWindow
+
+    listening: list[str] = []
+    monkeypatch.setattr(v3_qapp, "installEventFilter", lambda f: listening.append(type(f).__name__), raising=False)
+    monkeypatch.setattr(v3_qapp, accessibility._FILTER_ATTR, None, raising=False)
+
+    accessibility.install_screen_reader_names(v3_qapp)
+    win = MainWindow(service_instance)
+    win.close()
+
+    assert listening == []
+
+
+def test_an_alert_that_never_takes_focus_still_gets_names(v3_qapp) -> None:
+    from download_sorter.ui.toasts import ToastNotification
+
+    alert = ToastNotification("part.step", "3D Models", batch_id="b-1", folder_to_open=None)
+    alert.show_animated()
+
+    assert alert.close_btn.accessibleName() == "Close notification"
+    alert.close()

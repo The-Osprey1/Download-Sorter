@@ -41,6 +41,7 @@ from download_sorter.quick_switcher import (
     parse_hotkey,
     start_file_drag,
 )
+from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.motion import make_vector_icon
 from download_sorter.ui.toasts import CATEGORY_BADGES, CATEGORY_COLORS
 
@@ -609,6 +610,7 @@ class QuickSwitcherPill:
             pos = self.root.pos()
             win.move(pos.x(), pos.y() + self.root.height() + 4)
             win.setFixedWidth(self.pill_w)
+            name_controls_for_screen_readers(win)
             win.show()
             _apply_dwm_frame(int(win.winId()))
             self.checklist_win = win
@@ -947,6 +949,7 @@ class QuickSwitcherPill:
         self._running = True
         # Fade in, like the sheets on the Folders screen.
         self.root.setWindowOpacity(0.0)
+        name_controls_for_screen_readers(self.root)
         self.root.show()
         self._fade = QPropertyAnimation(self.root, b"windowOpacity", self.root)
         self._fade.setDuration(180)

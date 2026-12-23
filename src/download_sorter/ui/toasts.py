@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.appearance import qcolor
 from download_sorter.ui.motion import animations_enabled
 
@@ -626,6 +627,7 @@ class ToastNotification(QFrame):
         start = QPoint(target.x() + 140, target.y())
         self.move(start)
         self.setWindowOpacity(0.0)
+        name_controls_for_screen_readers(self)
         self.show()
         self.raise_()
 
