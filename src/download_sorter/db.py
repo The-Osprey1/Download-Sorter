@@ -47,6 +47,15 @@ CREATE TABLE IF NOT EXISTS file_hashes (
 
 CREATE INDEX IF NOT EXISTS idx_file_hashes_size_sparse ON file_hashes(size_bytes, sparse_hash);
 
+-- Folders a move had to make because they were not there yet. Undo removes one
+-- again once it is empty, so putting files back also puts the folder tree back.
+CREATE TABLE IF NOT EXISTS made_folders (
+    path_key TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    move_id INTEGER NOT NULL,
+    made_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS undo_holds (
     path TEXT PRIMARY KEY,
     file_id TEXT NOT NULL,
@@ -544,8 +553,43 @@ class StateDB:
                         (new_prefix + dest[len(old_prefix) :], int(row["id"])),
                     )
                     changed += 1
+            # Folders made inside a folder that moved are now at its new place.
+            for row in conn.execute("SELECT path_key, path, move_id, made_at FROM made_folders").fetchall():
+                path = str(row["path"])
+                if path == old_prefix or path.startswith((old_prefix + "\\", old_prefix + "/")):
+                    moved = new_prefix + path[len(old_prefix) :]
+                    conn.execute("DELETE FROM made_folders WHERE path_key = ?", (str(row["path_key"]),))
+                    conn.execute(
+                        "INSERT OR REPLACE INTO made_folders (path_key, path, move_id, made_at) VALUES (?, ?, ?, ?)",
+                        (os.path.normcase(moved), moved, int(row["move_id"]), float(row["made_at"])),
+                    )
             conn.commit()
         return changed
+
+    def record_made_folders(self, move_id: int, folders: list[Path]) -> None:
+        """Remember folders that move ``move_id`` made (they did not exist before it)."""
+        if not folders:
+            return
+        now = time.time()
+        with self._lock, self._connection() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO made_folders (path_key, path, move_id, made_at) VALUES (?, ?, ?, ?)",
+                [(os.path.normcase(str(f)), str(f), int(move_id), now) for f in folders],
+            )
+            conn.commit()
+
+    def is_made_folder(self, path: Path) -> bool:
+        """True when a move made ``path`` and nothing has removed it since."""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM made_folders WHERE path_key = ?", (os.path.normcase(str(path)),)
+            ).fetchone()
+        return row is not None
+
+    def forget_made_folder(self, path: Path) -> None:
+        with self._lock, self._connection() as conn:
+            conn.execute("DELETE FROM made_folders WHERE path_key = ?", (os.path.normcase(str(path)),))
+            conn.commit()
 
     def hold_undone(self, path: Path, st: os.stat_result) -> None:
         """Remember a file Undo is putting back at ``path``, so Auto-Sort leaves it there.

@@ -311,6 +311,72 @@ def _remove_dir_if_empty(path: Path) -> None:
         pass
 
 
+def _missing_folders(folder: Path, roots: tuple[Path, ...]) -> list[Path]:
+    """Folders from inside one of ``roots`` down to ``folder`` that do not exist yet, top first.
+
+    A move will make these. Nothing outside ``roots`` (and never a root itself)
+    is listed, so Undo can only ever remove folders inside the folder it sorted.
+    """
+    missing: list[Path] = []
+    cur = Path(folder)
+    for _ in range(64):  # a sane depth; paths are never this deep
+        if os.path.lexists(cur):
+            break
+        if not any(cur != r and is_under_watch_root(cur, r) for r in roots):
+            return []
+        missing.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return list(reversed(missing))
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        return bool(is_junction()) if is_junction is not None else False
+    except OSError:
+        return True
+
+
+def remove_made_folders(db: StateDB, places: list[Path]) -> list[str]:
+    """Remove folders a move made, now that Undo has emptied them. Returns what went.
+
+    For each place a file was put back from, walk up its folders: a folder goes
+    only when a move made it (it was not there before), it is truly empty, and
+    it is a plain folder (not a link). The first folder that fails stops the walk,
+    so a folder the person had, or one with anything inside, always stays.
+    """
+    removed: list[str] = []
+    seen: set[str] = set()
+    # Deepest first, so a parent is looked at after its emptied child is gone.
+    for start in sorted({Path(p) for p in places}, key=lambda p: len(p.parts), reverse=True):
+        cur = start
+        while True:
+            key = os.path.normcase(str(cur))
+            if key in seen:
+                break
+            seen.add(key)
+            if not db.is_made_folder(cur):
+                break
+            if not os.path.lexists(cur):
+                db.forget_made_folder(cur)  # already gone (the person removed it)
+                cur = cur.parent
+                continue
+            if _is_link_or_junction(cur) or not cur.is_dir():
+                break
+            try:
+                os.rmdir(cur)  # fails on anything not empty, which is the point
+            except OSError:
+                break
+            db.forget_made_folder(cur)
+            removed.append(str(cur))
+            cur = cur.parent
+    return removed
+
+
 def staging_dir_for(base_dir: Path, batch_id: str) -> Path:
     """Create and return ``<base_dir>\\.staging\\<batch_id>``."""
     staging_root = Path(base_dir) / STAGING_DIR_NAME
@@ -776,6 +842,21 @@ def sync_slicer_recent_projects(old_path: Path, new_path: Path) -> bool:
         return False
 
 
+def _record_made_folders(db: StateDB, move_id: int, made: list[Path], landed_in: Path) -> None:
+    """Journal the folders this move made: only ones that now hold where it landed."""
+    try:
+        here = os.path.normcase(str(landed_in))
+        kept = [
+            f
+            for f in made
+            if os.path.isdir(f)
+            and (here == os.path.normcase(str(f)) or here.startswith(os.path.normcase(str(f)) + os.sep))
+        ]
+        db.record_made_folders(move_id, kept)
+    except Exception:  # noqa: BLE001 - a missed note only means Undo leaves a folder
+        logging.debug("Could not note the folders a move made", exc_info=True)
+
+
 def execute_move(
     src: Path,
     decision: RouteDecision,
@@ -872,6 +953,8 @@ def execute_move(
         is_duplicate=is_dup,
     )
     state = {"dest": final_dest, "dup": is_dup, "kept_both": (not is_dup) and final_dest.name != planned_dest.name}
+    roots = (Path(target_root), Path(dup_root))
+    made: list[Path] = _missing_folders(final_dest.parent, roots)
 
     def _taken(taken: Path) -> Path:
         # Another file claimed this name between planning and the move. Pick the next
@@ -888,6 +971,9 @@ def execute_move(
             if not state["dup"]:
                 state["kept_both"] = True
         nxt = nxt.parent.resolve() / nxt.name
+        for folder in _missing_folders(nxt.parent, roots):
+            if folder not in made:
+                made.append(folder)
         why = f"Duplicate -> {DUPLICATES_DIR} ({decision.reason})" if state["dup"] else decision.reason
         db.update_move_intent_dest(
             move_id,
@@ -912,6 +998,7 @@ def execute_move(
     reason = f"Duplicate -> {DUPLICATES_DIR} ({decision.reason})" if is_dup else decision.reason
     kept_both = bool(state["kept_both"]) and not is_dup
     db.complete_move_intent(move_id, final_dest, note=NOTE_KEPT_BOTH if kept_both else "")
+    _record_made_folders(db, move_id, made, final_dest.parent)
     if not is_dup and size_bytes >= SPARSE_DEDUP_MIN_BYTES and not is_cloud_placeholder(final_dest):
         try:
             st_final = final_dest.stat()
@@ -1003,6 +1090,7 @@ def execute_folder_move(
                 out["status"] = FOLDER_LOCKED
                 out["locked_file"] = str(fp)
                 return out
+    made = _missing_folders(dest_real.parent, (root,))
     move_id = db.record_move_intent(
         batch_id=batch_id,
         filename=src_real.name,
@@ -1029,6 +1117,7 @@ def execute_folder_move(
     # Earlier moves into this folder now point at its new place, so their Undo still works.
     db.rewrite_dest_prefix(str(src_real), str(dest_real), exclude_id=move_id)
     db.complete_move_intent(move_id, dest_real)
+    _record_made_folders(db, move_id, made, dest_real.parent)
     out.update({"status": FOLDER_MOVED, "batch_id": batch_id, "move_id": move_id})
     return out
 
@@ -1140,6 +1229,7 @@ def _undo_records(
     blocked: list[str] = []
     unreachable: list[str] = []
     failed_files: list[str] = []
+    emptied: list[Path] = []
     failed = 0
     total = len(records)
     for index, rec in enumerate(records, start=1):
@@ -1160,6 +1250,7 @@ def _undo_records(
         if outcome == _RESTORED:
             restored_ids.append(int(rec["id"]))
             stale_paths.append(str(rec["dest_path"]))
+            emptied.append(Path(str(rec["dest_path"])).parent)
             if rec.get("match_type") == FOLDER_MOVE_TYPE:
                 # Earlier moves into the folder now point at its old place again.
                 db.rewrite_dest_prefix(str(rec["dest_path"]), str(rec["src_path"]), exclude_id=int(rec["id"]))
@@ -1178,6 +1269,12 @@ def _undo_records(
     db.mark_undone(restored_ids)
     db.mark_orphaned(orphaned_ids)
     _invalidate_recent(stale_paths)
+    # Folders the sort had to make go too, once they are empty again.
+    try:
+        removed_folders = remove_made_folders(db, emptied)
+    except Exception:  # noqa: BLE001 - leaving an empty folder is always safe
+        logging.debug("Could not remove folders a move made", exc_info=True)
+        removed_folders = []
     if on_progress is not None and total > 0:
         on_progress(total, total, "Complete")
     return {
@@ -1194,11 +1291,14 @@ def _undo_records(
         # Moves still waiting to be undone (open in another program, a place taken, a
         # drive that isn't connected, or an error): Undo stays available for exactly these.
         "remaining": len(locked_files) + len(blocked) + len(unreachable) + failed,
+        # Empty folders the sort had made, removed again by this Undo.
+        "removed_folders": removed_folders,
     }
 
 
 def _empty_undo_result() -> dict[str, Any]:
     return {
+        "removed_folders": [],
         "restored": 0,
         "skipped": 0,
         "skipped_locked": 0,
