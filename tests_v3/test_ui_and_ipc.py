@@ -119,8 +119,8 @@ def test_main_entry_version_and_held_3mf_ui_and_folder_cli(
 ) -> None:
     import main as root_main
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     assert root_main.main(["--version"]) == 0
     assert f"Download Sorter {about.__version__}" in capsys.readouterr().out
@@ -139,8 +139,8 @@ def test_main_entry_version_and_held_3mf_ui_and_folder_cli(
     svc = SorterService(app_paths)
     win = MainWindow(svc)
     assert win._held_count == 1
-    assert win.chk_hold_3mf.isChecked()
-    assert win.spin_hold_days.value() == 7
+    assert win.settings.chk_hold_3mf.isChecked()
+    assert win.settings.spin_hold_days.value() == 7
 
     win._on_file_held_now()
     assert not held_file.exists()
@@ -167,8 +167,8 @@ def test_autosort_toggle_banner_and_animations(
 ) -> None:
     from download_sorter.ui.motion import AnimatedBanner, fade_in, flash_rows
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     cfg = Config.with_starter_defaults()
     cfg.paused = True
@@ -177,11 +177,11 @@ def test_autosort_toggle_banner_and_animations(
     svc = SorterService(app_paths)
     win = MainWindow(svc)
     assert not win.switch_sorting.isChecked() and win.lbl_sorting.text() == "Sorting paused"
-    assert not win.chk_auto_sort.isChecked()
+    assert not win.settings.chk_auto_sort.isChecked()
 
     win._toggle_pause()
     assert not svc.paused
-    assert win.chk_auto_sort.isChecked()
+    assert win.settings.chk_auto_sort.isChecked()
     assert win.switch_sorting.isChecked() and win.lbl_sorting.text() == "Sorting on"
     assert "Sorting is on" in win.banner.text()
     # The toolbar switch pauses and resumes too.
@@ -190,8 +190,8 @@ def test_autosort_toggle_banner_and_animations(
     win.switch_sorting.setChecked(True)
     assert not svc.paused
 
-    win.chk_auto_sort.setChecked(False)
-    win._save_settings_form()
+    win.settings.chk_auto_sort.setChecked(False)
+    win.settings._save_settings_form()
     assert svc.paused
     assert not win.switch_sorting.isChecked()
 
@@ -212,8 +212,8 @@ def test_first_run_walkthrough_persists(
     from download_sorter.config import load_config
     from download_sorter.ui.main_window import WalkthroughDialog
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     cfg = Config.with_starter_defaults()
     cfg.tutorial_completed = False
@@ -258,8 +258,8 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
         slide_toggle,
     )
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     # Vector icons render cleanly for ribbon and tab icons
     for icon_name in ("home", "rules", "settings", "bolt", "undo", "folder", "cube", "pause", "play", "help", "check"):
@@ -408,8 +408,8 @@ def test_sorty_click_tips_and_cute_animation(
     from download_sorter.ui.main_window import WalkthroughDialog
     from download_sorter.ui.motion import SortyMascotWidget
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     assert len(SortyMascotWidget.SORTY_TIPS) >= 5
     cfg = Config.with_starter_defaults()
@@ -453,8 +453,8 @@ def test_upgrade_carry_over_and_export_setup(
     from download_sorter.config import carry_over_setup, export_setup_file
     from download_sorter.ui.main_window import UpgradeCarryOverDialog
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     legacy_path = tmp_path / "v2_config.json"
     legacy_payload = {
@@ -535,11 +535,11 @@ def test_ribbon_timer_setting_and_close_bug_fix(v3_qapp, app_paths: AppPaths) ->
     v3_qapp.processEvents()
 
     # Settings exposes Ribbon Timer setting, persists it, and applies it to ribbons
-    win.spin_ribbon_timeout.setValue(4.0)
-    win._save_settings_form()
+    win.settings.spin_ribbon_timeout.setValue(4.0)
+    win.settings._save_settings_form()
     assert svc.config.ribbon_timeout_seconds == 4.0
 
-    win._on_preview_ribbon()
+    win.settings._on_preview_ribbon()
     v3_qapp.processEvents()
     active = list(win._preview_toast_mgr._active)
     assert len(active) == 1
@@ -555,10 +555,10 @@ def test_ribbon_timer_setting_and_close_bug_fix(v3_qapp, app_paths: AppPaths) ->
     assert toast not in win._preview_toast_mgr._active
 
     # Preview again and test Close Ribbons button
-    win._on_preview_ribbon()
+    win.settings._on_preview_ribbon()
     v3_qapp.processEvents()
     assert len(win._preview_toast_mgr._active) == 1
-    win.btn_close_ribbons.click()
+    win.settings.btn_close_ribbons.click()
     v3_qapp.processEvents()
     assert len(win._preview_toast_mgr._active) == 0
 

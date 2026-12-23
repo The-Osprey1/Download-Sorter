@@ -158,10 +158,10 @@ def test_a_learned_rule_is_offered_and_can_be_added_or_dismissed(
 
     from download_sorter.learning import record_manual_route
     from download_sorter.service import SorterService
-    from download_sorter.ui import main_window as mw
+    from download_sorter.ui import main_window as mw, settings_tab
 
-    monkeypatch.setattr(mw, "is_startup_enabled", lambda: False)
-    monkeypatch.setattr(mw, "is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_startup_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_context_menu_enabled", lambda: False)
     cfg = Config.with_starter_defaults()
     cfg.tutorial_completed = True
     save_config(cfg, app_paths)

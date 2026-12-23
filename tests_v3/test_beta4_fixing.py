@@ -331,11 +331,11 @@ def test_folders_tab_review_saves_rules_and_projects_into_settings(app_paths: Ap
         assert "There is already" in tab.save_project("Lamp", ["lamp"])
         # Inside a project, a type file follows the person's own type rule (.nc -> Documents).
         assert _dest(svc.config, "lamp.nc") == "Projects\\Lamp\\Documents"
-        win.rules_page.refresh()
+        win.settings.rules_page.refresh()
         v3_qapp.processEvents()
         from PySide6.QtWidgets import QLabel
 
-        texts = [w.text() for w in win.rules_page.findChildren(QLabel) if w.isVisibleTo(win.rules_page) or True]
+        texts = [w.text() for w in win.settings.rules_page.findChildren(QLabel) if w.isVisibleTo(win.settings.rules_page) or True]
         assert any(t.startswith("Put .nc files in Documents") for t in texts)
         assert any("Projects › Lamp" in t for t in texts)
         assert "Projects\\Lamp" in tab.move_targets()

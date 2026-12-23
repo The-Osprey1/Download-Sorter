@@ -261,10 +261,10 @@ def test_zip_bomb_verification_and_global_auto_unzip_settings(v3_qapp, app_paths
         assert moved_dest.is_file()
 
         # 4. Settings tab round-trip for new MacToggles
-        assert win.chk_auto_unzip_all.isChecked() is True
-        assert win.chk_zip_keep_original.isChecked() is True
-        win.chk_auto_unzip_all.setChecked(False)
-        win._save_settings_form()
+        assert win.settings.chk_auto_unzip_all.isChecked() is True
+        assert win.settings.chk_zip_keep_original.isChecked() is True
+        win.settings.chk_auto_unzip_all.setChecked(False)
+        win.settings._save_settings_form()
         assert svc.config.auto_unzip_all is False
     finally:
         win.close()

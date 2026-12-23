@@ -177,8 +177,8 @@ def test_duplicates_and_other_are_folder_rows_and_waiting_is_in_the_tray(app_pat
         tab.page_other.r_other.setChecked(True)
         assert svc.config.fallback_mode == "other"
         # The same choice is in Settings › Rules.
-        win.rules_page.refresh()
-        win.rules_page.r_leave.setChecked(True)
+        win.settings.rules_page.refresh()
+        win.settings.rules_page.r_leave.setChecked(True)
         assert svc.config.fallback_mode == "leave"
         # Files waiting for the slicer are shown where they are: in Downloads.
         tab._waiting = [app_paths.downloads_dir / "benchy.3mf"]

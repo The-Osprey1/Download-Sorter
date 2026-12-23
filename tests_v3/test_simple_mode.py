@@ -45,9 +45,9 @@ def test_zip_content_sorting_has_a_switch(service_instance, v3_qapp) -> None:
     from download_sorter.ui.main_window import MainWindow
 
     win = MainWindow(service_instance)
-    assert win.chk_zip_peek.isChecked() is False
-    win.chk_zip_peek.setChecked(True)
-    win._save_settings_form()
+    assert win.settings.chk_zip_peek.isChecked() is False
+    win.settings.chk_zip_peek.setChecked(True)
+    win.settings._save_settings_form()
     assert service_instance.config.zip_peek_enabled is True
     win.close()
 

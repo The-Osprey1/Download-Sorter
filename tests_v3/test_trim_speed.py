@@ -206,3 +206,43 @@ def test_an_alert_that_never_takes_focus_still_gets_names(v3_qapp) -> None:
 
     assert alert.close_btn.accessibleName() == "Close notification"
     alert.close()
+
+
+# --- the Settings screen ----------------------------------------------------
+
+
+def test_settings_are_built_when_first_opened(service_instance, v3_qapp) -> None:
+    from download_sorter.ui.main_window import MainWindow
+    from download_sorter.ui.settings_widgets import SettingRow
+
+    win = MainWindow(service_instance)
+    assert win.findChildren(SettingRow) == []
+
+    cfg = Config.new_install()
+    cfg.zip_peek_enabled = True
+    cfg.inbox_days = 12
+    service_instance.update_config(cfg)
+    win.refresh_all()
+    assert win.findChildren(SettingRow) == []
+
+    win.section_buttons[2].click()
+
+    assert win.findChildren(SettingRow)
+    assert win.settings.chk_zip_peek.isChecked()
+    assert win.settings.spin_inbox_days.value() == 12
+    win.close()
+
+
+def test_opening_settings_changes_nothing_that_is_saved(service_instance, v3_qapp, monkeypatch) -> None:
+    from download_sorter.ui.main_window import MainWindow
+
+    win = MainWindow(service_instance)
+    saves = _count_calls(monkeypatch, service_instance, "update_config")
+    before = service_instance.config.to_dict()
+
+    win.section_buttons[2].click()
+    v3_qapp.processEvents()
+
+    assert saves == []
+    assert service_instance.config.to_dict() == before
+    win.close()

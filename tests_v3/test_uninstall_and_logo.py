@@ -76,8 +76,8 @@ def test_start_uninstaller_starts_it_detached(tmp_path: Path) -> None:
 
 @pytest.fixture
 def win(v3_qapp, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
     save_config(Config.with_starter_defaults(), app_paths)
     window = MainWindow(SorterService(app_paths))
     window.resize(1100, 760)
@@ -88,22 +88,22 @@ def win(v3_qapp, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch):
 
 
 def test_button_is_off_when_run_from_source(win: MainWindow) -> None:
-    assert not win.btn_uninstall.isEnabled()
-    assert "installer" in win.btn_uninstall.toolTip()
+    assert not win.settings.btn_uninstall.isEnabled()
+    assert "installer" in win.settings.btn_uninstall.toolTip()
     win.select_preferences_section("backup")
-    assert win._prefs_scrolls["backup"].isAncestorOf(win.btn_uninstall)
+    assert win.settings._prefs_scrolls["backup"].isAncestorOf(win.settings.btn_uninstall)
 
 
 def test_search_finds_uninstall(win: MainWindow) -> None:
-    titles = [e.title for e in win._settings_search_entries()]
+    titles = [e.title for e in win.settings._settings_search_entries()]
     assert "Uninstall Download Sorter" in titles
 
 
 def _install_fake_uninstaller(win: MainWindow, monkeypatch: pytest.MonkeyPatch, answer) -> list:
     started: list = []
-    win._uninstaller = Uninstaller(command=("unins000.exe", "/SILENT"), kind="inno")
-    monkeypatch.setattr("download_sorter.ui.main_window.start_uninstaller", lambda u: started.append(u))
-    monkeypatch.setattr("download_sorter.ui.main_window.UninstallDialog.exec", lambda self: answer)
+    win.settings._uninstaller = Uninstaller(command=("unins000.exe", "/SILENT"), kind="inno")
+    monkeypatch.setattr("download_sorter.ui.settings_tab.start_uninstaller", lambda u: started.append(u))
+    monkeypatch.setattr("download_sorter.ui.settings_tab.UninstallDialog.exec", lambda self: answer)
     return started
 
 
@@ -111,7 +111,7 @@ def test_cancel_keeps_the_app(win: MainWindow, monkeypatch: pytest.MonkeyPatch) 
     started = _install_fake_uninstaller(win, monkeypatch, QDialog.DialogCode.Rejected)
     quits: list = []
     win.uninstall_started.connect(lambda: quits.append(1))
-    win._on_uninstall_clicked()
+    win.settings._on_uninstall_clicked()
     assert started == [] and quits == []
 
 
@@ -119,7 +119,7 @@ def test_yes_starts_the_uninstaller_then_quits(win: MainWindow, monkeypatch: pyt
     started = _install_fake_uninstaller(win, monkeypatch, QDialog.DialogCode.Accepted)
     quits: list = []
     win.uninstall_started.connect(lambda: quits.append(1))
-    win._on_uninstall_clicked()
+    win.settings._on_uninstall_clicked()
     assert [u.kind for u in started] == ["inno"] and quits == [1]
 
 

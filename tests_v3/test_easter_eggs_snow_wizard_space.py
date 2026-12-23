@@ -43,8 +43,8 @@ def make_win(v3_qapp, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch):
     made: list[MainWindow] = []
 
     def _make(**changes) -> MainWindow:
-        monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-        monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+        monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+        monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
         cfg = Config.with_starter_defaults()
         for key, value in changes.items():
             setattr(cfg, key, value)
@@ -173,7 +173,7 @@ def test_typing_let_it_snow_and_abracadabra(make_win) -> None:
     assert win.service.config.found_eggs == ["snow", "wizard"]
     assert "Sorty the Wise" in win.banner.text()
     assert win._sorty_stage.played[-1] == "wizard"
-    assert win.lbl_eggs_count.text() == f"2 of {len(ALL_EGGS)} secrets found"
+    assert win.settings.lbl_eggs_count.text() == f"2 of {len(ALL_EGGS)} secrets found"
 
     win.banner._action()  # "Wear it"
     assert load_config(win.service.paths).sorty_skin == "wizard"
@@ -181,28 +181,28 @@ def test_typing_let_it_snow_and_abracadabra(make_win) -> None:
 
 def test_star_is_hidden_until_space_cadet(make_win) -> None:
     win = make_win(found_eggs=["benchy"])
-    assert win.skin_picker.star.isHidden()
-    assert win.combo_appearance.findData("space") < 0
+    assert win.settings.skin_picker.star.isHidden()
+    assert win.settings.combo_appearance.findData("space") < 0
 
 
 def test_star_unlocks_space_theme(make_win) -> None:
     win = make_win(found_eggs=["rocket"])
-    star = win.skin_picker.star
+    star = win.settings.skin_picker.star
     assert not star.isHidden()
     assert star.accessibleName() and star.toolTip()
-    assert win.combo_appearance.findData("space") < 0
+    assert win.settings.combo_appearance.findData("space") < 0
 
     star.click()
     assert win._sorty_stage.played[-1] == "orbit"
     assert STAR_EGG in win.service.config.found_eggs
-    assert win.combo_appearance.findData("space") >= 0
+    assert win.settings.combo_appearance.findData("space") >= 0
     assert "Space theme unlocked" in win.banner.text()
     assert win.service.config.appearance != "space"  # finding it doesn't switch to it
 
     win.banner._action()  # "Turn it on"
     assert load_config(win.service.paths).appearance == "space"
     assert appearance.mode() == "space"
-    assert win.combo_appearance.currentData() == "space"
+    assert win.settings.combo_appearance.currentData() == "space"
     win.grab()  # the star field paints without errors
 
     # Clicking the star again replays the trip, without a second unlock.
@@ -213,9 +213,9 @@ def test_star_unlocks_space_theme(make_win) -> None:
 
 def test_space_theme_saved_and_reloaded(make_win) -> None:
     win = make_win(found_eggs=["rocket", "star"], appearance="space")
-    assert win.combo_appearance.currentData() == "space"
-    win.combo_appearance.setCurrentIndex(win.combo_appearance.findData("dark"))
-    win._on_appearance_changed()
+    assert win.settings.combo_appearance.currentData() == "space"
+    win.settings.combo_appearance.setCurrentIndex(win.settings.combo_appearance.findData("dark"))
+    win.settings._on_appearance_changed()
     assert load_config(win.service.paths).appearance == "dark"
 
 

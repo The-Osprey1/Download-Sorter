@@ -74,6 +74,7 @@ def test_every_button_in_the_main_window_can_be_announced(service_instance, v3_q
     from download_sorter.ui.main_window import MainWindow
 
     win = MainWindow(service_instance)
+    _ = win.settings  # built on first use
     unnamed = [
         b.objectName() or repr(b)
         for b in win.findChildren(QAbstractButton)

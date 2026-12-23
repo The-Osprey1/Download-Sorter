@@ -289,13 +289,13 @@ def test_settings_add_to_chrome_button_opens_setup(v3_qapp, app_paths: AppPaths,
     from PySide6.QtWidgets import QDialog
 
     from download_sorter.service import SorterService
-    from download_sorter.ui import main_window as mw
+    from download_sorter.ui import main_window as mw, settings_tab
     from download_sorter.ui.main_window import MainWindow
 
-    monkeypatch.setattr(mw, "is_startup_enabled", lambda: False)
-    monkeypatch.setattr(mw, "is_context_menu_enabled", lambda: False)
-    monkeypatch.setattr(mw, "is_chrome_host_registered", lambda *a, **k: True)
-    monkeypatch.setattr(mw, "is_extension_connected", lambda *a, **k: False)
+    monkeypatch.setattr(settings_tab, "is_startup_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_chrome_host_registered", lambda *a, **k: True)
+    monkeypatch.setattr(settings_tab, "is_extension_connected", lambda *a, **k: False)
     opened: list[Path] = []
     # The dialog starts setup on a zero-delay timer; that would register the browser host.
     monkeypatch.setattr(mw.ChromeSetupDialog, "start", lambda self: None)
@@ -305,16 +305,16 @@ def test_settings_add_to_chrome_button_opens_setup(v3_qapp, app_paths: AppPaths,
         lambda self: (opened.append(self._data_dir), QDialog.DialogCode.Accepted)[1],
     )
     win = MainWindow(SorterService(app_paths))
-    win._refresh_chrome_status()
-    assert win.btn_add_to_chrome.text() == "Add to Chrome"
-    assert win.lbl_chrome_status.text() == "NOT ADDED YET"
-    win.btn_add_to_chrome.click()
+    win.settings.refresh_chrome_status()
+    assert win.settings.btn_add_to_chrome.text() == "Add to Chrome"
+    assert win.settings.lbl_chrome_status.text() == "NOT ADDED YET"
+    win.settings.btn_add_to_chrome.click()
     assert opened == [app_paths.data_dir]
 
-    monkeypatch.setattr(mw, "is_extension_connected", lambda *a, **k: True)
-    win._refresh_chrome_status()
-    assert win.lbl_chrome_status.text() == "CONNECTED"
-    assert win.btn_add_to_chrome.text() == "Set Up Again"
+    monkeypatch.setattr(settings_tab, "is_extension_connected", lambda *a, **k: True)
+    win.settings.refresh_chrome_status()
+    assert win.settings.lbl_chrome_status.text() == "CONNECTED"
+    assert win.settings.btn_add_to_chrome.text() == "Set Up Again"
     win.close()
 
 

@@ -65,7 +65,7 @@ def test_the_toolbar_switches_sections_and_the_version_shows_once(window) -> Non
 
 
 def test_appearance_setting_switches_now_and_is_saved(window) -> None:  # noqa: ANN001
-    combo = window.combo_appearance
+    combo = window.settings.combo_appearance
     combo.setCurrentIndex(combo.findData("light"))
     combo.activated.emit(combo.currentIndex())
     assert appearance.mode() == "light"
