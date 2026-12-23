@@ -2207,6 +2207,20 @@ class _WaitingPage(_ListPage):
         )
 
 
+def _route_files(
+    files: list[FileCandidate], waiting: list[Path], cfg: Config
+) -> list[tuple[FileCandidate, RouteDecision]]:
+    """Work out where each loose file goes. ``waiting`` files stay put for the slicer."""
+    held = {str(p) for p in waiting}
+    out: list[tuple[FileCandidate, RouteDecision]] = []
+    for cand in files:
+        dec = evaluate(cand, cfg, include_trace=False)
+        if str(cand.path) in held:
+            dec = RouteDecision("leave", dec.relative_dest, "Waiting a few days for your slicer", "3MF Hold", "hold")
+        out.append((cand, dec))
+    return out
+
+
 def walk_download_folders(root: Path) -> dict[str, str]:
     """Every real folder in ``root`` (lower-case path -> path), as the sidebar mirrors them.
 
@@ -2446,8 +2460,9 @@ class FoldersTab(QWidget):
                 self.destroyed.connect(lambda *_a, fn=listener, rm=remove: rm(fn))
         self._leftover_for: object = None
         self._scanned = False
-        self._decisions: list[tuple[FileCandidate, RouteDecision]] = []
-        self._decisions_for: int = -1
+        # Where each loose file goes, and the settings that answer was worked out with.
+        self._decisions: list[tuple[FileCandidate, RouteDecision]] | None = None
+        self._decisions_for: Config | None = None
         self._dupes: list[dict[str, Any]] = []
         self._waiting: list[Path] = []
         self._selected = ""
@@ -2940,9 +2955,15 @@ class FoldersTab(QWidget):
                             names.append(dest.name)
             except Exception:  # noqa: BLE001 - history is a nice-to-have here
                 recent = {}
+            try:
+                decisions = _route_files(loose, waiting, cfg)
+            except Exception:  # noqa: BLE001 - worked out again when the screen asks
+                decisions = None
             return {
                 "recent": recent,
                 "loose": loose,
+                "decisions": decisions,
+                "decisions_for": cfg,
                 "counts": counts,
                 "dupes": dupes,
                 "waiting": waiting,
@@ -2971,7 +2992,8 @@ class FoldersTab(QWidget):
         self._scanned = True
         self._dupes = list(state.get("dupes", []))
         self._waiting = list(state.get("waiting", []))
-        self._decisions_for = -1
+        self._decisions = state.get("decisions")
+        self._decisions_for = state.get("decisions_for")
         if mirror_changed:
             self._rebuild_tree()
         self._refresh_tree_counts()
@@ -3151,25 +3173,19 @@ class FoldersTab(QWidget):
         self.scan_disk()
 
     def _route_all(self) -> list[tuple[FileCandidate, RouteDecision]]:
-        key = id(self.service.config) ^ len(self._loose)
-        if self._decisions_for != key:
-            cfg = self.service.config
-            waiting = {str(p) for p in self._waiting}
-            out: list[tuple[FileCandidate, RouteDecision]] = []
-            for c in self._loose:
-                dec = evaluate(c, cfg, include_trace=False)
-                if str(c.path) in waiting:
-                    dec = RouteDecision("leave", dec.relative_dest, "Waiting a few days for your slicer", "3MF Hold", "hold")
-                out.append((c, dec))
-            self._decisions = out
-            self._decisions_for = key
+        """Every loose file and where it goes. The look at Downloads usually worked it out already."""
+        cfg = self.service.config
+        if self._decisions is None or self._decisions_for != cfg:
+            self._decisions = _route_files(self._loose, self._waiting, cfg)
+            self._decisions_for = copy.deepcopy(cfg)
         return self._decisions
 
     @staticmethod
     def _dest_folder(dec: RouteDecision) -> str:
         if dec.action != "move" or dec.relative_dest is None:
             return ""
-        return fd.norm_path(str(Path(dec.relative_dest).parent))
+        folder, _, _name = str(dec.relative_dest).replace("/", "\\").rpartition("\\")
+        return fd.norm_path(folder) or "."
 
     def preview_for(self, path: str) -> tuple[list[str], dict[str, str]]:
         """Loose files landing in ``path`` and files that fit it but go elsewhere."""
@@ -3231,7 +3247,6 @@ class FoldersTab(QWidget):
     # Refresh
     # ------------------------------------------------------------------
     def refresh(self) -> None:
-        self._decisions_for = -1
         self._leftover_for = None
         self._refresh_places()
         self._rebuild_tree()
@@ -4579,12 +4594,12 @@ class FoldersTab(QWidget):
     # ------------------------------------------------------------------
     def _refresh_tray(self) -> None:
         decisions = self._route_all()
+        opened = not self.tray_list.isHidden()
         self.tray_list.clear()
-        movable = 0
-        for cand, dec in decisions:
+        movable = sum(1 for _cand, dec in decisions if dec.action == "move" and dec.relative_dest is not None)
+        for cand, dec in decisions if opened else ():
             dest = self._dest_folder(dec)
-            if dec.action == "move" and dest:
-                movable += 1
+            if dest:
                 text = f"{cand.filename}    →  {dest.replace(chr(92), ' › ')}"
             elif dec.match_type == "hold":
                 text = f"{cand.filename}    ·  waiting"
@@ -4595,7 +4610,7 @@ class FoldersTab(QWidget):
             item.setToolTip(dec.reason)
             self.tray_list.addItem(item)
         n = len(decisions)
-        arrow = "▾" if self.tray_list.isVisible() else "▸"
+        arrow = "▾" if opened else "▸"
         # Say the same number Tidy says: how many it would move, then the rest.
         rest = n - movable
         if not n:
@@ -4611,7 +4626,7 @@ class FoldersTab(QWidget):
         self.btn_tidy.setEnabled(movable > 0)
 
     def _toggle_tray(self) -> None:
-        show = not self.tray_list.isVisible()
+        show = self.tray_list.isHidden()
         self.tray_list.setVisible(show)
         self.tray_tip.setVisible(show)
         if show:

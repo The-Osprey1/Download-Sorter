@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
+import threading
 import time
 
 import pytest
 
 from download_sorter import quick_switcher
-from download_sorter.config import Config, save_config
+from download_sorter.config import Config, Rule, save_config
 from download_sorter.paths import AppPaths
 from download_sorter.quick_switcher import get_recent_file, record_recent_file, record_recent_files
 from download_sorter.service import SorterService
@@ -246,3 +248,138 @@ def test_opening_settings_changes_nothing_that_is_saved(service_instance, v3_qap
     assert saves == []
     assert service_instance.config.to_dict() == before
     win.close()
+
+
+# --- the Folders screen: files still in Downloads ----------------------------
+
+
+@pytest.fixture
+def folders(service_instance, app_paths: AppPaths, v3_qapp):  # noqa: ANN001, ANN201
+    """The Folders screen after its first look at a Downloads folder with 30 loose files."""
+    from download_sorter.ui.main_window import MainWindow
+
+    cfg = Config.new_install()
+    cfg.tutorial_completed = True
+    service_instance.update_config(cfg)
+    _files(app_paths.downloads_dir, 30, stem="loose")
+    win = MainWindow(service_instance)
+    _look_again(win.folders_tab, v3_qapp)
+    yield win.folders_tab
+    win.close()
+
+
+def _look_again(tab, v3_qapp) -> None:  # noqa: ANN001
+    """Look at Downloads and wait until the screen shows what was found."""
+    seen: list[int] = []
+    tab._scan_ready.connect(lambda _state: seen.append(1))
+    tab.scan_disk()
+    end = time.monotonic() + 10
+    while not seen and time.monotonic() < end:
+        v3_qapp.processEvents()
+        time.sleep(0.005)
+    assert seen, "the look at Downloads never finished"
+    v3_qapp.processEvents()
+
+
+@pytest.fixture
+def real_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run background work on its own thread, as the app does. Tests run it inline otherwise."""
+    from download_sorter.ui import workers
+
+    monkeypatch.setattr(workers, "async_enabled", lambda: True)
+
+
+def _watch_routing(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Note every waiting file that is routed: True when the window's own thread did it."""
+    from download_sorter.ui.folders import folders_tab
+
+    real = folders_tab.evaluate
+    on_window: list[bool] = []
+
+    def watched(cand, *args, **kwargs):  # noqa: ANN001, ANN202
+        if cand.filename.startswith("loose_"):
+            on_window.append(threading.current_thread() is threading.main_thread())
+        return real(cand, *args, **kwargs)
+
+    monkeypatch.setattr(folders_tab, "evaluate", watched)
+    return on_window
+
+
+def test_waiting_files_are_worked_out_away_from_the_window(  # noqa: ANN001
+    folders, real_threads, v3_qapp, monkeypatch
+) -> None:
+    routed = _watch_routing(monkeypatch)
+
+    _look_again(folders, v3_qapp)
+    folders.refresh()
+    folders.refresh()
+
+    assert routed == [False] * 30
+    assert len(folders.planned_moves()) == 30
+
+
+def test_a_changed_folder_shows_at_once_for_waiting_files(folders, monkeypatch) -> None:  # noqa: ANN001
+    before = {dest for _name, dest in folders.planned_moves()}
+    routed = _watch_routing(monkeypatch)
+
+    cfg = copy.deepcopy(folders.service.config)
+    cfg.rules.insert(
+        0, Rule(id="r-loose", name="Loose", destination="Notes", keywords=["loose"], extensions=[], domains=[])
+    )
+    folders.service.update_config(cfg)
+    folders.refresh()
+
+    assert before != {"Notes"}
+    assert {dest for _name, dest in folders.planned_moves()} == {"Notes"}
+    assert len(routed) == 30
+
+
+def test_a_file_that_cannot_be_worked_out_does_not_stop_the_screen(  # noqa: ANN001
+    folders, real_threads, v3_qapp, monkeypatch
+) -> None:
+    from download_sorter.ui.folders import folders_tab
+
+    real = folders_tab.evaluate
+
+    def only_the_window_can(cand, *args, **kwargs):  # noqa: ANN001, ANN202
+        if threading.current_thread() is not threading.main_thread():
+            raise OSError("the file is locked")
+        return real(cand, *args, **kwargs)
+
+    monkeypatch.setattr(folders_tab, "evaluate", only_the_window_can)
+    _look_again(folders, v3_qapp)
+
+    assert len(folders.planned_moves()) == 30
+
+
+def test_the_list_of_waiting_files_is_filled_when_it_is_opened(folders) -> None:  # noqa: ANN001
+    assert folders.tray_list.count() == 0
+    assert "30" in folders.tray_toggle.text()
+
+    folders.tray_toggle.click()
+
+    assert folders.tray_list.count() == 30
+    assert "loose_000.txt" in folders.tray_list.item(0).text()
+
+    folders.tray_toggle.click()
+    folders.refresh()
+
+    assert folders.tray_list.count() == 0
+
+
+@pytest.mark.parametrize(
+    ("dest", "folder"),
+    [
+        (r"Documents\PDF\a.pdf", r"Documents\PDF"),
+        ("Documents/PDF/a.pdf", r"Documents\PDF"),
+        ("Documents/a.pdf", "Documents"),
+        ("a.pdf", "."),
+    ],
+)
+def test_the_folder_a_waiting_file_goes_to(dest: str, folder: str) -> None:
+    from download_sorter.router import RouteDecision
+    from download_sorter.ui.folders.folders_tab import FoldersTab
+
+    assert FoldersTab._dest_folder(RouteDecision("move", Path(dest), "", "", "")) == folder
+    assert FoldersTab._dest_folder(RouteDecision("leave", Path(dest), "", "", "")) == ""
+    assert FoldersTab._dest_folder(RouteDecision("move", None, "", "", "")) == ""
