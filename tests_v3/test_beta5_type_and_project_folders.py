@@ -143,7 +143,7 @@ def test_new_project_fills_by_type_and_find_projects_pulls_from_its_folder(app_p
         _old(models / "drone_arm.stl")
         change = fd.add_project(svc.config, "Desk Lamp", ["lamp"])
         svc.config = change.config
-        res = svc.fill_folder_on_disk(change.fill_path)
+        res = svc.execute_move_plan(svc.plan_fill(change.fill_path))
         assert res["moved_count"] == 2
         # On Windows this is Projects\Desk Lamp\3D Models; on Linux the backslashes stay in one name.
         assert any("3D Models" in str(p) and "Desk Lamp" in str(p) for p in root.rglob("lamp_base.stl"))
@@ -151,7 +151,7 @@ def test_new_project_fills_by_type_and_find_projects_pulls_from_its_folder(app_p
         found = fd.add_projects_from(svc.config, "3D Models", [("Drone", ["drone"])])
         assert found.fill_from == ["3D Models"] and found.fill_paths == ["Projects\\Drone"]
         svc.config = found.config
-        moved = svc.fill_folder_on_disk("Projects\\Drone", also_from=found.fill_from)
+        moved = svc.execute_move_plan(svc.plan_fill("Projects\\Drone", also_from=found.fill_from))
         assert moved["moved_count"] == 1
         assert not (models / "drone_arm.stl").exists()
     finally:

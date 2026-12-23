@@ -315,7 +315,6 @@ class QuickSwitcherPill:
         self._drag_started = False
         self._cooldown_until = 0.0
         self.checklist_win: QFrame | None = None
-        self.checklist_scroll: QScrollArea | None = None
         self.checklist_canvas: Any = None
         self._check_boxes: dict[str, QCheckBox] = {}
         self._hovered = False
@@ -332,9 +331,6 @@ class QuickSwitcherPill:
         self.app = QApplication.instance()
         if self.app is None:
             self.app = QApplication(sys.argv[:1])
-            self._owns_app = True
-        else:
-            self._owns_app = False
 
         # Tag dialog with Win32 property to prevent duplicate switchers
         if sys.platform == "win32" and self.dialog_hwnd:
@@ -604,7 +600,6 @@ class QuickSwitcherPill:
                 inner_layout.addWidget(row)
 
             scroll.setWidget(inner)
-            self.checklist_scroll = scroll
             self.checklist_canvas = scroll
 
             pos = self.root.pos()
@@ -619,7 +614,6 @@ class QuickSwitcherPill:
             self.checklist_win = None
 
     def _collapse_checklist(self) -> None:
-        self.checklist_scroll = None
         if hasattr(self, "checklist_canvas") and hasattr(self.checklist_canvas, "unbind_all"):
             try:
                 self.checklist_canvas.unbind_all("<MouseWheel>")
@@ -864,8 +858,6 @@ class QuickSwitcherPill:
             self._is_injecting = False
             self._flash(self.action_btn, "✕ Dialog unavailable", False)
             QTimer.singleShot(800, self.close)
-
-    select_latest = select_file
 
     def select_all(self) -> None:
         """Inject all checked files at once with empty selection guard."""

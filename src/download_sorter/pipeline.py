@@ -26,9 +26,6 @@ class TypeBucket:
     name: str
     default_folder: str
     extensions: tuple[str, ...]
-    unzippable: bool = False
-
-
 TYPE_BUCKETS: tuple[TypeBucket, ...] = (
     TypeBucket(
         id="t-docs",
@@ -59,7 +56,6 @@ TYPE_BUCKETS: tuple[TypeBucket, ...] = (
         name="Archives",
         default_folder="Archives",
         extensions=(".zip", ".7z", ".rar", ".tar", ".gz", ".xz"),
-        unzippable=True,
     ),
     TypeBucket(
         id="t-app",

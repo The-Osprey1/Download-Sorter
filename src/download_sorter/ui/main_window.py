@@ -985,7 +985,7 @@ def _style_table(table: QTableWidget) -> None:
 class WalkthroughDialog(QDialog):
     """Calm Apple-minimal 3-step onboarding modal with Sorty and finite entrance transitions."""
 
-    def __init__(self, watch_root: Path, hold_days: int, parent: QWidget | None = None) -> None:
+    def __init__(self, watch_root: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("WalkthroughModal")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -1973,7 +1973,6 @@ class MainWindow(QMainWindow):
         """Show one Settings section, like "general", "rules" or "chrome"."""
         self.settings.select_preferences_section(key)
 
-
     # ------------------------------------------------------------------
     # Sorty's looks: secrets found, the hidden Customization section
     # ------------------------------------------------------------------
@@ -2011,7 +2010,6 @@ class MainWindow(QMainWindow):
         if shiboken6.isValid(self.header_mascot):
             self.header_mascot.hop()
 
-
     def _on_egg_found(self, egg: str) -> Skin | None:
         """Remember a found Easter egg. Returns the look it unlocks if it is new."""
         if egg not in ALL_EGGS or egg in self.service.config.found_eggs:
@@ -2042,7 +2040,6 @@ class MainWindow(QMainWindow):
                 timeout_ms=10000,
             )
         self.lbl_footer.setText(msg)
-
 
     # ------------------------------------------------------------------
     # Refresh & Actions
@@ -2540,7 +2537,6 @@ class MainWindow(QMainWindow):
             self.banner.show_message(f"Could not save that choice: {exc}", kind="warning")
         self._refresh_rule_suggestion()
 
-
     def _refresh_chrome_status(self) -> None:
         if self._settings is not None:
             self._settings.refresh_chrome_status()
@@ -2580,7 +2576,6 @@ class MainWindow(QMainWindow):
     # Claude connection (see claude_connection.py and ui/claude_bridge.py)
     # ------------------------------------------------------------------
 
-
     def open_chrome_walkthrough(self) -> None:
         """Open the interactive 4-step picture guide for loading the Chrome extension."""
         dlg = ChromeExtensionWalkthroughDialog(
@@ -2612,7 +2607,6 @@ class MainWindow(QMainWindow):
             )
         else:
             self.banner.show_message("Sorting is on. New downloads are sorted as they finish.", kind="success")
-
 
     def _on_toast_replace_old(self, dup_path: Path, existing_path: Path | None) -> None:
         if existing_path is None:
@@ -2953,7 +2947,6 @@ class MainWindow(QMainWindow):
             finish_text="Setup Carried Over",
         )
 
-
     # ------------------------------------------------------------------
     # Preview Selection Deletion & Native Duplicate Manager
     # ------------------------------------------------------------------
@@ -3052,7 +3045,7 @@ class MainWindow(QMainWindow):
 
     def open_walkthrough(self) -> None:
         """Launch the interactive 3-step onboarding walkthrough modal."""
-        dlg = WalkthroughDialog(self.service.watch_root, self.service.config.hold_3mf_days, self)
+        dlg = WalkthroughDialog(self.service.watch_root, self)
         dlg.exec()
         chosen = dlg.selected_packs()
         if chosen:
@@ -3217,7 +3210,6 @@ class MainWindow(QMainWindow):
         if hasattr(self, "lbl_sorting"):
             # The width was tuned for 100% text; bigger text needs room sooner.
             self.lbl_sorting.setVisible(self.width() >= scaled_px(self.HEADER_COMPACT_WIDTH))
-
 
     def paintEvent(self, event) -> None:  # noqa: ANN001
         super().paintEvent(event)

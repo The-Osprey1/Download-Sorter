@@ -191,7 +191,7 @@ def test_adding_a_type_to_a_folder_pulls_those_files_out_of_other(app_paths: App
         change = fd.set_cues(svc.config, "Woodshop", fd.FolderCues(extensions=[".crv"]))
         assert change.fill_path == "Woodshop"
         svc.update_config(change.config)
-        res = svc.fill_folder_on_disk("Woodshop")
+        res = svc.execute_move_plan(svc.plan_fill("Woodshop"))
         assert res["moved_count"] == 3
         assert all((dl / "Woodshop" / p.name).is_file() for p in crv)
         assert keep.is_file()

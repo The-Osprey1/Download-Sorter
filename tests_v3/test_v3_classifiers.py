@@ -16,18 +16,15 @@ from download_sorter.router import (
     normalize_filename_tokens,
     peek_zip_contents,
     sniff_magic_extension,
-    sniff_magic_mime,
 )
 
 
-def test_sniff_magic_mime_and_zip_container_disambiguation(app_paths: AppPaths, create_test_file) -> None:
+def test_sniff_magic_extension_and_zip_container_disambiguation(app_paths: AppPaths, create_test_file) -> None:
     pdf = create_test_file("mystery.bin", b"%PDF-1.7\n1 0 obj\n")
-    ext, mime = sniff_magic_mime(pdf)
-    assert ext == ".pdf"
-    assert mime == "application/pdf"
+    assert sniff_magic_extension(pdf) == ".pdf"
 
     stl = create_test_file("bracket.dat", b"solid bracket\n  facet normal 0 0 1\nendsolid\n")
-    assert sniff_magic_mime(stl) == (".stl", "model/stl")
+    assert sniff_magic_extension(stl) == ".stl"
 
     # .3mf masquerading as .zip is disambiguated before extension fallback
     fake_3mf = app_paths.downloads_dir / "model_pack.zip"

@@ -404,7 +404,6 @@ class ToastNotification(QFrame):
 
         self._kind = kind
         self._accent = qcolor(accent_hex)
-        self._badge_label = badge_label
 
         self.setObjectName("SideRibbon")
         # NOTE: Omit Qt.WindowType.WindowDoesNotAcceptFocus on Windows because it causes

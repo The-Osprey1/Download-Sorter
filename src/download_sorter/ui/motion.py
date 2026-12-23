@@ -374,64 +374,6 @@ class AnimatedBanner(QFrame):
             cb()
 
 
-def slide_toggle(
-    widget: QWidget,
-    visible: bool,
-    duration: int = 220,
-    animate: bool | None = None,
-) -> None:
-    """Smoothly expand or collapse a widget's height and opacity."""
-    should_animate = animations_enabled() if animate is None else bool(animate and animations_enabled())
-    _keep(widget, "_motion_slide", None)
-
-    if not should_animate or duration <= 0:
-        widget.setMaximumHeight(16777215)
-        if isinstance(widget.graphicsEffect(), QGraphicsOpacityEffect):
-            widget.setGraphicsEffect(None)
-        widget.setVisible(visible)
-        return
-
-    effect = _opacity_effect(widget)
-    if visible:
-        widget.setVisible(True)
-        widget.setMaximumHeight(16777215)
-        target_h = max(widget.sizeHint().height(), widget.height(), 48)
-        start_h, end_h = 0, target_h
-        start_op, end_op = 0.0, 1.0
-    else:
-        if not widget.isVisible():
-            return
-        start_h, end_h = max(widget.height(), widget.sizeHint().height(), 1), 0
-        start_op, end_op = 1.0, 0.0
-
-    group = QParallelAnimationGroup(widget)
-    grow = QPropertyAnimation(widget, b"maximumHeight", widget)
-    grow.setDuration(duration)
-    grow.setStartValue(start_h)
-    grow.setEndValue(end_h)
-    grow.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-    fade = QPropertyAnimation(effect, b"opacity", widget)
-    fade.setDuration(duration)
-    fade.setStartValue(start_op)
-    fade.setEndValue(end_op)
-    fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-    group.addAnimation(grow)
-    group.addAnimation(fade)
-
-    def _done() -> None:
-        if not visible:
-            widget.setVisible(False)
-        widget.setMaximumHeight(16777215)
-        if isinstance(widget.graphicsEffect(), QGraphicsOpacityEffect):
-            widget.setGraphicsEffect(None)
-
-    group.finished.connect(_done)
-    _keep(widget, "_motion_slide", group)
-    group.start()
-
-
 def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> QIcon:
     """Render a crisp 2x-HiDPI QPainter vector icon without external SVG assets."""
     px = QPixmap(size * 2, size * 2)
@@ -765,92 +707,6 @@ class InteractiveRibbonBtn(QPushButton):
                 p.setBrush(QColor(10, 132, 255, int(65 * self._press_prog)))
                 p.drawRoundedRect(rect, 8, 8)
             p.end()
-
-
-class ElidedLabel(QLabel):
-    """A one-line label that shortens its text with "..." instead of widening its row.
-
-    The full text is kept (``full_text``) and shown as the tooltip while shortened.
-    """
-
-    def __init__(
-        self,
-        text: str = "",
-        parent: QWidget | None = None,
-        *,
-        mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
-        tooltip: str = "",
-    ) -> None:
-        super().__init__(parent)
-        self._full = ""
-        self._mode = mode
-        self._base_tooltip = tooltip
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.setMinimumWidth(40)
-        self.setText(text)
-
-    def full_text(self) -> str:
-        return self._full
-
-    def text(self) -> str:  # noqa: D102 (the whole text, not the shortened one on screen)
-        return self._full
-
-    def setText(self, text: str) -> None:  # noqa: N802 (Qt name)
-        self._full = str(text)
-        self._elide()
-
-    def resizeEvent(self, event) -> None:  # noqa: ANN001
-        super().resizeEvent(event)
-        self._elide()
-
-    def _elide(self) -> None:
-        shown = self.fontMetrics().elidedText(self._full, self._mode, max(0, self.width()))
-        super().setText(shown)
-        self.setToolTip(self._full if shown != self._full else self._base_tooltip)
-
-
-class CollapsibleRibbonBtn(InteractiveRibbonBtn):
-    """A ribbon button that can show only its icon, for a narrow window.
-
-    Its owner calls ``set_collapsed`` as the window width crosses a threshold; the
-    words stay in the tooltip. Its minimum width is always the icon-only width, so
-    the row never forces the window wider than that.
-    """
-
-    ICON_ONLY_WIDTH = 40
-
-    def __init__(self, text: str = "", icon: QIcon | None = None, parent: QWidget | None = None) -> None:
-        super().__init__(text, icon, parent)
-        self._full_text = text
-        self._collapsed = False
-        self.setMinimumWidth(self.ICON_ONLY_WIDTH)
-        self._own_tooltip = not self.toolTip()
-        if self._own_tooltip:
-            self.setToolTip(text)
-
-    def full_text(self) -> str:
-        return getattr(self, "_full_text", self.text())
-
-    def is_collapsed(self) -> bool:
-        return bool(getattr(self, "_collapsed", False))
-
-    def setText(self, text: str) -> None:  # noqa: N802 (Qt name)
-        self._full_text = text
-        super().setText("" if self.is_collapsed() else text)
-        if getattr(self, "_own_tooltip", False):
-            super().setToolTip(text)
-
-    def setToolTip(self, text: str) -> None:  # noqa: N802 (Qt name)
-        self._own_tooltip = False
-        super().setToolTip(text)
-
-    def set_collapsed(self, collapsed: bool) -> None:
-        collapsed = bool(collapsed)
-        if collapsed == self.is_collapsed():
-            return
-        self._collapsed = collapsed
-        QPushButton.setText(self, "" if collapsed else self._full_text)
-        self.updateGeometry()
 
 
 # ----------------------------------------------------------------------
@@ -1396,7 +1252,7 @@ class SortyMascotWidget(QWidget):
         self._work_phase = float(value)  # type: ignore[arg-type]
         self.update()
 
-    def set_state(self, state: str, expression: str | None = None) -> None:
+    def set_state(self, state: str) -> None:
         self.set_pose(state)
 
     def set_step(self, step_index: int) -> None:
@@ -1793,9 +1649,6 @@ class SortyMascotWidget(QWidget):
             p.drawPath(heart)
 
         p.restore()
-
-
-SorterMascotWidget = SortyMascotWidget
 
 
 class SortyTossOverlay(QWidget):
@@ -2556,9 +2409,6 @@ class SortingProgressHUD(QFrame):
                 spec.setColorAt(1.0, qcolor(255, 255, 255, 0))
                 p.fillRect(QRectF(sweep_x, fill_rect.top(), sweep_w, fill_rect.height()), spec)
         p.restore()
-
-
-WalkthroughCanvas = WalkthroughDiagramCanvas
 
 
 # ---------------------------------------------------------------------------

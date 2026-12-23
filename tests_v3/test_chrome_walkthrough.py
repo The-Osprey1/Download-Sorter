@@ -141,7 +141,7 @@ def test_mainwindow_chrome_guide_button_and_link(
     assert len(opened_calls) == 2
 
     # 3. Step 3 of general WalkthroughDialog exposes Chrome Guide shortcut
-    general = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    general = WalkthroughDialog(svc.watch_root, win)
     assert general.btn_chrome_setup.isHidden() is True
     general._on_next_clicked()
     general._on_next_clicked()

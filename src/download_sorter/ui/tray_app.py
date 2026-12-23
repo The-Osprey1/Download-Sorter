@@ -199,10 +199,6 @@ def build_ipc_handler(
                         str(dest_path),
                         downloads_root=watch_dir,
                         batch_id=batch_id,
-                        settings={
-                            "timeout_seconds": service.config.quick_switcher_timeout_seconds,
-                            "3d_timeout_hours": service.config.quick_switcher_3d_timeout_hours,
-                        },
                         data_dir=service.paths.data_dir,
                     )
                 except Exception as exc:

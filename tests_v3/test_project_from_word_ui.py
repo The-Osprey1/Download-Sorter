@@ -195,7 +195,7 @@ def test_a_type_folder_with_a_word_gets_a_note_and_the_sidebar_points_to_it(app_
         top = [heads["types"].child(j) for j in range(heads["types"].childCount())]
         rows = {str(item.data(0, ROLE_PATH)): item for item in top}
         assert rows["Images"].data(0, ROLE_CHECK) and not rows["Documents"].data(0, ROLE_CHECK)
-        tab.open_next_check()
+        tab.select_path("Images")
         v3_qapp.processEvents()
         card = tab.page_folder.fix_card
         assert tab.selected_path() == "Images" and card.isVisibleTo(tab)

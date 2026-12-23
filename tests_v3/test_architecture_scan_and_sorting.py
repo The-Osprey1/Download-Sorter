@@ -19,7 +19,6 @@ from download_sorter.router import (
     evaluate,
     rule_specificity_score,
     sniff_magic_extension,
-    sort_rules_by_specificity,
 )
 
 
@@ -124,8 +123,6 @@ def test_rule_specificity_sorting_and_exif_tokens(app_paths: AppPaths) -> None:
         keywords=["invoice"],
         extensions=[".pdf"],
     )
-    ordered = sort_rules_by_specificity([broad, medium, narrow])
-    assert [r.id for r in ordered] == ["r3", "r2", "r1"]
     assert rule_specificity_score(narrow) > rule_specificity_score(medium) > rule_specificity_score(broad)
 
     # EXIF date token parsing from JPEG header bytes

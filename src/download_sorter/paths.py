@@ -112,10 +112,6 @@ class AppPaths:
         return self.data_dir / "sorter_v3.log"
 
     @property
-    def pause_file(self) -> Path:
-        return self.data_dir / "paused"
-
-    @property
     def recent_state_file(self) -> Path:
         return self.data_dir / "recent_files.json"
 

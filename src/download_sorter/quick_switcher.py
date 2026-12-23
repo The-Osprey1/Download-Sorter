@@ -79,7 +79,6 @@ DEFAULT_RECENCY_TTL: float = 300.0        # 5 minutes for general downloads
 
 CF_HDROP = 15
 DROPEFFECT_COPY = 1
-TYMED_HGLOBAL = 1
 WM_SETTEXT = 0x000C
 WM_GETTEXT = 0x000D
 WM_GETTEXTLENGTH = 0x000E
@@ -424,9 +423,6 @@ def get_recent_file(
     return data
 
 
-get_recent_batch = get_recent_file
-
-
 def clear_recent_file(data_dir: Path | str | None = None) -> None:
     target = resolve_state_file(data_dir)
     try:
@@ -434,11 +430,6 @@ def clear_recent_file(data_dir: Path | str | None = None) -> None:
             target.unlink(missing_ok=True)
     except OSError:
         pass
-
-
-def invalidate_recent_file(undone_path: str | Path, data_dir: Path | str | None = None) -> None:
-    """Remove an undone file from the recent file offerings."""
-    consume_items([undone_path], data_dir=data_dir)
 
 
 def consume_items(paths: Iterable[str | Path], data_dir: Path | str | None = None) -> None:

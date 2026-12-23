@@ -1764,28 +1764,6 @@ class SorterService:
                     break
         return out
 
-    def fill_folder_on_disk(
-        self,
-        folder_rel: str,
-        *,
-        root: Path | None = None,
-        on_progress: ProgressCallback | None = None,
-        also_from: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """Create ``folder_rel`` and move in the loose files that now belong there (plan, then run it)."""
-        watch_dir = (root or self.watch_root).resolve()
-        clean = to_relative_dest(folder_rel, fallback="")
-        if not clean or not watch_dir.is_dir():
-            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
-        rel_parts = [p for p in str(clean).replace("\\", "/").split("/") if p]
-        folder_dir = watch_dir.joinpath(*rel_parts)
-        if not is_under_watch_root(folder_dir.parent.resolve() / folder_dir.name, watch_dir) or folder_dir.resolve() == watch_dir:
-            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
-        plan = self.plan_fill(folder_rel, also_from=also_from, root=watch_dir)
-        res = self.execute_move_plan(plan, on_progress=on_progress)
-        res["held"] = len(plan.held)
-        return res
-
     def remove_empty_folders(self, rels: list[str]) -> dict[str, Any]:
         """Remove folders in Downloads that hold nothing at all, deepest first.
 
@@ -2248,14 +2226,6 @@ class SorterService:
             observer.join(timeout=timeout)
         except Exception as exc:
             logging.debug("Error stopping watchdog observer: %s", exc)
-
-    def _restart_observer(self) -> None:
-        with self._lock:
-            old_observer = self._observer
-            self._observer = None
-        if old_observer is not None:
-            self._stop_observer(old_observer)
-        self._start_observer()
 
     def _first_run_pending(self) -> bool:
         """True until the welcome steps have been finished (or skipped) once.

@@ -293,10 +293,6 @@ class ChromeSetupDialog(QDialog):
 
     # ------------------------------------------------------------------
     @property
-    def result_info(self) -> SetupResult | None:
-        return self._result
-
-    @property
     def connected(self) -> bool:
         return self._connected
 

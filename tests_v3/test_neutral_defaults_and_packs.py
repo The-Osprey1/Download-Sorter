@@ -63,7 +63,7 @@ def test_everyday_packs_leave_unrelated_files_alone() -> None:
 def test_welcome_offers_every_pack_and_reports_the_ticked_ones(app_paths: AppPaths, v3_qapp) -> None:
     from download_sorter.ui.main_window import WalkthroughDialog
 
-    dlg = WalkthroughDialog(Path(app_paths.downloads_dir), 7)
+    dlg = WalkthroughDialog(Path(app_paths.downloads_dir))
     assert set(dlg.pack_boxes) == set(STARTER_PACK_LABELS)
     assert dlg.selected_packs() == []
     dlg.pack_boxes["finance"].setChecked(True)
@@ -75,7 +75,7 @@ def test_welcome_offers_every_pack_and_reports_the_ticked_ones(app_paths: AppPat
 def test_welcome_second_step_is_about_packs_not_3d_printing(app_paths: AppPaths, v3_qapp) -> None:
     from download_sorter.ui.main_window import WalkthroughDialog
 
-    dlg = WalkthroughDialog(Path(app_paths.downloads_dir), 7)
+    dlg = WalkthroughDialog(Path(app_paths.downloads_dir))
     dlg._on_next_clicked()
     assert ".3mf" not in dlg.lbl_banner_title.text().lower()
     assert "slicer" not in dlg.lbl_banner_title.text().lower()

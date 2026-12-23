@@ -12,7 +12,6 @@ from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
 from download_sorter.ui.main_window import MainWindow
 from download_sorter.ui.toasts import ToastManager
-from PySide6.QtWidgets import QWidget
 
 
 def test_templates_explain_and_simulate_without_moving(v3_qapp, app_paths: AppPaths) -> None:
@@ -223,7 +222,7 @@ def test_first_run_walkthrough_persists(
     win = MainWindow(svc)
 
     # Exercise the 3-step frameless WalkthroughDialog navigation
-    dlg = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    dlg = WalkthroughDialog(svc.watch_root, win)
     assert dlg.pages.currentIndex() == 0
     assert dlg._dots[0].property("active") == "true"
     dlg._on_next_clicked()
@@ -255,7 +254,6 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
         SortyMascotWidget,
         WalkthroughDiagramCanvas,
         make_vector_icon,
-        slide_toggle,
     )
 
     monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
@@ -307,7 +305,7 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
     assert win.header_mascot.pose == "smart"
 
     # Walkthrough modal wires mascot poses, Sorty speech bubble, and animated arrow stage
-    dlg = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    dlg = WalkthroughDialog(svc.watch_root, win)
     assert isinstance(dlg.mascot_widget, SortyMascotWidget)
     assert isinstance(dlg.stage_canvas, WalkthroughDiagramCanvas)
     assert "Sorty" in dlg.lbl_mascot_speech.text()
@@ -323,9 +321,6 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
     assert dlg.stage_canvas.step == 2
     dlg.close()
 
-    panel = QWidget(win)
-    slide_toggle(panel, False, animate=False)
-    assert panel.isHidden() is True
     win.close()
 
 
@@ -435,7 +430,7 @@ def test_sorty_click_tips_and_cute_animation(
     assert not px.isNull() and px.width() == 54
 
     # Walkthrough mascot click also updates Sorty speech label
-    dlg = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    dlg = WalkthroughDialog(svc.watch_root, win)
     wt_tip = dlg.mascot_widget.trigger_cute_tip()
     assert wt_tip in dlg.lbl_mascot_speech.text()
     dlg.close()

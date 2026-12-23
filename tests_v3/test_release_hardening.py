@@ -139,13 +139,6 @@ def test_p0_1_update_config_joins_observer_outside_lock(probe_service: SorterSer
     assert Path("in-flight.pdf") in probe_service._pending
 
 
-def test_p0_1_restart_observer_joins_outside_lock(probe_service: SorterService) -> None:
-    old = _ProbeObserver.instances[0]
-    probe_service._restart_observer()
-    assert old.stopped and old.enqueue_got_through is True
-    assert probe_service._observer is _ProbeObserver.instances[1]
-
-
 def test_p0_1_reload_config_and_stop_join_outside_lock(probe_service: SorterService, tmp_path: Path) -> None:
     old = _ProbeObserver.instances[0]
     save_config(_config_for(probe_service, tmp_path / "DownloadsB"), probe_service.paths)

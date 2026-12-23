@@ -117,7 +117,6 @@ class DetectedProject:
     keywords: tuple[str, ...]
     extensions: tuple[str, ...]
     file_count: int
-    distinct_count: int
     confidence: int  # 0..100
     anchor_kind: str  # "code", "bigram", "unigram"
     sample_files: tuple[str, ...]
@@ -214,7 +213,6 @@ def _nice_project_name(
 
 def _select_verified_keywords(
     primary_anchor: str,
-    anchor_kind: str,
     member_indices: set[int],
     records: list[dict[str, Any]],
 ) -> tuple[str, ...]:
@@ -501,7 +499,7 @@ def detect_projects_in_folder(
             conf += 6
         confidence = max(40, min(99, conf))
 
-        verified_kws = _select_verified_keywords(label, kind, idxs, records)
+        verified_kws = _select_verified_keywords(label, idxs, records)
         # Re-check actual matched paths using the verified keywords so preview == shift behavior
         ordered_idxs = sorted(idxs, key=lambda idx: records[idx]["name"].lower())
         casing_votes: Counter[str] = Counter()
@@ -515,7 +513,6 @@ def detect_projects_in_folder(
                 keywords=verified_kws,
                 extensions=exts,
                 file_count=file_count,
-                distinct_count=distinct_bases,
                 confidence=confidence,
                 anchor_kind=kind,
                 sample_files=tuple(records[i]["name"] for i in ordered_idxs[:8]),

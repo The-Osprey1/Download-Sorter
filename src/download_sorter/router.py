@@ -42,32 +42,6 @@ except ImportError:  # pragma: no cover
     _PilExifTags = None  # type: ignore[assignment]
     _PilImage = None  # type: ignore[assignment]
 
-_MIME_BY_EXT: dict[str, str] = {
-    ".pdf": "application/pdf",
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".gif": "image/gif",
-    ".bmp": "image/bmp",
-    ".webp": "image/webp",
-    ".wav": "audio/wav",
-    ".avi": "video/x-msvideo",
-    ".mp4": "video/mp4",
-    ".mov": "video/quicktime",
-    ".mp3": "audio/mpeg",
-    ".flac": "audio/flac",
-    ".7z": "application/x-7z-compressed",
-    ".rar": "application/vnd.rar",
-    ".gz": "application/gzip",
-    ".exe": "application/vnd.microsoft.portable-executable",
-    ".stl": "model/stl",
-    ".3mf": "model/3mf",
-    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    ".zip": "application/zip",
-}
-
-
 _FTYP_BRAND_EXTS: dict[bytes, str] = {
     b"qt  ": ".mov",
     b"heic": ".heic",
@@ -166,10 +140,6 @@ def sniff_magic_extension(path: Path | None) -> str:
     return ""
 
 
-def sniff_magic_mime(path: Path | None) -> tuple[str, str]:
-    """Return ``(detected_extension, mime_type)`` from magic-byte/container sniffing."""
-    ext = sniff_magic_extension(path)
-    return ext, _MIME_BY_EXT.get(ext, "")
 _PDF_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
 _PDF_TEXT_LIT_RE = re.compile(rb"\(([^()\\]{2,200})\)")
 _PDF_STREAM_MAX_OUT = 65536
@@ -615,11 +585,6 @@ def rule_specificity_score(rule: Rule) -> int:
     return score
 
 
-def sort_rules_by_specificity(rules: list[Rule]) -> list[Rule]:
-    """Return rules ordered from most specific to broadest, preserving relative ties."""
-    return sorted(rules, key=rule_specificity_score, reverse=True)
-
-
 def _domain_matches(host: str, domains: list[str]) -> str | None:
     if not host or not domains:
         return None
@@ -792,13 +757,11 @@ class ZipPeekResult:
 
     valid: bool
     file_count: int
-    categories: dict[str, int] = field(default_factory=dict)
     dominant_category: str = ""
     suggested_destination: str = ""
     matched_rule: str = ""
     matched_trigger: str = ""
     has_path_traversal: bool = False
-    sample_names: tuple[str, ...] = ()
 
 
 def _is_zip_slip_entry(entry_name: str) -> bool:
@@ -915,13 +878,11 @@ def peek_zip_contents(
                 return ZipPeekResult(
                     valid=True,
                     file_count=len(files),
-                    categories=cats,
                     dominant_category="keyword_match",
                     suggested_destination=dest,
                     matched_rule=rule.name,
                     matched_trigger=f"{inner_name} ~ {kw}",
                     has_path_traversal=has_traversal,
-                    sample_names=tuple(files[:10]),
                 )
 
     total = len(files)
@@ -943,11 +904,9 @@ def peek_zip_contents(
     return ZipPeekResult(
         valid=True,
         file_count=total,
-        categories=cats,
         dominant_category=best_cat,
         suggested_destination=suggested,
         has_path_traversal=has_traversal,
-        sample_names=tuple(files[:10]),
     )
 
 

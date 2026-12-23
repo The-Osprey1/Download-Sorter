@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 from download_sorter.config import Config, import_v2_config, load_config, save_config
 from download_sorter.paths import AppPaths
 from download_sorter.quick_switcher import (
+    consume_items,
     IDCANCEL,
     WM_COMMAND,
     QuickSwitcherMonitor,
@@ -32,7 +33,6 @@ from download_sorter.quick_switcher import (
     get_recent_file,
     inject_file_into_dialog,
     inject_files_into_dialog,
-    invalidate_recent_file,
     is_file_dialog,
     plan_injection,
     prune_stages,
@@ -169,14 +169,14 @@ def test_clear_and_invalidate_recent_file(tmp_path: Path) -> None:
     assert batch["batch_count"] == 2
 
     # Invalidate f2 -> only f1 remains
-    invalidate_recent_file(f2, data_dir=tmp_path)
+    consume_items([f2], data_dir=tmp_path)
     rem = get_recent_file(data_dir=tmp_path)
     assert rem is not None
     assert rem["name"] == "item1.stl"
     assert rem["batch_count"] == 1
 
     # Invalidate f1 -> buffer cleared
-    invalidate_recent_file(f1, data_dir=tmp_path)
+    consume_items([f1], data_dir=tmp_path)
     assert get_recent_file(data_dir=tmp_path) is None
 
 

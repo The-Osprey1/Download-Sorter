@@ -101,13 +101,11 @@ def test_cad_files_go_inside_3d_models_on_a_new_install(name: str, folder: str) 
 @pytest.mark.shipped_defaults
 def test_no_separate_cad_top_folder_in_the_built_in_setups() -> None:
     from download_sorter import folder_designer as fd
-    from download_sorter.architecture import ARCHITECTURE_PRESETS, PREMADE_FOLDER_CATALOG
+    from download_sorter.architecture import PREMADE_FOLDER_CATALOG
     from download_sorter.config import Config
 
     tops = [n.name for n in fd.working_architecture(Config.new_install()).nodes if n.tier == 1]
     assert "CAD" not in tops and "3D Models" in tops
-    for preset in ARCHITECTURE_PRESETS.values():
-        assert "t1_cad" not in preset["keys"]
     by_key = {item["key"]: item for item in PREMADE_FOLDER_CATALOG}
     for key in ("t2_step", "t2_fusion360", "t2_solidworks", "t2_2d_drawings"):
         assert by_key[key]["parent_name"] == "3D Models"

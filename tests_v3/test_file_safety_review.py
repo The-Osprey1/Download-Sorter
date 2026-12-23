@@ -483,7 +483,7 @@ def test_plan_ignores_an_other_folder_that_leads_outside(app_paths: AppPaths) ->
         plan = svc.plan_fill("Projects\\Desk Lamp", cfg=trial)
         assert plan.moves == [] and plan.held == []
         svc.update_config(trial)
-        svc.fill_folder_on_disk("Projects\\Desk Lamp")
+        svc.execute_move_plan(svc.plan_fill("Projects\\Desk Lamp"))
         assert (outside / "lamp-private.pdf").read_bytes() == b"private"
     finally:
         svc.stop(timeout=1.0)

@@ -468,7 +468,6 @@ def _check_pill_text(n: int) -> str:
 
 ROLE_MISSING = Qt.ItemDataRole.UserRole + 5  # planned, but not made in Downloads yet
 ROLE_UNLISTED = Qt.ItemDataRole.UserRole + 6  # on disk, but not one of your folders
-UNLISTED_TAG = "not set up"
 UNLISTED_TIP = "A folder in Downloads. Nothing is sorted here on its own: only files you put here yourself."
 # How deep the sidebar looks into Downloads, and how many folders it lists at most.
 MIRROR_DEPTH = 5
@@ -513,11 +512,11 @@ def find_sorted_files(db, text: str, watch_root: Path, limit: int = SORTED_SEARC
         if len(out) >= limit:
             break
     return out
+
+
 MIRROR_LIMIT = 3000
-MISSING_TAG = "not made yet"
 ROLE_MANUAL = Qt.ItemDataRole.UserRole + 7  # one of your folders that nothing is sorted into
 ROLE_PAGE = Qt.ItemDataRole.UserRole + 8  # a real folder with its own page: Duplicates, or Other
-MANUAL_TAG = "by hand"
 MANUAL_TIP = "One of your folders. Nothing is sorted here on its own: only files you put here yourself."
 MISSING_TIP = "Not in Downloads yet. It's made when the first file arrives, or click Create it now."
 
@@ -2441,7 +2440,6 @@ class FoldersTab(QWidget):
         # removed or renamed (a short pause gathers a burst into one look), with a slow
         # timer and a look whenever the screen shows again as a safety net.
         self._watch_running = False
-        self._folders_changed_hidden = False
         self._watch_timer = QTimer(self)
         self._watch_timer.setInterval(WATCH_FALLBACK_MS)
         self._watch_timer.timeout.connect(self.check_disk_folders)
@@ -3068,16 +3066,6 @@ class FoldersTab(QWidget):
             self._leftover_for = cfg
         return self._leftover
 
-    def missing_folders(self) -> list[str]:
-        """Your folders that are not in Downloads yet, top to bottom. The list doesn't show them."""
-        arch = fd.working_architecture(self.config())
-        out: list[str] = []
-        for node in sorted(arch.nodes, key=lambda n: (n.tier, fd.path_of(arch, n).lower())):
-            path = fd.path_of(arch, node)
-            if self.is_missing(path):
-                out.append(path)
-        return out
-
     def _update_missing_bar(self) -> None:
         """Folders not in Downloads yet aren't listed, so there is no bar for them: only the tip."""
         self._sync_drag_tip()
@@ -3520,14 +3508,12 @@ class FoldersTab(QWidget):
 
     def _on_folders_changed(self) -> None:
         if not self.isVisible() or not self._scanned:
-            self._folders_changed_hidden = True
-            return
+            return  # showEvent looks again
         self.check_disk_folders()
 
     def showEvent(self, event) -> None:  # noqa: ANN001
         super().showEvent(event)
         if self._scanned:
-            self._folders_changed_hidden = False
             QTimer.singleShot(0, self.check_disk_folders)
 
     def check_disk_folders(self) -> None:
@@ -3568,15 +3554,6 @@ class FoldersTab(QWidget):
             QTimer.singleShot(0, self.new_project)
         elif section == SECTION_TYPES:
             QTimer.singleShot(0, self._open_new_menu)
-
-    def open_next_check(self) -> None:
-        """Open the next type folder that also sorts by name or website, after the one open now."""
-        checks = [c.path for c in fd.type_folder_checks(self.config())]
-        if not checks:
-            return
-        cur = self._selected.lower()
-        later = [p for p in checks if p.lower() > cur]
-        self.select_path((later or checks)[0])
 
     def _refresh_handled_rows(self) -> None:
         """Duplicates and Other are rows in the list; files waiting for the slicer are in the tray."""
