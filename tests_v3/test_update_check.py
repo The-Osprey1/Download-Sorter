@@ -136,7 +136,6 @@ def test_check_asks_at_most_once_a_day_and_answers_from_cache(tmp_path: Path) ->
     assert update_check.check(tmp_path, now=start, fetch=fetch) == newer
     assert update_check.check(tmp_path, now=start + day - 1, fetch=fetch) == newer
     assert len(calls) == 1, "second check inside 24 h must not ask GitHub again"
-    assert update_check.cached_update(tmp_path) == newer
 
     assert update_check.check(tmp_path, now=start + day, fetch=fetch) == newer
     assert len(calls) == 2
@@ -150,7 +149,6 @@ def test_check_asks_at_most_once_a_day_and_answers_from_cache(tmp_path: Path) ->
 def test_check_returns_nothing_when_up_to_date_or_offline(tmp_path: Path) -> None:
     same = {"version": f"v{__version__}", "url": update_check.RELEASES_PAGE}
     assert update_check.check(tmp_path, now=1.0e6, fetch=lambda: same) is None
-    assert update_check.cached_update(tmp_path) is None
 
     offline_dir = tmp_path / "offline"
     assert update_check.check(offline_dir, now=1.0e6, fetch=lambda: None) is None
@@ -419,9 +417,9 @@ def test_window_downloads_verifies_and_starts_the_installer(
 
 
 def test_window_setting_switches_the_daily_check_off(window, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
-    assert window.chk_check_updates.isChecked() is True
-    window.chk_check_updates.setChecked(False)
-    window._save_settings_form()
+    assert window.settings.chk_check_updates.isChecked() is True
+    window.settings.chk_check_updates.setChecked(False)
+    window.settings._save_settings_form()
     assert window.service.config.check_for_updates is False
 
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)  # behave like the real app
@@ -432,7 +430,6 @@ def test_window_setting_switches_the_daily_check_off(window, monkeypatch: pytest
 def test_window_manual_check_for_updates_button_reports_up_to_date(
     window, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
 ) -> None:
-    assert hasattr(window, "btn_check_updates")
     monkeypatch.setattr(
         update_check,
         "fetch_latest",
@@ -441,6 +438,6 @@ def test_window_manual_check_for_updates_button_reports_up_to_date(
             "url": "https://github.com/The-Osprey1/Download-Sorter/releases/tag/v3.0.0",
         },
     )
-    window.btn_check_updates.click()
+    window.settings.btn_check_updates.click()
     assert f"You're on the latest version (v{update_check.__version__})." in window.banner._text.text()
-    assert window.btn_check_updates.isEnabled() is True
+    assert window.settings.btn_check_updates.isEnabled() is True

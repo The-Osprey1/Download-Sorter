@@ -165,6 +165,17 @@ _BUSY_RETRY_MIN_BASE_SECONDS = 0.5
 _BUSY_RETRY_MAX_BASE_SECONDS = 5.0
 
 
+# After an unexpected error the background loop pauses this long, doubling each time.
+LOOP_ERROR_PAUSE_SECONDS = 5.0
+LOOP_ERROR_PAUSE_MAX_SECONDS = 300.0
+
+# How often a waiting .3mf is looked at again: when its days run out, but at least
+# every hour (a setting may change, or the PC may sleep). Once they have run out and
+# only an open slicer keeps it, every few minutes.
+HOLD_RECHECK_MAX_SECONDS = 3600.0
+HOLD_RECHECK_SLICER_SECONDS = 300.0
+
+
 # A .3mf whose hold has run out stays put while a slicer is open, but never longer
 # than this, so a slicer left running for weeks cannot pin files in Downloads forever.
 SLICER_HOLD_MAX_DAYS = 14
@@ -286,6 +297,15 @@ class SorterService:
             return bool(is_slicer_running())
         return False
 
+    @staticmethod
+    def _hold_recheck_seconds(path: Path, cfg: Config) -> float:
+        """How long until a held ``.3mf`` is worth another look."""
+        try:
+            left = cfg.hold_3mf_days * 86400.0 - (time.time() - path.stat().st_mtime)
+        except OSError:
+            left = 0.0
+        return min(left + 1.0, HOLD_RECHECK_MAX_SECONDS) if left > 0 else HOLD_RECHECK_SLICER_SECONDS
+
     def list_held_3mf(self, root: Path | None = None) -> list[Path]:
         """Return top-level ``.3mf`` files currently inside the grace-period hold."""
         with self._lock:
@@ -338,7 +358,8 @@ class SorterService:
     ) -> dict[str, Any]:
         """Sort eligible top-level files in ``watch_root`` cleanly in one batch.
 
-        ``automatic`` is the sweep at startup: it leaves files Undo put back alone.
+        ``automatic`` is the sweep at startup: it leaves files Undo put back alone, and
+        queues files that are busy or still waiting so the background loop tries them again.
         """
         if on_progress is not None:
             on_progress(0, 0, "Scanning Downloads...")
@@ -356,17 +377,19 @@ class SorterService:
             }
 
         wait = cfg.settle_seconds if settle_seconds is None else float(settle_seconds)
-        candidates = [
-            entry
-            for root in roots
-            for entry in sorted((e for e in root.iterdir() if e.is_file()), key=lambda p: p.name.lower())
-        ]
+        candidates: list[Path] = []
+        for root in roots:
+            try:
+                candidates += sorted((e for e in root.iterdir() if e.is_file()), key=lambda p: p.name.lower())
+            except OSError as exc:  # an extra folder that can't be opened never holds up the others
+                logging.warning("Could not look in %s: %s", root, exc)
         # An explicit sort is a fresh start: forget what the background loop backed off.
         with self._lock:
             self._busy_backoff.clear()
         return self._process_paths(
             candidates,
             settle_seconds=wait,
+            requeue_unsettled=automatic,
             bypass_3mf_hold=bypass_3mf_hold,
             automatic=automatic,
             on_progress=on_progress,
@@ -452,13 +475,7 @@ class SorterService:
                 moved.append(rec)
         if on_progress is not None and total:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -644,13 +661,7 @@ class SorterService:
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
 
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
 
         return {"batch_id": batch_id if moved else "", "moved": moved}
 
@@ -1181,13 +1192,7 @@ class SorterService:
                         except OSError:
                             pass
 
-        if moved:
-            self.db.checkpoint()
-        if moved and self.on_moves_completed is not None:
-            try:
-                self.on_moves_completed(batch_id, moved)
-            except Exception:
-                logging.exception("Error in on_moves_completed callback during architecture shift")
+        self._finish_moves(batch_id, moved)
 
         return {
             "batch_id": batch_id if moved else "",
@@ -1197,30 +1202,6 @@ class SorterService:
             "folders_created": folders_created,
         }
 
-    def reset_to_defaults_and_shift(
-        self,
-        *,
-        shift_files: bool = True,
-        create_empty_folders: bool = False,
-    ) -> dict[str, Any]:
-        """Reset architecture & rules to what a new install starts with, and shift files back if requested."""
-        with self._lock:
-            cur = self.config
-            default_cfg = Config.new_install()
-            default_cfg.watch_folder = cur.watch_folder
-            default_cfg.tutorial_completed = cur.tutorial_completed
-            default_cfg.notifications_enabled = cur.notifications_enabled
-            default_cfg.check_for_updates = cur.check_for_updates
-            default_cfg.ribbon_timeout_seconds = cur.ribbon_timeout_seconds
-            default_cfg.paused = cur.paused
-            default_cfg.architecture = architecture_from_config(default_cfg).to_dict()
-        return self.apply_architecture_and_shift(
-            default_cfg,
-            shift_files=shift_files,
-            create_empty_folders=create_empty_folders,
-            batch_prefix="arch",
-        )
-
     def merge_folders_on_disk(
         self,
         source_rel: str,
@@ -1229,7 +1210,14 @@ class SorterService:
         root: Path | None = None,
         on_progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
-        """Move all files from ``source_rel`` into ``target_rel`` inside Downloads with Undo support."""
+        """Move the folder ``source_rel`` to ``target_rel`` inside Downloads with Undo support.
+
+        When there is nothing at ``target_rel`` yet (a rename, or a move into another
+        folder) the whole folder moves in one step: one entry in the history, however
+        many files are inside, and everything stays together. Combining with a folder
+        that exists goes file by file, and so does a folder that can't move as one
+        because a file in it is open.
+        """
         watch_dir = (root or self.watch_root).resolve()
         src_clean = to_relative_dest(source_rel, fallback="")
         dst_clean = to_relative_dest(target_rel, fallback="")
@@ -1250,9 +1238,30 @@ class SorterService:
         if not src_dir.is_dir():
             return {"ok": True, "batch_id": "", "moved": [], "moved_count": 0}
 
+        batch_id = f"merge-{uuid.uuid4().hex[:8]}"
+        if not dst_dir.exists():
+            try:
+                whole = execute_folder_move(
+                    src_dir,
+                    dst_dir,
+                    batch_id=batch_id,
+                    db=self.db,
+                    watch_root=watch_dir,
+                    reason=f"Moved folder '{src_clean}' to '{dst_clean}'",
+                    matched_rule="Folder Move",
+                )
+            except OSError as exc:
+                logging.info("Moving %s file by file, it could not move in one step: %s", src_dir, exc)
+            else:
+                if whole["status"] == FOLDER_MOVED:
+                    self.db.checkpoint()
+                    n = int(whole["file_count"])
+                    if on_progress is not None and n > 0:
+                        on_progress(n, n, "Complete")
+                    return {"ok": True, "batch_id": batch_id, "moved": [], "moved_count": n}
+
         files = [p for p in sorted(src_dir.rglob("*"), key=lambda x: x.as_posix().lower()) if p.is_file()]
         total = len(files)
-        batch_id = f"merge-{uuid.uuid4().hex[:8]}"
         moved: list[dict[str, Any]] = []
         for idx, fp in enumerate(files, start=1):
             if on_progress is not None:
@@ -1273,6 +1282,7 @@ class SorterService:
                     db=self.db,
                     watch_root=watch_dir,
                     settle_seconds=0.0,
+                    look_for_renamed=False,  # what is in the folder stays in the folder
                 )
             except OSError as exc:
                 logging.warning("Folder merge skipped %s: %s", fp, exc)
@@ -1294,13 +1304,7 @@ class SorterService:
             except OSError:
                 pass
 
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback during folder merge")
+        self._finish_moves(batch_id, moved)
 
         return {
             "ok": True,
@@ -1522,13 +1526,7 @@ class SorterService:
                 moved.append(rec)
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -1617,13 +1615,7 @@ class SorterService:
                 moved.append(rec)
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -1669,6 +1661,7 @@ class SorterService:
         out["conflicts"] = list(plan.conflicts)
         out["online_only"] = list(plan.online_only)
         batch_id = f"twins-{uuid.uuid4().hex[:8]}"
+        kept_batch = twin_folders.kept_copies_root(self.paths.data_dir) / batch_id
         kept_dir: Path | None = None
         if plan.copies:
             kept_dir = twin_folders.start_kept_batch(self.paths.data_dir, batch_id, kr, orr) / orr.name
@@ -1709,7 +1702,7 @@ class SorterService:
                     watch_root=orr,
                     settle_seconds=0.0,
                     dest_root=target_root,
-                    duplicates_root=kept_dir or (twin_folders.kept_copies_root(self.paths.data_dir) / batch_id),
+                    duplicates_root=kept_dir or kept_batch,
                     look_for_renamed=False,
                 )
             except OSError as exc:
@@ -1719,7 +1712,10 @@ class SorterService:
                 out["skipped"].append({"src": str(src), "why": "It could not be moved."})
                 continue
             moved.append(rec)
-            if is_copy:
+            if is_copy or rec["is_duplicate"]:
+                # "W2 (1).pdf" can be an exact copy of the kept "W2.pdf": it is kept aside too.
+                if not (kept_batch / twin_folders.MANIFEST).is_file():
+                    twin_folders.start_kept_batch(self.paths.data_dir, batch_id, kr, orr)
                 out["kept_copies"] += 1
         # Take away the folders the move left truly empty, deepest first. Never one with anything in it.
         for dirpath, _dirs, _files in sorted(os.walk(orr), key=lambda t: -len(t[0])):
@@ -1733,13 +1729,7 @@ class SorterService:
                 continue
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -1773,28 +1763,6 @@ class SorterService:
                 if len(out) >= limit:
                     break
         return out
-
-    def fill_folder_on_disk(
-        self,
-        folder_rel: str,
-        *,
-        root: Path | None = None,
-        on_progress: ProgressCallback | None = None,
-        also_from: list[str] | None = None,
-    ) -> dict[str, Any]:
-        """Create ``folder_rel`` and move in the loose files that now belong there (plan, then run it)."""
-        watch_dir = (root or self.watch_root).resolve()
-        clean = to_relative_dest(folder_rel, fallback="")
-        if not clean or not watch_dir.is_dir():
-            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
-        rel_parts = [p for p in str(clean).replace("\\", "/").split("/") if p]
-        folder_dir = watch_dir.joinpath(*rel_parts)
-        if not is_under_watch_root(folder_dir.parent.resolve() / folder_dir.name, watch_dir) or folder_dir.resolve() == watch_dir:
-            return {"ok": False, "batch_id": "", "moved": [], "moved_count": 0, "created": False}
-        plan = self.plan_fill(folder_rel, also_from=also_from, root=watch_dir)
-        res = self.execute_move_plan(plan, on_progress=on_progress)
-        res["held"] = len(plan.held)
-        return res
 
     def remove_empty_folders(self, rels: list[str]) -> dict[str, Any]:
         """Remove folders in Downloads that hold nothing at all, deepest first.
@@ -1913,6 +1881,7 @@ class SorterService:
                         db=self.db,
                         watch_root=watch_dir,
                         settle_seconds=0.0,
+                        look_for_renamed=False,  # what was together stays together
                     )
                 except OSError as exc:
                     logging.warning("Folder evacuation skipped %s: %s", fp, exc)
@@ -1934,13 +1903,7 @@ class SorterService:
                 except OSError:
                     pass
 
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback during folder removal")
+        self._finish_moves(batch_id, moved)
 
         return {
             "ok": True,
@@ -2181,6 +2144,12 @@ class SorterService:
             self._pending.add(path)
             return attempts == 1 or message != last_message
 
+    def _look_again_in(self, path: Path, seconds: float, message: str) -> None:
+        """Queue ``path`` for another look after ``seconds``. Nothing went wrong with it."""
+        with self._lock:
+            self._busy_backoff[path] = (0, self._clock() + seconds, message)
+            self._pending.add(path)
+
     def _clear_busy(self, path: Path) -> None:
         with self._lock:
             self._busy_backoff.pop(path, None)
@@ -2196,8 +2165,8 @@ class SorterService:
     def _next_wait_seconds(self) -> float:
         """How long the background loop may sleep before something could be ready."""
         with self._lock:
-            if not self._pending:
-                return 30.0
+            if not self._pending or self.config.paused:
+                return 30.0  # turning sorting back on wakes the loop at once
             settle = max(0.5, min(self.config.settle_seconds, 5.0))
             now = self._clock()
             waits = [
@@ -2258,14 +2227,6 @@ class SorterService:
         except Exception as exc:
             logging.debug("Error stopping watchdog observer: %s", exc)
 
-    def _restart_observer(self) -> None:
-        with self._lock:
-            old_observer = self._observer
-            self._observer = None
-        if old_observer is not None:
-            self._stop_observer(old_observer)
-        self._start_observer()
-
     def _first_run_pending(self) -> bool:
         """True until the welcome steps have been finished (or skipped) once.
 
@@ -2278,26 +2239,60 @@ class SorterService:
 
     def _run_loop(self) -> None:
         swept_existing = False
+        failures = 0
         while not self._stop_event.is_set():
-            if not swept_existing and not self._first_run_pending():
-                # Process existing top-level files once: at startup, or as soon as
-                # the welcome steps are done on a first run.
-                swept_existing = True
-                self.scan_top_level_now(automatic=True)
-            self._wake_event.wait(timeout=self._next_wait_seconds())
-            self._wake_event.clear()
-            if self._stop_event.is_set():
-                break
-            if slicer_sync.has_pending():
-                # Paths moved while a slicer was open are written once it closes.
-                slicer_sync.flush()
-            if self.paused or self._first_run_pending():
-                continue
-            queued = self._take_due_paths()
-            with self._lock:
-                wait = self.config.settle_seconds
-            if queued:
-                self._process_paths(queued, settle_seconds=wait, requeue_unsettled=True, automatic=True)
+            queued: list[Path] = []
+            try:
+                if not swept_existing and not self._first_run_pending():
+                    # Process existing top-level files once: at startup, or as soon as
+                    # the welcome steps are done on a first run.
+                    self.scan_top_level_now(automatic=True)
+                    swept_existing = True
+                self._wake_event.wait(timeout=self._next_wait_seconds())
+                self._wake_event.clear()
+                if self._stop_event.is_set():
+                    break
+                if slicer_sync.has_pending():
+                    # Paths moved while a slicer was open are written once it closes.
+                    slicer_sync.flush()
+                if self.paused or self._first_run_pending():
+                    continue
+                queued = self._take_due_paths()
+                with self._lock:
+                    wait = self.config.settle_seconds
+                if queued:
+                    self._process_paths(queued, settle_seconds=wait, requeue_unsettled=True, automatic=True)
+                failures = 0
+            except Exception:  # noqa: BLE001 - this thread is the only one that sorts: it must never end
+                logging.exception("Automatic sorting hit a problem and will try again shortly")
+                with self._lock:
+                    self._pending.update(queued)  # whatever already moved is skipped next time
+                self._stop_event.wait(min(LOOP_ERROR_PAUSE_SECONDS * 2.0 ** min(failures, 10), LOOP_ERROR_PAUSE_MAX_SECONDS))
+                failures += 1
+
+    def _finish_moves(self, batch_id: str, moved: list[dict[str, Any]]) -> None:
+        """Save the history of a batch that moved something, then tell the window about it."""
+        if not moved:
+            return
+        self.db.checkpoint()
+        if self.on_moves_completed is None:
+            return
+        try:
+            self.on_moves_completed(batch_id, moved)
+        except Exception:
+            logging.exception("Error in on_moves_completed callback")
+
+    def _remember_recent(self, recent: dict[Path, list[str]], batch_id: str) -> None:
+        """Offer the files of one Tidy in Open and Upload windows, saving that list once."""
+        if not self.config.quick_switcher_enabled:
+            return
+        try:
+            from download_sorter.quick_switcher import record_recent_files
+
+            for root, paths in recent.items():
+                record_recent_files(paths, downloads_root=root, batch_id=batch_id, data_dir=self.paths.data_dir)
+        except Exception as exc:
+            logging.debug("Error recording recent files in service: %s", exc)
 
     def _process_paths(
         self,
@@ -2325,196 +2320,185 @@ class SorterService:
         held = 0
         skipped_busy = 0
         waiting_for_slicer: dict[str, int] = {}
+        recent: dict[Path, list[str]] = {}  # moved files by watched folder, for the recent list
 
         total = len(paths_list)
         for index, path in enumerate(paths_list, start=1):
             if on_progress is not None:
                 on_progress(index - 1, total, path.name)
-            if not path.exists() or not path.is_file():
-                self._clear_busy(path)  # deleted or moved by the user: nothing to retry
-                continue
-            if automatic and self.db.is_undo_held(path):
-                # Undo put it here, so it stays until the person tidies it.
-                self._clear_busy(path)
-                left += 1
-                continue
             try:
-                root = path.resolve().parent
-            except OSError:
-                self._clear_busy(path)
-                continue
-            nested = False
-            if root not in roots:
-                base = next((r for r in roots if r in root.parents), None)
-                nested_decision = (
-                    self._nested_decision(path, base, cfg if base == primary else extra_cfg)
-                    if base is not None and cfg.sort_new_files_in_subfolders
-                    else None
-                )
-                if nested_decision is None:
+                if not path.exists() or not path.is_file():
+                    self._clear_busy(path)  # deleted or moved by the user: nothing to retry
+                    continue
+                if automatic and self.db.is_undo_held(path):
+                    # Undo put it here, so it stays until the person tidies it.
+                    self._clear_busy(path)
+                    left += 1
+                    continue
+                try:
+                    root = path.resolve().parent
+                except OSError:
                     self._clear_busy(path)
                     continue
-                nested = True
-                root = base
-
-            cand = candidate_from_path(path)
-            picked = chosen.get(str(path).lower())
-            routed: RouteDecision | None = None
-            if picked is not None and not nested:
-                routed = evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
-                routed_folder = (
-                    move_plan.rel_folder(routed.relative_dest)
-                    if routed.action == "move" and routed.relative_dest is not None
-                    else None
-                )
-                if routed_folder is not None and routed_folder.lower() == to_relative_dest(picked, fallback="").replace("/", "\\").strip("\\").lower():
-                    # Accepted as suggested: keep the router's name, rule and unzip choice.
-                    picked = None
-            if picked is not None and not nested:
-                # The person checked this file in the Tidy review: it goes exactly there.
-                decision = RouteDecision(
-                    action="move",
-                    relative_dest=Path(to_relative_dest(picked)) / path.name,
-                    reason=f"You picked {picked.replace(chr(92), ' › ')} in the Tidy review",
-                    matched_rule="Tidy review",
-                    match_type="rule",
-                )
-            elif routed is not None:
-                decision = routed
-            else:
-                decision = (
-                    nested_decision
-                    if nested
-                    else evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
-                )
-            if decision.action == "ignore":
-                ignored += 1
-                continue
-            if decision.action == "leave":
-                left += 1
-                continue
-            if not bypass_3mf_hold and self._is_3mf_held(path, cfg):
-                held += 1
-                continue
-            place_root: Path | None = None
-            if (
-                root == primary
-                and not nested
-                and picked is None
-                and decision.relative_dest is not None
-                and decision.match_type != "duplicate"
-            ):
-                # A place outside Downloads that takes this file right away. When it
-                # can't be reached the file sorts into Downloads as usual and is
-                # offered later in "ready to move on".
-                place = other_places.send_now_place(
-                    cfg,
-                    path.name,
-                    source_url=cand.source_url,
-                    folder=move_plan.rel_folder(decision.relative_dest),
-                )
-                if place is not None:
-                    place_root = Path(place.path)
-                    decision = RouteDecision(
-                        action="move",
-                        relative_dest=Path(
-                            *other_places.place_subpath(place, move_plan.rel_folder(decision.relative_dest), path.name)
-                        ),
-                        reason=f"Sent to {place.name}, outside Downloads",
-                        matched_rule=f"Other place: {place.name}",
-                        match_type="rule",
-                    )
-            if not bypass_3mf_hold:
-                slicer = slicer_sync.open_in_running_slicer(path)
-                if slicer:
-                    # The open slicer lists this file as a recent project and would say
-                    # it is missing. It moves once the slicer is closed.
-                    held += 1
-                    waiting_for_slicer[slicer] = waiting_for_slicer.get(slicer, 0) + 1
-                    if requeue_unsettled:
-                        self._note_busy(path, settle_seconds, f"listed as recent in {slicer}")
-                    continue
-
-            try:
-                rec = execute_move(
-                    path,
-                    decision,
-                    batch_id=batch_id,
-                    db=self.db,
-                    watch_root=root,
-                    settle_seconds=settle_seconds,
-                    source_url=cand.source_url,
-                    dest_root=place_root,
-                    look_for_renamed=place_root is None,
-                )
-            except OSError as exc:
-                skipped_busy += 1
-                if requeue_unsettled:
-                    # Retried with a growing pause; only the first failure (or a new
-                    # kind of failure) is worth a line in the log.
-                    if self._note_busy(path, settle_seconds, str(exc)):
-                        logging.warning(
-                            "Could not move %s: %s (will keep retrying, less often)", path.name, exc
-                        )
-                    else:
-                        logging.debug("Still could not move %s: %s", path.name, exc)
-                else:
-                    logging.warning("Could not move %s: %s", path.name, exc)
-                continue
-
-            if rec is None:
-                skipped_busy += 1
-                if requeue_unsettled:
-                    self._note_busy(path, settle_seconds)
-            else:
-                self._clear_busy(path)
-                moved.append(rec)
-                dest_file = Path(rec["dest_path"])
-                if dest_file.suffix.lower() == ".zip" and place_root is None:
-                    matched_rule = (
-                        next(
-                            (r for r in cfg.rules if r.enabled and r.name == decision.matched_rule and r.auto_unzip),
-                            None,
-                        )
-                        if decision.match_type == "rule"
+                nested = False
+                if root not in roots:
+                    base = next((r for r in roots if r in root.parents), None)
+                    nested_decision = (
+                        self._nested_decision(path, base, cfg if base == primary else extra_cfg)
+                        if base is not None and cfg.sort_new_files_in_subfolders
                         else None
                     )
-                    if cfg.auto_unzip_all or matched_rule is not None:
-                        extract_zip_safely(
-                            dest_file,
-                            dest_file.parent,
-                            root,
-                            db=self.db,
-                            batch_id=batch_id,
-                            keep_original=bool(cfg.zip_keep_original),
-                        )
-                if self.config.quick_switcher_enabled:
-                    try:
-                        from download_sorter.quick_switcher import record_recent_file
+                    if nested_decision is None:
+                        self._clear_busy(path)
+                        continue
+                    nested = True
+                    root = base
 
-                        record_recent_file(
-                            rec["dest_path"],
-                            downloads_root=root,
-                            batch_id=batch_id,
-                            settings={
-                                "timeout_seconds": self.config.quick_switcher_timeout_seconds,
-                                "3d_timeout_hours": self.config.quick_switcher_3d_timeout_hours,
-                            },
-                            data_dir=self.paths.data_dir,
+                cand = candidate_from_path(path)
+                picked = chosen.get(str(path).lower())
+                routed: RouteDecision | None = None
+                if picked is not None and not nested:
+                    routed = evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
+                    routed_folder = (
+                        move_plan.rel_folder(routed.relative_dest)
+                        if routed.action == "move" and routed.relative_dest is not None
+                        else None
+                    )
+                    if routed_folder is not None and routed_folder.lower() == to_relative_dest(picked, fallback="").replace("/", "\\").strip("\\").lower():
+                        # Accepted as suggested: keep the router's name, rule and unzip choice.
+                        picked = None
+                if picked is not None and not nested:
+                    # The person checked this file in the Tidy review: it goes exactly there.
+                    decision = RouteDecision(
+                        action="move",
+                        relative_dest=Path(to_relative_dest(picked)) / path.name,
+                        reason=f"You picked {picked.replace(chr(92), ' › ')} in the Tidy review",
+                        matched_rule="Tidy review",
+                        match_type="rule",
+                    )
+                elif routed is not None:
+                    decision = routed
+                else:
+                    decision = (
+                        nested_decision
+                        if nested
+                        else evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
+                    )
+                if decision.action == "ignore":
+                    ignored += 1
+                    continue
+                if decision.action == "leave":
+                    left += 1
+                    continue
+                if not bypass_3mf_hold and self._is_3mf_held(path, cfg):
+                    held += 1
+                    if requeue_unsettled:
+                        self._look_again_in(path, self._hold_recheck_seconds(path, cfg), "waiting out its days")
+                    continue
+                place_root: Path | None = None
+                if (
+                    root == primary
+                    and not nested
+                    and picked is None
+                    and decision.relative_dest is not None
+                    and decision.match_type != "duplicate"
+                ):
+                    # A place outside Downloads that takes this file right away. When it
+                    # can't be reached the file sorts into Downloads as usual and is
+                    # offered later in "ready to move on".
+                    place = other_places.send_now_place(
+                        cfg,
+                        path.name,
+                        source_url=cand.source_url,
+                        folder=move_plan.rel_folder(decision.relative_dest),
+                    )
+                    if place is not None:
+                        place_root = Path(place.path)
+                        decision = RouteDecision(
+                            action="move",
+                            relative_dest=Path(
+                                *other_places.place_subpath(place, move_plan.rel_folder(decision.relative_dest), path.name)
+                            ),
+                            reason=f"Sent to {place.name}, outside Downloads",
+                            matched_rule=f"Other place: {place.name}",
+                            match_type="rule",
                         )
-                    except Exception as exc:
-                        logging.debug("Error recording recent file in service: %s", exc)
+                if not bypass_3mf_hold:
+                    slicer = slicer_sync.open_in_running_slicer(path)
+                    if slicer:
+                        # The open slicer lists this file as a recent project and would say
+                        # it is missing. It moves once the slicer is closed.
+                        held += 1
+                        waiting_for_slicer[slicer] = waiting_for_slicer.get(slicer, 0) + 1
+                        if requeue_unsettled:
+                            self._note_busy(path, settle_seconds, f"listed as recent in {slicer}")
+                        continue
+
+                try:
+                    rec = execute_move(
+                        path,
+                        decision,
+                        batch_id=batch_id,
+                        db=self.db,
+                        watch_root=root,
+                        settle_seconds=settle_seconds,
+                        source_url=cand.source_url,
+                        dest_root=place_root,
+                        look_for_renamed=place_root is None,
+                    )
+                except OSError as exc:
+                    skipped_busy += 1
+                    if requeue_unsettled:
+                        # Retried with a growing pause; only the first failure (or a new
+                        # kind of failure) is worth a line in the log.
+                        if self._note_busy(path, settle_seconds, str(exc)):
+                            logging.warning(
+                                "Could not move %s: %s (will keep retrying, less often)", path.name, exc
+                            )
+                        else:
+                            logging.debug("Still could not move %s: %s", path.name, exc)
+                    else:
+                        logging.warning("Could not move %s: %s", path.name, exc)
+                    continue
+
+                if rec is None:
+                    skipped_busy += 1
+                    if requeue_unsettled:
+                        self._note_busy(path, settle_seconds)
+                else:
+                    self._clear_busy(path)
+                    moved.append(rec)
+                    dest_file = Path(rec["dest_path"])
+                    if dest_file.suffix.lower() == ".zip" and place_root is None:
+                        matched_rule = (
+                            next(
+                                (r for r in cfg.rules if r.enabled and r.name == decision.matched_rule and r.auto_unzip),
+                                None,
+                            )
+                            if decision.match_type == "rule"
+                            else None
+                        )
+                        if cfg.auto_unzip_all or matched_rule is not None:
+                            extract_zip_safely(
+                                dest_file,
+                                dest_file.parent,
+                                root,
+                                db=self.db,
+                                batch_id=batch_id,
+                                keep_original=bool(cfg.zip_keep_original),
+                            )
+                    recent.setdefault(root, []).append(rec["dest_path"])
+            except Exception:  # noqa: BLE001 - one file must never stop the others
+                skipped_busy += 1
+                news = self._note_busy(path, settle_seconds, "unexpected error") if requeue_unsettled else True
+                if news:
+                    logging.exception("Could not sort %s, so it was skipped", path.name)
 
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
 
-        if moved:
-            self.db.checkpoint()
-        if moved and self.on_moves_completed is not None:
-            try:
-                self.on_moves_completed(batch_id, moved)
-            except Exception:
-                logging.exception("Error in on_moves_completed callback")
+        self._remember_recent(recent, batch_id)
+        self._finish_moves(batch_id, moved)
 
         return {
             "batch_id": batch_id if moved else "",

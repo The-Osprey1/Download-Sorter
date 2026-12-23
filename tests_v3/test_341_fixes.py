@@ -151,17 +151,17 @@ def test_every_icon_the_app_asks_for_is_drawn(v3_qapp) -> None:  # noqa: ANN001
 # ---------------------------------------------------------------------------
 # Learned rule suggestions are shown
 # ---------------------------------------------------------------------------
-def test_rules_tab_offers_a_learned_rule_and_can_add_or_dismiss_it(
+def test_a_learned_rule_is_offered_and_can_be_added_or_dismissed(
     v3_qapp, app_paths: AppPaths, monkeypatch  # noqa: ANN001
 ) -> None:
     from PySide6.QtWidgets import QDialog
 
     from download_sorter.learning import record_manual_route
     from download_sorter.service import SorterService
-    from download_sorter.ui import main_window as mw
+    from download_sorter.ui import main_window as mw, settings_tab
 
-    monkeypatch.setattr(mw, "is_startup_enabled", lambda: False)
-    monkeypatch.setattr(mw, "is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_startup_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_context_menu_enabled", lambda: False)
     cfg = Config.with_starter_defaults()
     cfg.tutorial_completed = True
     save_config(cfg, app_paths)
@@ -170,58 +170,25 @@ def test_rules_tab_offers_a_learned_rule_and_can_add_or_dismiss_it(
         record_manual_route(destination=r"Music\Stems", data_dir=app_paths.data_dir, ext=".flac")
 
     win = mw.MainWindow(SorterService(app_paths))
-    win._refresh_rules()
-    assert not win.frm_rule_suggestion.isHidden()
+    win._refresh_rule_suggestion()
     first = dict(win._current_suggestion or {})
     assert (first["host"], first["ext"]) in {("chase.com", ""), ("", ".flac")}
-    assert win.lbl_rule_suggestion.text().startswith(f"{first['summary']}. Make that a rule?")
+    # The Folders screen gets them, to show on the folder each one fills.
+    assert [s["key"] for s in win.folders_tab._suggestions] == [s["key"] for s in win._rule_suggestions]
     monkeypatch.setattr(mw.RuleEditorDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
     n_before = len(win.service.config.rules)
-    win._accept_rule_suggestion()
+    win._on_flow_action("accept_suggestion", first["key"])
     rules = win.service.config.rules
     assert len(rules) == n_before + 1
     added = rules[-1]  # learned rules go last, behind the user's own
     assert added.destination == first["destination"]
 
-    # The accepted one is covered now; the other one is offered, and Not Now hides it.
+    # The accepted one is covered now; the other one is offered, and Not now hides it.
+    win._refresh_rule_suggestion()
     assert win._current_suggestion is not None
     assert win._current_suggestion["key"] != first["key"]
-    win._dismiss_rule_suggestion()
+    win._on_flow_action("dismiss_suggestion", win._current_suggestion["key"])
     assert win._current_suggestion is None
-    assert win.frm_rule_suggestion.isHidden()
-
-
-def test_a_suggestion_folds_into_a_button_so_the_window_still_fits_900x560(
-    v3_qapp, app_paths: AppPaths, monkeypatch  # noqa: ANN001
-) -> None:
-    from download_sorter.learning import record_manual_route
-    from download_sorter.service import SorterService
-    from download_sorter.ui import main_window as mw
-
-    monkeypatch.setattr(mw, "is_startup_enabled", lambda: False)
-    monkeypatch.setattr(mw, "is_context_menu_enabled", lambda: False)
-    cfg = Config.with_starter_defaults()
-    cfg.tutorial_completed = True
-    save_config(cfg, app_paths)
-    for _ in range(3):
-        record_manual_route(destination=r"Finance\Bank", data_dir=app_paths.data_dir, host="chase.com")
-
-    win = mw.MainWindow(SorterService(app_paths))
-    win.show()
-    for _ in range(3):
-        win.resize(900, 560)
-        v3_qapp.processEvents()
-
-    assert win.height() <= 560
-    assert win.frm_rule_suggestion.isHidden()
-    assert not win.btn_rule_suggestion_compact.isHidden()
-    assert (win._current_suggestion or {}).get("host") == "chase.com"
-    assert win.btn_rule_suggestion_compact.toolTip() == win.lbl_rule_suggestion.text()
-
-    win.resize(1100, 760)
-    v3_qapp.processEvents()
-    assert not win.frm_rule_suggestion.isHidden()
-    assert win.btn_rule_suggestion_compact.isHidden()
 
 
 # ---------------------------------------------------------------------------

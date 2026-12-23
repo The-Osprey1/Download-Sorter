@@ -112,13 +112,13 @@ def test_mainwindow_chrome_guide_button_and_link(
     monkeypatch,
 ) -> None:
     from download_sorter.service import SorterService
-    from download_sorter.ui import main_window as mw
+    from download_sorter.ui import main_window as mw, settings_tab
     from download_sorter.ui.main_window import MainWindow, WalkthroughDialog
     from download_sorter.ui.motion import make_vector_icon
 
-    monkeypatch.setattr(mw, "is_startup_enabled", lambda: False)
-    monkeypatch.setattr(mw, "is_context_menu_enabled", lambda: False)
-    monkeypatch.setattr(mw, "is_chrome_host_registered", lambda *a, **k: True)
+    monkeypatch.setattr(settings_tab, "is_startup_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr(settings_tab, "is_chrome_host_registered", lambda *a, **k: True)
 
     opened_calls: list[Path | None] = []
     monkeypatch.setattr(
@@ -133,15 +133,15 @@ def test_mainwindow_chrome_guide_button_and_link(
     win = MainWindow(svc)
 
     # 1. Settings '?' Setup Guide button opens the Chrome picture walkthrough
-    win.btn_chrome_guide.click()
+    win.settings.btn_chrome_guide.click()
     assert len(opened_calls) == 1
 
     # 2. Clickable hint link opens the Chrome picture walkthrough
-    win.lbl_chrome_hint.linkActivated.emit("guide")
+    win.settings.lbl_chrome_hint.linkActivated.emit("guide")
     assert len(opened_calls) == 2
 
     # 3. Step 3 of general WalkthroughDialog exposes Chrome Guide shortcut
-    general = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    general = WalkthroughDialog(svc.watch_root, win)
     assert general.btn_chrome_setup.isHidden() is True
     general._on_next_clicked()
     general._on_next_clicked()

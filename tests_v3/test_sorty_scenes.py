@@ -14,8 +14,8 @@ from download_sorter.ui.sorty_scenes import KONAMI, KonamiWatcher, SortyStageOve
 
 
 def _window(app_paths: AppPaths, monkeypatch, **cfg_changes) -> MainWindow:
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
     cfg = Config.with_starter_defaults()
     for key, value in cfg_changes.items():
         setattr(cfg, key, value)
@@ -80,14 +80,14 @@ def test_main_window_plays_splash_once_and_respects_setting(v3_qapp, app_paths: 
     assert win._splash is not None
     assert win.play_startup_splash() is False  # only once per run
     assert calls == [1]
-    win.chk_startup_animation.setChecked(False)
-    win._save_settings_form()
+    win.settings.chk_startup_animation.setChecked(False)
+    win.settings._save_settings_form()
     assert load_config(app_paths).startup_animation is False
 
     off = _window(app_paths, monkeypatch, startup_animation=False)
     assert off.play_startup_splash() is False
     assert calls == [1]
-    assert off.chk_startup_animation.isChecked() is False
+    assert off.settings.chk_startup_animation.isChecked() is False
 
 
 def test_stage_scenes_draw_something(v3_qapp) -> None:

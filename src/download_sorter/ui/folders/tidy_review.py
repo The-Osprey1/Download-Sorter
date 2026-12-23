@@ -490,7 +490,6 @@ class TidyReviewDialog(QDialog):
         self._asking: PlanItem | None = None
         self._pending_rule: tuple[RuleOption, str] | None = None
         self._similar: list[PlanItem] = []
-        self.rules_made = 0
         self.projects_made: list[str] = []
 
         lay = QVBoxLayout(self)
@@ -735,7 +734,6 @@ class TidyReviewDialog(QDialog):
                 self._say(problem)
                 self.ask.close_card()
                 return
-            self.rules_made += 1
             self._similar = fixes.similar_items(self.items, payload, dest, skip=self._asking)
             self._pending_rule = (payload, dest)
             if self._similar:

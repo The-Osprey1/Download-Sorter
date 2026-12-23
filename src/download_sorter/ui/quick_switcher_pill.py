@@ -41,6 +41,7 @@ from download_sorter.quick_switcher import (
     parse_hotkey,
     start_file_drag,
 )
+from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.motion import make_vector_icon
 from download_sorter.ui.toasts import CATEGORY_BADGES, CATEGORY_COLORS
 
@@ -314,7 +315,6 @@ class QuickSwitcherPill:
         self._drag_started = False
         self._cooldown_until = 0.0
         self.checklist_win: QFrame | None = None
-        self.checklist_scroll: QScrollArea | None = None
         self.checklist_canvas: Any = None
         self._check_boxes: dict[str, QCheckBox] = {}
         self._hovered = False
@@ -331,9 +331,6 @@ class QuickSwitcherPill:
         self.app = QApplication.instance()
         if self.app is None:
             self.app = QApplication(sys.argv[:1])
-            self._owns_app = True
-        else:
-            self._owns_app = False
 
         # Tag dialog with Win32 property to prevent duplicate switchers
         if sys.platform == "win32" and self.dialog_hwnd:
@@ -603,12 +600,12 @@ class QuickSwitcherPill:
                 inner_layout.addWidget(row)
 
             scroll.setWidget(inner)
-            self.checklist_scroll = scroll
             self.checklist_canvas = scroll
 
             pos = self.root.pos()
             win.move(pos.x(), pos.y() + self.root.height() + 4)
             win.setFixedWidth(self.pill_w)
+            name_controls_for_screen_readers(win)
             win.show()
             _apply_dwm_frame(int(win.winId()))
             self.checklist_win = win
@@ -617,7 +614,6 @@ class QuickSwitcherPill:
             self.checklist_win = None
 
     def _collapse_checklist(self) -> None:
-        self.checklist_scroll = None
         if hasattr(self, "checklist_canvas") and hasattr(self.checklist_canvas, "unbind_all"):
             try:
                 self.checklist_canvas.unbind_all("<MouseWheel>")
@@ -863,8 +859,6 @@ class QuickSwitcherPill:
             self._flash(self.action_btn, "✕ Dialog unavailable", False)
             QTimer.singleShot(800, self.close)
 
-    select_latest = select_file
-
     def select_all(self) -> None:
         """Inject all checked files at once with empty selection guard."""
         if self.is_closed or self._is_injecting:
@@ -947,6 +941,7 @@ class QuickSwitcherPill:
         self._running = True
         # Fade in, like the sheets on the Folders screen.
         self.root.setWindowOpacity(0.0)
+        name_controls_for_screen_readers(self.root)
         self.root.show()
         self._fade = QPropertyAnimation(self.root, b"windowOpacity", self.root)
         self._fade.setDuration(180)

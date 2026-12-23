@@ -154,8 +154,7 @@ def test_folders_not_made_yet_are_not_listed(app_paths: AppPaths, v3_qapp) -> No
         rows = _all_rows(tab)
         assert "documents" in rows
         assert "receipts" not in rows and "fonts" not in rows and "images" not in rows
-        missing = tab.missing_folders()
-        assert "Receipts" in missing and "Fonts" in missing and "Documents" not in missing
+        assert tab.is_missing("Receipts") and tab.is_missing("Fonts") and not tab.is_missing("Documents")
         assert not hasattr(tab, "missing_bar")  # no "Create all folders": nothing is made unasked
 
         # A search can still open its page, which says it isn't made yet.
@@ -169,7 +168,7 @@ def test_folders_not_made_yet_are_not_listed(app_paths: AppPaths, v3_qapp) -> No
         (app_paths.downloads_dir / "Fonts").mkdir()
         _scan(tab, v3_qapp)
         assert "fonts" in _all_rows(tab)
-        assert "Fonts" not in tab.missing_folders()
+        assert not tab.is_missing("Fonts")
     finally:
         win.close()
         svc.stop(timeout=1.0)

@@ -2,14 +2,14 @@
 
 **Updated:** 2026-12-12
 **Branch:** `main` carries v4. Work on a branch and land it through a pull request; the owner merges and pushes release tags by hand.
-**Version:** `4.3.0` (pull request #136). Published releases: 4.0.0 (Dec 3), 4.1.0 (Dec 5), 4.2.0 (Dec 6). The last v3 release is the `v3.6.1` tag.
+**Version:** `4.4.0` (pull request #144). Published releases: 4.0.0 (Dec 3), 4.1.0 (Dec 5), 4.2.0 (Dec 6), 4.3.0 (Dec 13). The last v3 release is the `v3.6.1` tag.
 **Checks:** `ruff check .`, `pytest tests_v3 -q`, `build_release.py`, `verify_release.py` must stay green. Tests that need Windows carry `@pytest.mark.windows_only("why")` and are skipped elsewhere, so a Linux run is fully green too. A full Windows run takes about 13 minutes.
 
 ## 1. What the owner wants
 
 > Easy to use, fluid and calm, like an Apple app. The Folders list is a strict mirror of what is really in Downloads. The app never makes a folder you didn't ask for, never deletes a file, and every change can be undone.
 
-What shipped in each release is in `CHANGELOG.md`. Ideas not built yet: split `main_window.py` and `folders_tab.py` into smaller files, Do Not Disturb awareness, the Chrome Web Store listing, a Microsoft Store package (draft pull request #127).
+What shipped in each release is in `CHANGELOG.md`. Ideas not built yet: split `folders_tab.py` and more of `main_window.py` into smaller files (Settings already has its own file), Do Not Disturb awareness, the Chrome Web Store listing, a Microsoft Store package (draft pull request #127).
 
 ## 2. How the app is laid out now
 
@@ -39,5 +39,5 @@ What shipped in each release is in `CHANGELOG.md`. Ideas not built yet: split `m
 
 ```powershell
 Get-Process -Name "DownloadSorter*" -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Process -FilePath ".\dist\DownloadSorter-Setup-v4.3.0-windows-x64.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+Start-Process -FilePath ".\dist\DownloadSorter-Setup-v4.4.0-windows-x64.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
 ```

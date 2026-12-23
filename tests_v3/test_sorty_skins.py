@@ -27,8 +27,8 @@ def make_win(v3_qapp, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch):
     made: list[MainWindow] = []
 
     def _make(**changes) -> MainWindow:
-        monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-        monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+        monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+        monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
         cfg = Config.with_starter_defaults()
         for key, value in changes.items():
             setattr(cfg, key, value)
@@ -104,27 +104,27 @@ def test_set_sorty_skin_dresses_every_sorty(v3_qapp) -> None:
 
 def test_customization_hidden_until_first_secret(make_win) -> None:
     win = make_win()
-    assert "custom" not in win._prefs_nav_keys
-    assert win._prefs_nav_buttons["custom"].isHidden()
+    assert "custom" not in win.settings._prefs_nav_keys
+    assert win.settings._prefs_nav_buttons["custom"].isHidden()
     win.select_preferences_section("custom")
-    assert win.current_preferences_section() == "general"
-    win.edit_settings_search.setText("hint")
-    assert not any("Customization" in b.accessibleName() for b in win._settings_result_buttons)
-    win.edit_settings_search.clear()
+    assert win.settings.current_preferences_section() == "general"
+    win.settings.edit_settings_search.setText("hint")
+    assert not any("Customization" in b.accessibleName() for b in win.settings._settings_result_buttons)
+    win.settings.edit_settings_search.clear()
 
     win.folders_tab.tester.setText("benchy")
     cfg = win.service.config
     assert cfg.found_eggs == ["benchy"]
     assert cfg.sorty_skin == "classic"  # finding a look doesn't put it on
-    assert "custom" in win._prefs_nav_keys
-    assert not win._prefs_nav_buttons["custom"].isHidden()
-    assert not win.lbl_custom_new.isHidden()
+    assert "custom" in win.settings._prefs_nav_keys
+    assert not win.settings._prefs_nav_buttons["custom"].isHidden()
+    assert not win.settings.lbl_custom_new.isHidden()
     assert "Captain Benchy" in win.banner.text()
-    assert win.lbl_eggs_count.text() == f"1 of {len(ALL_EGGS)} secrets found"
+    assert win.settings.lbl_eggs_count.text() == f"1 of {len(ALL_EGGS)} secrets found"
 
     win.select_preferences_section("custom")
-    assert win.current_preferences_section() == "custom"
-    assert win.lbl_custom_new.isHidden()
+    assert win.settings.current_preferences_section() == "custom"
+    assert win.settings.lbl_custom_new.isHidden()
     assert load_config(win.service.paths).customization_seen is True
 
 
@@ -136,7 +136,7 @@ def test_wear_it_and_cards(make_win) -> None:
     win.banner._action()  # "Wear it" on the popup
     assert win.service.config.sorty_skin == "stunt"
     assert win.header_mascot.skin == "stunt"
-    cards = win.skin_picker.cards
+    cards = win.settings.skin_picker.cards
     assert cards["stunt"].selected and cards["stunt"].isEnabled()
     assert not cards["party"].isEnabled()  # still a secret
     assert cards["party"].accessibleName() == "Look not found yet"
@@ -165,11 +165,11 @@ def test_saved_look_is_worn_on_start_and_hints_toggle(make_win) -> None:
     win = make_win(found_eggs=["party", "senpai"], sorty_skin="school", customization_seen=True)
     assert sorty_skin() == "school"
     assert win.header_mascot.skin == "school"
-    assert win.lbl_custom_new.isHidden()
-    assert win.skin_picker.cards["captain"].show_hint is True
-    win.chk_skin_hints.click()
+    assert win.settings.lbl_custom_new.isHidden()
+    assert win.settings.skin_picker.cards["captain"].show_hint is True
+    win.settings.chk_skin_hints.click()
     assert win.service.config.skin_hints is False
-    assert win.skin_picker.cards["captain"].show_hint is False
+    assert win.settings.skin_picker.cards["captain"].show_hint is False
 
 
 def test_senpai_scene_draws(v3_qapp) -> None:
@@ -184,7 +184,7 @@ def test_senpai_scene_draws(v3_qapp) -> None:
 
 def test_skin_cards_paint(v3_qapp, make_win) -> None:
     win = make_win(found_eggs=["benchy"], sorty_skin="captain")
-    for card in win.skin_picker.cards.values():
+    for card in win.settings.skin_picker.cards.values():
         px = QPixmap(card.size())
         px.fill(QColor("#000000"))
         card.render(px)

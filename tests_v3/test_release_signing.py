@@ -492,29 +492,21 @@ def test_verify_release_reports_and_enforces_embedded_signatures_and_ps1(
     assert verify.check_artifacts(version, require_signed=True, pe_runner=all_signed_runner) == []
 
 
-def test_download_sorter_spec_drops_stray_openssl_and_keeps_python_ssl() -> None:
+def _names_the_build_keeps(names: list[str]) -> list[str]:
+    """Run DownloadSorter.spec with PyInstaller faked: which of the files it found stay in the download."""
     spec_path = ROOT / "DownloadSorter.spec"
     spec_text = spec_path.read_text(encoding="utf-8")
-
-    fake_binaries = [
-        ("libcrypto-3-x64.dll", r"C:\Oracle\libcrypto-3-x64.dll", "BINARY"),
-        ("./libssl-3-x64.dll", r"C:\Oracle\libssl-3-x64.dll", "BINARY"),
-        (r"PySide6\plugins\tls\qopensslbackend.dll", r"C:\Qt\qopensslbackend.dll", "BINARY"),
-        ("libcrypto-3.dll", r"C:\Python\libcrypto-3.dll", "BINARY"),
-        ("libssl-3.dll", r"C:\Python\libssl-3.dll", "BINARY"),
-        (r"PySide6\plugins\tls\qschannelbackend.dll", r"C:\Qt\qschannelbackend.dll", "BINARY"),
-        (r"PySide6\Qt6Core.dll", r"C:\Qt\Qt6Core.dll", "BINARY"),
-    ]
-    collected_binaries: list[tuple[str, str, str]] = []
+    entries = [(name, rf"C:\found\{name}") for name in names]
+    kept: list[str] = []
 
     class _FakeAnalysis:
         def __init__(self, *args, **kwargs):
             self.scripts = []
             self.pure = []
             self.zipped_data = None
-            self.binaries = list(fake_binaries)
+            self.binaries = [(*e, "BINARY") for e in entries if e[0].lower().endswith((".dll", ".pyd"))]
             self.zipfiles = []
-            self.datas = []
+            self.datas = [(*e, "DATA") for e in entries if not e[0].lower().endswith((".dll", ".pyd"))]
 
     class _FakePYZ:
         def __init__(self, *args, **kwargs):
@@ -525,7 +517,7 @@ def test_download_sorter_spec_drops_stray_openssl_and_keeps_python_ssl() -> None
             pass
 
     def _fake_collect(*args, **kwargs):
-        collected_binaries.extend(args[2])
+        kept.extend(entry[0] for entry in (*args[2], *args[4]))
         return object()
 
     ns = {
@@ -537,13 +529,54 @@ def test_download_sorter_spec_drops_stray_openssl_and_keeps_python_ssl() -> None
     }
     exec(compile(spec_text, str(spec_path), "exec"), ns)
 
-    kept_names = [entry[0] for entry in collected_binaries]
-    assert kept_names == [
+    return kept
+
+
+def test_download_sorter_spec_drops_stray_openssl_and_keeps_python_ssl() -> None:
+    keep = [
         "libcrypto-3.dll",
         "libssl-3.dll",
         r"PySide6\plugins\tls\qschannelbackend.dll",
         r"PySide6\Qt6Core.dll",
     ]
+    drop = ["libcrypto-3-x64.dll", "./libssl-3-x64.dll", r"PySide6\plugins\tls\qopensslbackend.dll"]
+    assert _names_the_build_keeps(drop + keep) == keep
+
+
+def test_the_download_leaves_out_parts_of_qt_the_app_never_loads() -> None:
+    """About a third of the 4.3.0 download was a 3D fallback, a web-style screen toolkit, a PDF
+    viewer, an on-screen keyboard and Qt's own translations. The app uses none of them."""
+    keep = [
+        r"PySide6\Qt6Core.dll",
+        r"PySide6\Qt6Gui.dll",
+        r"PySide6\Qt6Network.dll",
+        r"PySide6\Qt6Svg.dll",
+        r"PySide6\Qt6Widgets.dll",
+        r"PySide6\QtWidgets.pyd",
+        r"PySide6\plugins\imageformats\qico.dll",
+        r"PySide6\plugins\platforms\qoffscreen.dll",
+        r"PySide6\plugins\platforms\qwindows.dll",
+        r"PIL\_avif.cp312-win_amd64.pyd",
+        "README.md",
+        r"PySide6\translations.txt",
+    ]
+    drop = [
+        r"PySide6\opengl32sw.dll",
+        r"PySide6\Qt6OpenGL.dll",
+        r"PySide6\Qt6Pdf.dll",
+        r"PySide6\Qt6Qml.dll",
+        r"PySide6\Qt6QmlMeta.dll",
+        r"PySide6\Qt6QmlModels.dll",
+        r"PySide6\Qt6QmlWorkerScript.dll",
+        r"PySide6\Qt6Quick.dll",
+        r"PySide6\Qt6VirtualKeyboard.dll",
+        r"PySide6\plugins\imageformats\qpdf.dll",
+        r"PySide6\plugins\platforminputcontexts\qtvirtualkeyboardplugin.dll",
+        r"PySide6\plugins\platforms\qdirect2d.dll",
+        r"PySide6\translations\qtbase_de.qm",
+        "PySide6/translations/qt_help_fr.qm",
+    ]
+    assert _names_the_build_keeps(drop + keep) == keep
 
 
 def test_allowed_signers_and_verify_release_rejects_unexpected_publisher(

@@ -350,10 +350,6 @@ def record_chrome_completed(
                 str(dest_path),
                 downloads_root=watch_dir,
                 batch_id=batch_id,
-                settings={
-                    "timeout_seconds": cfg.quick_switcher_timeout_seconds,
-                    "3d_timeout_hours": cfg.quick_switcher_3d_timeout_hours,
-                },
                 data_dir=app_paths.data_dir,
             )
         except Exception as exc:

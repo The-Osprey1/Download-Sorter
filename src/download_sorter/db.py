@@ -47,6 +47,15 @@ CREATE TABLE IF NOT EXISTS file_hashes (
 
 CREATE INDEX IF NOT EXISTS idx_file_hashes_size_sparse ON file_hashes(size_bytes, sparse_hash);
 
+-- Folders a move had to make because they were not there yet. Undo removes one
+-- again once it is empty, so putting files back also puts the folder tree back.
+CREATE TABLE IF NOT EXISTS made_folders (
+    path_key TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    move_id INTEGER NOT NULL,
+    made_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS undo_holds (
     path TEXT PRIMARY KEY,
     file_id TEXT NOT NULL,
@@ -459,26 +468,6 @@ class StateDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def list_batches(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self._lock, self._connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT
-                    batch_id,
-                    COUNT(*) AS count,
-                    MIN(moved_at) AS started_at,
-                    MAX(moved_at) AS finished_at,
-                    SUM(CASE WHEN undone_at IS NULL THEN 1 ELSE 0 END) AS active_count
-                FROM moves
-                WHERE status IN ('COMPLETED', 'ORPHANED')
-                GROUP BY batch_id
-                ORDER BY MAX(moved_at) DESC, MAX(id) DESC
-                LIMIT ?
-                """,
-                (int(limit),),
-            ).fetchall()
-            return [dict(r) for r in rows]
-
     def get_batch_moves(self, batch_id: str | None = None) -> list[dict[str, Any]]:
         with self._lock, self._connection() as conn:
             target_batch = batch_id
@@ -535,11 +524,24 @@ class StateDB:
             return dict(row) if row else None
 
     def rewrite_dest_prefix(self, old_prefix: str, new_prefix: str, *, exclude_id: int | None = None) -> int:
-        """Point history rows whose destination is under ``old_prefix`` at ``new_prefix``."""
+        """Point history rows whose destination is under ``old_prefix`` at ``new_prefix``.
+
+        The remembered fingerprints of the files inside follow too, so a later copy of
+        one of them is still recognised. Returns how many history rows changed.
+        """
         old_prefix = str(old_prefix).rstrip("\\/")
         new_prefix = str(new_prefix).rstrip("\\/")
         changed = 0
         with self._lock, self._connection() as conn:
+            hashed = [str(r["path"]) for r in conn.execute("SELECT path FROM file_hashes").fetchall()]
+            conn.executemany(
+                "UPDATE OR REPLACE file_hashes SET path = ? WHERE path = ?",
+                [
+                    (new_prefix + path[len(old_prefix) :], path)
+                    for path in hashed
+                    if path.startswith((old_prefix + "\\", old_prefix + "/"))
+                ],
+            )
             rows = conn.execute("SELECT id, dest_path FROM moves").fetchall()
             for row in rows:
                 if exclude_id is not None and int(row["id"]) == int(exclude_id):
@@ -551,18 +553,61 @@ class StateDB:
                         (new_prefix + dest[len(old_prefix) :], int(row["id"])),
                     )
                     changed += 1
+            # Folders made inside a folder that moved are now at its new place.
+            for row in conn.execute("SELECT path_key, path, move_id, made_at FROM made_folders").fetchall():
+                path = str(row["path"])
+                if path == old_prefix or path.startswith((old_prefix + "\\", old_prefix + "/")):
+                    moved = new_prefix + path[len(old_prefix) :]
+                    conn.execute("DELETE FROM made_folders WHERE path_key = ?", (str(row["path_key"]),))
+                    conn.execute(
+                        "INSERT OR REPLACE INTO made_folders (path_key, path, move_id, made_at) VALUES (?, ?, ?, ?)",
+                        (os.path.normcase(moved), moved, int(row["move_id"]), float(row["made_at"])),
+                    )
             conn.commit()
         return changed
+
+    def record_made_folders(self, move_id: int, folders: list[Path]) -> None:
+        """Remember folders that move ``move_id`` made (they did not exist before it)."""
+        if not folders:
+            return
+        now = time.time()
+        with self._lock, self._connection() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO made_folders (path_key, path, move_id, made_at) VALUES (?, ?, ?, ?)",
+                [(os.path.normcase(str(f)), str(f), int(move_id), now) for f in folders],
+            )
+            conn.commit()
+
+    def is_made_folder(self, path: Path) -> bool:
+        """True when a move made ``path`` and nothing has removed it since."""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM made_folders WHERE path_key = ?", (os.path.normcase(str(path)),)
+            ).fetchone()
+        return row is not None
+
+    def forget_made_folder(self, path: Path) -> None:
+        with self._lock, self._connection() as conn:
+            conn.execute("DELETE FROM made_folders WHERE path_key = ?", (os.path.normcase(str(path)),))
+            conn.commit()
 
     def hold_undone(self, path: Path, st: os.stat_result) -> None:
         """Remember a file Undo is putting back at ``path``, so Auto-Sort leaves it there.
 
         Written before the file moves: the watcher sees it the moment it lands.
         """
+        self.hold_undone_files([(path, st)])
+
+    def hold_undone_files(self, files: list[tuple[Path, os.stat_result]]) -> None:
+        """``hold_undone`` for every file of a folder that Undo puts back in one step."""
+        now = time.time()
         with self._lock, self._connection() as conn:
-            conn.execute(
+            conn.executemany(
                 "INSERT OR REPLACE INTO undo_holds (path, file_id, size_bytes, mtime_ns, held_at) VALUES (?, ?, ?, ?, ?)",
-                (os.path.normcase(str(path)), str(st.st_ino), int(st.st_size), int(st.st_mtime_ns), time.time()),
+                [
+                    (os.path.normcase(str(path)), str(st.st_ino), int(st.st_size), int(st.st_mtime_ns), now)
+                    for path, st in files
+                ],
             )
             conn.commit()
 

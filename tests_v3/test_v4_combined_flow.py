@@ -223,18 +223,18 @@ def test_settings_search_finds_the_new_switches(v3_qapp, app_paths: AppPaths, mo
     from download_sorter.ui.main_window import MainWindow
     from download_sorter.ui.settings_search import match_settings
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
     save_config(fd.add_project(Config.new_install(), "Desk Lamp", "lamp").config, app_paths)
     win = MainWindow(SorterService(app_paths))
     try:
         win.resize(1100, 760)
         win.show()
         v3_qapp.processEvents()
-        hello = match_settings(win._settings_search_entries(), "hello")
+        hello = match_settings(win.settings._settings_search_entries(), "hello")
         # Any hello row in General counts: another setting may mention "hello" too.
         assert any(e.section == "general" and "hello" in e.title.lower() for e in hello), hello
-        projects = match_settings(win._settings_search_entries(), "project")
+        projects = match_settings(win.settings._settings_search_entries(), "project")
         assert any(e.section == "rules" for e in projects)
     finally:
         win.close()

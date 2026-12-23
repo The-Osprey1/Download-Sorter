@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
 from download_sorter.ui.appearance import c as live_color, qcolor
 from download_sorter import fixes
 from download_sorter import folder_designer as fd
+from download_sorter.activity import unplugged_sentence
 from download_sorter.config import Config
 from download_sorter.fs_ops import DUPLICATES_DIR
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
@@ -267,20 +268,6 @@ def _clear_layout(layout: QLayout) -> None:
             _clear_layout(item.layout())
 
 
-def _short_type_label(names: list[str], extra: list[str]) -> str:
-    """A short pill label: whole type names first, then a count, never a wall of endings."""
-    if not names and not extra:
-        return "any kind of file"
-    if names:
-        shown = names[:2]
-        rest = len(names) - len(shown) + len(extra)
-    else:
-        shown = extra[:3]
-        rest = len(extra) - len(shown)
-    label = " & ".join(shown) if names else " ".join(shown)
-    return f"{label} + {rest} more" if rest else label
-
-
 def _elide(text: str, limit: int = 30) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
@@ -358,13 +345,21 @@ def _folder_sentence(cues: fd.FolderCues, *, has_extra: bool = False) -> str:
     return f'{text}. <a href="change" style="color:{link};text-decoration:none">Change</a>'
 
 
-def _folder_summary(inside: int, waiting: int, missing: bool) -> str:
-    """The line under a folder's name: '86 files inside · 3 waiting in Downloads'."""
+def _folder_summary(inside: int, waiting: int, missing: bool, below: int = 0) -> str:
+    """The line under a folder's name: '86 files inside · 3 waiting in Downloads'.
+
+    ``below`` counts the files in the folders inside it, so a type folder whose
+    files all went into its PDF and Word folders is not called empty.
+    """
     parts = []
     if missing:
         parts.append("Not in Downloads yet")
     elif inside:
         parts.append(f"{inside} file{'s' if inside != 1 else ''} inside")
+        if below:
+            parts.append(f"{below} more in folders inside")
+    elif below:
+        parts.append(f"{below} file{'s' if below != 1 else ''} in folders inside")
     else:
         parts.append("Empty for now")
     if waiting:
@@ -473,7 +468,6 @@ def _check_pill_text(n: int) -> str:
 
 ROLE_MISSING = Qt.ItemDataRole.UserRole + 5  # planned, but not made in Downloads yet
 ROLE_UNLISTED = Qt.ItemDataRole.UserRole + 6  # on disk, but not one of your folders
-UNLISTED_TAG = "not set up"
 UNLISTED_TIP = "A folder in Downloads. Nothing is sorted here on its own: only files you put here yourself."
 # How deep the sidebar looks into Downloads, and how many folders it lists at most.
 MIRROR_DEPTH = 5
@@ -518,11 +512,11 @@ def find_sorted_files(db, text: str, watch_root: Path, limit: int = SORTED_SEARC
         if len(out) >= limit:
             break
     return out
+
+
 MIRROR_LIMIT = 3000
-MISSING_TAG = "not made yet"
 ROLE_MANUAL = Qt.ItemDataRole.UserRole + 7  # one of your folders that nothing is sorted into
 ROLE_PAGE = Qt.ItemDataRole.UserRole + 8  # a real folder with its own page: Duplicates, or Other
-MANUAL_TAG = "by hand"
 MANUAL_TIP = "One of your folders. Nothing is sorted here on its own: only files you put here yourself."
 MISSING_TIP = "Not in Downloads yet. It's made when the first file arrives, or click Create it now."
 
@@ -1513,7 +1507,14 @@ class _FolderPage(QWidget):
         # sorted here lately, since new downloads are moved the moment they arrive.
         recent = self.tab.recently_sorted(self.path)
         shown = landing if landing else recent
-        self.summary.setText(_folder_summary(self.tab.files_inside(self.path), len(landing), self.tab.is_missing(self.path)))
+        self.summary.setText(
+            _folder_summary(
+                self.tab.files_inside(self.path),
+                len(landing),
+                self.tab.is_missing(self.path),
+                self.tab.files_below(self.path),
+            )
+        )
         _clear_layout(self.tiles)
         for name in shown[:12]:
             self.tiles.addWidget(_Tile(name, self.tiles_host))
@@ -2205,6 +2206,20 @@ class _WaitingPage(_ListPage):
         )
 
 
+def _route_files(
+    files: list[FileCandidate], waiting: list[Path], cfg: Config
+) -> list[tuple[FileCandidate, RouteDecision]]:
+    """Work out where each loose file goes. ``waiting`` files stay put for the slicer."""
+    held = {str(p) for p in waiting}
+    out: list[tuple[FileCandidate, RouteDecision]] = []
+    for cand in files:
+        dec = evaluate(cand, cfg, include_trace=False)
+        if str(cand.path) in held:
+            dec = RouteDecision("leave", dec.relative_dest, "Waiting a few days for your slicer", "3MF Hold", "hold")
+        out.append((cand, dec))
+    return out
+
+
 def walk_download_folders(root: Path) -> dict[str, str]:
     """Every real folder in ``root`` (lower-case path -> path), as the sidebar mirrors them.
 
@@ -2425,7 +2440,6 @@ class FoldersTab(QWidget):
         # removed or renamed (a short pause gathers a burst into one look), with a slow
         # timer and a look whenever the screen shows again as a safety net.
         self._watch_running = False
-        self._folders_changed_hidden = False
         self._watch_timer = QTimer(self)
         self._watch_timer.setInterval(WATCH_FALLBACK_MS)
         self._watch_timer.timeout.connect(self.check_disk_folders)
@@ -2443,9 +2457,11 @@ class FoldersTab(QWidget):
             if callable(remove):
                 self.destroyed.connect(lambda *_a, fn=listener, rm=remove: rm(fn))
         self._leftover_for: object = None
+        self._missing_when_listed: set[str] = set()  # so a look at Downloads knows if the list is out of date
         self._scanned = False
-        self._decisions: list[tuple[FileCandidate, RouteDecision]] = []
-        self._decisions_for: int = -1
+        # Where each loose file goes, and the settings that answer was worked out with.
+        self._decisions: list[tuple[FileCandidate, RouteDecision]] | None = None
+        self._decisions_for: Config | None = None
         self._dupes: list[dict[str, Any]] = []
         self._waiting: list[Path] = []
         self._selected = ""
@@ -2665,7 +2681,7 @@ class FoldersTab(QWidget):
         self._scan_ready.connect(self._on_scan_ready)
         self.refresh()
         self._select_first_folder()
-        QTimer.singleShot(40, self.scan_disk)
+        QTimer.singleShot(40, self._first_look)
 
     # ------------------------------------------------------------------
     # Plumbing
@@ -2843,6 +2859,11 @@ class FoldersTab(QWidget):
     # ------------------------------------------------------------------
     # Disk scan (off the GUI thread)
     # ------------------------------------------------------------------
+    def _first_look(self) -> None:
+        """Look at Downloads soon after opening, unless the window has already asked for it."""
+        if not self._scanned and not self._scan_running:
+            self.scan_disk()
+
     def scan_disk(self) -> None:
         if self._scan_running:
             self._scan_again = True
@@ -2930,14 +2951,23 @@ class FoldersTab(QWidget):
                         rel = str(dest.parent.resolve().relative_to(root_r)).replace("/", "\\").lower()
                     except (OSError, ValueError):
                         continue
-                    names = recent.setdefault(rel, [])
-                    if dest.name not in names and len(names) < 24:
-                        names.append(dest.name)
+                    # A file sorted into Documents\PDF was also sorted into Documents.
+                    parts = [x for x in rel.split("\\") if x and x != "."]
+                    for depth in range(len(parts), 0, -1):
+                        names = recent.setdefault("\\".join(parts[:depth]), [])
+                        if dest.name not in names and len(names) < 24:
+                            names.append(dest.name)
             except Exception:  # noqa: BLE001 - history is a nice-to-have here
                 recent = {}
+            try:
+                decisions = _route_files(loose, waiting, cfg)
+            except Exception:  # noqa: BLE001 - worked out again when the screen asks
+                decisions = None
             return {
                 "recent": recent,
                 "loose": loose,
+                "decisions": decisions,
+                "decisions_for": cfg,
                 "counts": counts,
                 "dupes": dupes,
                 "waiting": waiting,
@@ -2966,7 +2996,8 @@ class FoldersTab(QWidget):
         self._scanned = True
         self._dupes = list(state.get("dupes", []))
         self._waiting = list(state.get("waiting", []))
-        self._decisions_for = -1
+        self._decisions = state.get("decisions")
+        self._decisions_for = state.get("decisions_for")
         if mirror_changed:
             self._rebuild_tree()
         self._refresh_tree_counts()
@@ -2981,7 +3012,6 @@ class FoldersTab(QWidget):
         if first_look and self._page == PAGE_FOLDER and self._selected and self.is_missing(self._selected):
             # Opening on a folder that isn't in Downloads: open the first one that is instead.
             self._page = PAGE_EMPTY
-            self._rebuild_tree()
         if self._page == PAGE_EMPTY:
             # The open folder isn't in Downloads (yet): open the first one that is.
             self._selected = ""
@@ -3008,7 +3038,7 @@ class FoldersTab(QWidget):
                 tip = str(item.toolTip(0) or "").replace("\n" + MISSING_TIP, "")
                 item.setToolTip(0, tip + ("\n" + MISSING_TIP if missing else ""))
             it += 1
-        if {p.lower() for p in self.missing_folders()} != getattr(self, "_hidden_missing", set()):
+        if self._missing_now() != self._missing_when_listed:
             self._rebuild_tree()  # a folder appeared in Downloads or went away: list it, or stop listing it
             return
         self.tree.viewport().update()
@@ -3025,22 +3055,16 @@ class FoldersTab(QWidget):
         # A folder that catches nothing (left over after its types moved elsewhere) is never offered.
         return key not in self._leftover_folders()
 
+    def _missing_now(self) -> set[str]:
+        """The folders ``is_missing`` says are not in Downloads, in lower case."""
+        return {key for key in self._missing if self.is_missing(key)}
+
     def _leftover_folders(self) -> set[str]:
         cfg = self.config()
         if self._leftover_for is not cfg:
             self._leftover = fd.leftover_folders(cfg)
             self._leftover_for = cfg
         return self._leftover
-
-    def missing_folders(self) -> list[str]:
-        """Your folders that are not in Downloads yet, top to bottom. The list doesn't show them."""
-        arch = fd.working_architecture(self.config())
-        out: list[str] = []
-        for node in sorted(arch.nodes, key=lambda n: (n.tier, fd.path_of(arch, n).lower())):
-            path = fd.path_of(arch, node)
-            if self.is_missing(path):
-                out.append(path)
-        return out
 
     def _update_missing_bar(self) -> None:
         """Folders not in Downloads yet aren't listed, so there is no bar for them: only the tip."""
@@ -3146,25 +3170,19 @@ class FoldersTab(QWidget):
         self.scan_disk()
 
     def _route_all(self) -> list[tuple[FileCandidate, RouteDecision]]:
-        key = id(self.service.config) ^ len(self._loose)
-        if self._decisions_for != key:
-            cfg = self.service.config
-            waiting = {str(p) for p in self._waiting}
-            out: list[tuple[FileCandidate, RouteDecision]] = []
-            for c in self._loose:
-                dec = evaluate(c, cfg, include_trace=False)
-                if str(c.path) in waiting:
-                    dec = RouteDecision("leave", dec.relative_dest, "Waiting a few days for your slicer", "3MF Hold", "hold")
-                out.append((c, dec))
-            self._decisions = out
-            self._decisions_for = key
+        """Every loose file and where it goes. The look at Downloads usually worked it out already."""
+        cfg = self.service.config
+        if self._decisions is None or self._decisions_for != cfg:
+            self._decisions = _route_files(self._loose, self._waiting, cfg)
+            self._decisions_for = copy.deepcopy(cfg)
         return self._decisions
 
     @staticmethod
     def _dest_folder(dec: RouteDecision) -> str:
         if dec.action != "move" or dec.relative_dest is None:
             return ""
-        return fd.norm_path(str(Path(dec.relative_dest).parent))
+        folder, _, _name = str(dec.relative_dest).replace("/", "\\").rpartition("\\")
+        return fd.norm_path(folder) or "."
 
     def preview_for(self, path: str) -> tuple[list[str], dict[str, str]]:
         """Loose files landing in ``path`` and files that fit it but go elsewhere."""
@@ -3214,6 +3232,11 @@ class FoldersTab(QWidget):
     def files_inside(self, path: str) -> int:
         return int(self._inside_counts.get(fd.norm_path(path).lower(), 0))
 
+    def files_below(self, path: str) -> int:
+        """Files in the folders inside ``path`` (any depth), not counting its own."""
+        prefix = fd.norm_path(path).lower() + "\\"
+        return sum(int(n) for key, n in self._inside_counts.items() if key.startswith(prefix))
+
     def fallback_count(self) -> int:
         return sum(1 for _c, d in self._route_all() if d.match_type == "fallback" and d.action == "move")
 
@@ -3221,7 +3244,6 @@ class FoldersTab(QWidget):
     # Refresh
     # ------------------------------------------------------------------
     def refresh(self) -> None:
-        self._decisions_for = -1
         self._leftover_for = None
         self._refresh_places()
         self._rebuild_tree()
@@ -3299,7 +3321,6 @@ class FoldersTab(QWidget):
         # The list mirrors Downloads: a folder that isn't there yet isn't listed. It
         # appears the moment the first file needs it (or someone makes it).
         shown = 0
-        hidden_missing: set[str] = set()
         for tier in range(1, arch.MAX_TIERS + 1):
             for node in sorted((n for n in type_nodes if n.tier == tier), key=lambda n: n.name.lower()):
                 parent = types_head if tier == 1 else by_id.get(node.parent_id or "")
@@ -3308,7 +3329,6 @@ class FoldersTab(QWidget):
                 path = fd.path_of(arch, node)
                 # A folder you just made stays listed while it is being made on disk.
                 if self.is_missing(path) and path.lower() not in self._just_made:
-                    hidden_missing.add(path.lower())
                     continue
                 shown += 1
                 manual = fd.is_manual(cfg, path, arch)
@@ -3397,7 +3417,7 @@ class FoldersTab(QWidget):
             # from Activity) without a row in the list; anything else is gone.
             self._page = PAGE_EMPTY
         self.page_empty.set_has_folders(bool(arch.nodes))
-        self._hidden_missing = hidden_missing
+        self._missing_when_listed = self._missing_now()
         self._tip_wanted = shown > 1
         self._update_missing_bar()
         self._apply_search()
@@ -3488,14 +3508,12 @@ class FoldersTab(QWidget):
 
     def _on_folders_changed(self) -> None:
         if not self.isVisible() or not self._scanned:
-            self._folders_changed_hidden = True
-            return
+            return  # showEvent looks again
         self.check_disk_folders()
 
     def showEvent(self, event) -> None:  # noqa: ANN001
         super().showEvent(event)
         if self._scanned:
-            self._folders_changed_hidden = False
             QTimer.singleShot(0, self.check_disk_folders)
 
     def check_disk_folders(self) -> None:
@@ -3536,15 +3554,6 @@ class FoldersTab(QWidget):
             QTimer.singleShot(0, self.new_project)
         elif section == SECTION_TYPES:
             QTimer.singleShot(0, self._open_new_menu)
-
-    def open_next_check(self) -> None:
-        """Open the next type folder that also sorts by name or website, after the one open now."""
-        checks = [c.path for c in fd.type_folder_checks(self.config())]
-        if not checks:
-            return
-        cur = self._selected.lower()
-        later = [p for p in checks if p.lower() > cur]
-        self.select_path((later or checks)[0])
 
     def _refresh_handled_rows(self) -> None:
         """Duplicates and Other are rows in the list; files waiting for the slicer are in the tray."""
@@ -3633,7 +3642,11 @@ class FoldersTab(QWidget):
         while it.value() is not None:
             path = str(it.value().data(0, ROLE_PATH) or "")
             if path and it.value().data(0, ROLE_PAGE) is None:
-                self.select_path(path)
+                self._selected = path
+                self.tree.blockSignals(True)
+                self.tree.setCurrentItem(it.value())
+                self.tree.blockSignals(False)
+                self.show_page(PAGE_FOLDER)
                 return
             it += 1
 
@@ -3982,14 +3995,17 @@ class FoldersTab(QWidget):
 
             def _undo() -> None:
                 def _uwork(progress: Callable[..., None]) -> dict[str, Any]:
-                    restored = 0
+                    restored, unplugged = 0, []
                     for batch, dirs in undo_parts:
-                        restored += int(svc.undo_twin_combine(batch, dirs, on_progress=progress).get("restored", 0))
-                    return {"restored": restored}
+                        one = svc.undo_twin_combine(batch, dirs, on_progress=progress)
+                        restored += int(one.get("restored", 0))
+                        unplugged += list(one.get("unreachable") or [])
+                    return {"restored": restored, "unreachable": unplugged}
 
                 def _udone(r: dict[str, Any]) -> None:
                     n = int(r.get("restored", 0))
-                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were.", None)
+                    tail = unplugged_sentence(list(r.get("unreachable") or []))
+                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were. {tail}".rstrip(), None)
                     QTimer.singleShot(0, self.scan_disk)
 
                 self.run_action(_uwork, _udone, "Putting files back")
@@ -4243,14 +4259,17 @@ class FoldersTab(QWidget):
         svc = self.service
 
         def _work(progress: Callable[..., None]) -> dict[str, Any]:
-            restored = 0
+            restored, unplugged = 0, []
             for b in batch_ids:
-                restored += int(svc.undo_batch_id(b, on_progress=progress).get("restored", 0))
-            return {"restored": restored}
+                one = svc.undo_batch_id(b, on_progress=progress)
+                restored += int(one.get("restored", 0))
+                unplugged += list(one.get("unreachable") or [])
+            return {"restored": restored, "unreachable": unplugged}
 
         def _done(res: dict[str, Any]) -> None:
             n = int(res.get("restored", 0))
-            self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back.", None)
+            tail = unplugged_sentence(list(res.get("unreachable") or []))
+            self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back. {tail}".rstrip(), None)
             QTimer.singleShot(0, self.scan_disk)
 
         self.run_action(_work, _done, "Putting files back")
@@ -4563,12 +4582,12 @@ class FoldersTab(QWidget):
     # ------------------------------------------------------------------
     def _refresh_tray(self) -> None:
         decisions = self._route_all()
+        opened = not self.tray_list.isHidden()
         self.tray_list.clear()
-        movable = 0
-        for cand, dec in decisions:
+        movable = sum(1 for _cand, dec in decisions if dec.action == "move" and dec.relative_dest is not None)
+        for cand, dec in decisions if opened else ():
             dest = self._dest_folder(dec)
-            if dec.action == "move" and dest:
-                movable += 1
+            if dest:
                 text = f"{cand.filename}    →  {dest.replace(chr(92), ' › ')}"
             elif dec.match_type == "hold":
                 text = f"{cand.filename}    ·  waiting"
@@ -4579,7 +4598,7 @@ class FoldersTab(QWidget):
             item.setToolTip(dec.reason)
             self.tray_list.addItem(item)
         n = len(decisions)
-        arrow = "▾" if self.tray_list.isVisible() else "▸"
+        arrow = "▾" if opened else "▸"
         # Say the same number Tidy says: how many it would move, then the rest.
         rest = n - movable
         if not n:
@@ -4595,7 +4614,7 @@ class FoldersTab(QWidget):
         self.btn_tidy.setEnabled(movable > 0)
 
     def _toggle_tray(self) -> None:
-        show = not self.tray_list.isVisible()
+        show = self.tray_list.isHidden()
         self.tray_list.setVisible(show)
         self.tray_tip.setVisible(show)
         if show:

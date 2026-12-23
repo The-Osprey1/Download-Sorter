@@ -8,7 +8,7 @@ one back, so the person sees exactly what "Undo these 2 moves" will do.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from download_sorter.db import FOLDER_MOVE_TYPE, NOTE_KEPT_BOTH
@@ -31,7 +31,6 @@ class RecentChange:
     batch_id: str = ""
     op_id: str = ""
     undoable: int = 0  # moves Undo can still put back
-    spread: str = ""  # where the files went, like "4 to Documents, 3 to Images"
     when: float = 0.0  # seconds since 1970, when it happened (0 = not known)
 
     @property
@@ -65,17 +64,16 @@ def describe_batch(batch_id: str, moves: list[dict[str, Any]], root: Path) -> Re
     folders = [m for m in moves if m.get("match_type") == FOLDER_MOVE_TYPE]
     if folders:
         f = folders[0]
-        dest = _rel_dir(str(f["dest_path"]), root)
-        title = f"Moved {f['filename']} to {' › '.join(dest[:-1]) or 'Downloads'}"
-        subtitle = "Folder moved"
-        rows = [
-            RestoreRow(
-                str(f["filename"]),
-                " › ".join(_rel_dir(str(f["src_path"]), root)[:-1]) or "Downloads",
-                int(f["id"]),
-                " › ".join(dest[:-1]) or "Downloads",
-            )
-        ]
+        src, dest = _rel_dir(str(f["src_path"]), root), _rel_dir(str(f["dest_path"]), root)
+        same_name = src[-1:] == dest[-1:]
+        if same_name:
+            restore_to, moved_to = " › ".join(src[:-1]) or "Downloads", " › ".join(dest[:-1]) or "Downloads"
+        else:  # it has another name now, so both places are shown with the folder's name
+            restore_to, moved_to = " › ".join(src) or "Downloads", " › ".join(dest) or "Downloads"
+        renamed = bool(src and dest) and not same_name and src[:-1] == dest[:-1]
+        title = f"Renamed {f['filename']} to {dest[-1]}" if renamed else f"Moved {f['filename']} to {moved_to}"
+        subtitle = "Folder renamed" if renamed else "Folder moved"
+        rows = [RestoreRow(str(f["filename"]), restore_to, int(f["id"]), moved_to)]
         return RecentChange(batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active))
     if n == 1 and str(moves[0].get("note") or "") == NOTE_KEPT_BOTH:
         m = moves[0]
@@ -118,22 +116,8 @@ def describe_batch(batch_id: str, moves: list[dict[str, Any]], root: Path) -> Re
         for m in shown
     ]
     return RecentChange(
-        batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active), spread=_spread(moves, root)
+        batch_id, title, subtitle, rows, batch_id=batch_id, undoable=len(active)
     )
-
-
-def _spread(moves: list[dict[str, Any]], root: Path) -> str:
-    """'4 to Documents, 3 to Images and 2 more folders': where a batch put its files."""
-    counts: dict[str, int] = {}
-    for m in moves:
-        top = (_rel_dir(str(m["dest_path"]), root)[:-1] or ["Downloads"])[0]
-        counts[top] = counts.get(top, 0) + 1
-    if len(counts) < 2:
-        return ""
-    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower()))
-    shown = ", ".join(f"{n} to {name}" for name, n in ranked[:3])
-    rest = len(ranked) - 3
-    return shown + (f" and {rest} more folder{'s' if rest != 1 else ''}" if rest > 0 else "")
 
 
 def headline(change: RecentChange) -> str:
@@ -146,7 +130,9 @@ def headline(change: RecentChange) -> str:
         return f"{moved} into {change.title}{tail}"
     if change.subtitle == "Kept both versions":
         return f"Kept both versions of {change.title}"
-    return change.title if change.subtitle == "Folder moved" else f"{change.title}: {change.subtitle.lower()}"
+    if change.subtitle in ("Folder moved", "Folder renamed"):
+        return change.title
+    return f"{change.title}: {change.subtitle.lower()}"
 
 
 def moved_sentence(moves: list[Any], root: Path) -> str:
@@ -182,6 +168,33 @@ def slicer_wait_sentence(waiting: dict[str, int] | None) -> str:
     return f"{noun} stayed in Downloads because {apps} {verb} open with {them} in {lists}. Close {apps} and tidy again."
 
 
+def unplugged_sentence(paths: list[str]) -> str:
+    """Why an Undo is waiting: the drives (or shares) these files are on, and what to do, or ""."""
+    if not paths:
+        return ""
+    drives: list[str] = []
+    for path in paths:
+        drive = PureWindowsPath(path).drive
+        if drive and drive.lower() not in {d.lower() for d in drives}:
+            drives.append(drive)
+    n = len(paths)
+    several = len(drives) > 1
+    named = (", ".join(drives[:-1]) + f" and {drives[-1]}") if several else "".join(drives)
+    where = "on drives that aren't connected" if several else "on a drive that isn't connected"
+    return (
+        f"{n} file{'s are' if n != 1 else ' is'} {where}{f' ({named})' if named else ''}. "
+        f"{'Connect them' if several else 'Plug it in'}, then undo again from Activity."
+    )
+
+
+def not_recycled_sentence(n: int) -> str:
+    """What happened to files Windows would not recycle, or ""."""
+    if n <= 0:
+        return ""
+    stayed = f"{n} files stayed where they are" if n != 1 else "1 file stayed where it is"
+    return f"{stayed}: Windows could not move {'them' if n != 1 else 'it'} to the Recycle Bin."
+
+
 def day_label(when: float, now: float | None = None) -> str:
     """'Today', 'Yesterday', 'Monday' within a week, else 'Nov 30' (or 'Nov 30, 2025')."""
     import datetime as _dt
@@ -211,4 +224,14 @@ def time_label(when: float) -> str:
     return f"{t.hour % 12 or 12}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'}"
 
 
-__all__ = ["RecentChange", "RestoreRow", "day_label", "describe_batch", "headline", "moved_sentence", "time_label"]
+__all__ = [
+    "RecentChange",
+    "RestoreRow",
+    "day_label",
+    "describe_batch",
+    "headline",
+    "moved_sentence",
+    "not_recycled_sentence",
+    "time_label",
+    "unplugged_sentence",
+]

@@ -105,6 +105,8 @@ _TESTER_WORDS = {
     "senpai": "senpai",
     "let it snow": "snow",
     "abracadabra": "wizard",
+    "sorty": "party",
+    "party": "party",
 }
 
 

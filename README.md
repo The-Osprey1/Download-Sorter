@@ -302,7 +302,7 @@ DownloadSorter-cli.exe --explain "benchy_plate1.3mf" --url "https://makerworld.c
 3. **Your rules**, top to bottom, including rules that match the website a file came from (Windows records it on each download).
 4. **Its file type**, from the built-in list of extensions; otherwise `Other`, or it stays in Downloads, as you chose.
 
-Before a file moves, an exact copy goes to `_Duplicates`, a different file with the same name gets `(2)` added, and the move is written to the history first so Undo always works.
+Before a file moves, an exact copy goes to `Duplicates`, a different file with the same name gets `(2)` added, and the move is written to the history first so Undo always works.
 
 ### Where things are kept
 

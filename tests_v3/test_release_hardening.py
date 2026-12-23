@@ -139,13 +139,6 @@ def test_p0_1_update_config_joins_observer_outside_lock(probe_service: SorterSer
     assert Path("in-flight.pdf") in probe_service._pending
 
 
-def test_p0_1_restart_observer_joins_outside_lock(probe_service: SorterService) -> None:
-    old = _ProbeObserver.instances[0]
-    probe_service._restart_observer()
-    assert old.stopped and old.enqueue_got_through is True
-    assert probe_service._observer is _ProbeObserver.instances[1]
-
-
 def test_p0_1_reload_config_and_stop_join_outside_lock(probe_service: SorterService, tmp_path: Path) -> None:
     old = _ProbeObserver.instances[0]
     save_config(_config_for(probe_service, tmp_path / "DownloadsB"), probe_service.paths)
@@ -190,7 +183,6 @@ def test_p0_3_pending_intent_is_invisible_until_completed(tmp_path: Path) -> Non
     assert _status(db, move_id) == "PENDING"
     assert db.list_active_moves() == []
     assert db.get_batch_moves() == []
-    assert db.list_batches() == []
     assert db.stats()["total_moves"] == 0
 
     final = tmp_path / "Docs" / "a (2).pdf"
@@ -939,30 +931,31 @@ def test_p0_2_main_window_refresh_collects_off_thread(
 
     svc = _service(app_paths, tutorial_completed=True)
     win = MainWindow(svc)  # built synchronously (pytest mode)
-    assert win.tbl_sim.rowCount() == 0
+    assert win.tbl_activity.rowCount() == 0
 
     dl = app_paths.downloads_dir
     assert dl is not None
     (dl / "report.pdf").write_bytes(b"pdf")
+    assert len(svc.scan_top_level_now()["moved"]) == 1
     main_thread = threading.get_ident()
     collector_threads: list[int] = []
-    real_simulate = svc.simulate_top_level
+    real_held = svc.list_held_3mf
 
-    def spying_simulate(*a, **k):  # noqa: ANN002, ANN003
+    def spying_held(*a, **k):  # noqa: ANN002, ANN003
         collector_threads.append(threading.get_ident())
-        return real_simulate(*a, **k)
+        return real_held(*a, **k)
 
-    monkeypatch.setattr(svc, "simulate_top_level", spying_simulate)
+    monkeypatch.setattr(svc, "list_held_3mf", spying_held)
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)  # behave like the real app
 
     after: list[int] = []
-    win.refresh_all(then=lambda: after.append(win.tbl_sim.rowCount()))
+    win.refresh_all(then=lambda: after.append(win.tbl_activity.rowCount()))
     win.refresh_all()  # a second request while one is in flight is coalesced
     assert after == [], "refresh_all must return before the disk work is done"
 
     assert _pump(v3_qapp, lambda: bool(after))
     assert after == [1], "callback must run after the fresh rows are on screen"
-    assert win.tbl_sim.item(0, 0).text() == "report.pdf"
+    assert win.tbl_activity.item(0, 1).text() == "report.pdf"
     assert collector_threads and all(t != main_thread for t in collector_threads)
     assert _pump(v3_qapp, lambda: not win._refresh_running)
     win.close()

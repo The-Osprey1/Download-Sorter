@@ -60,18 +60,10 @@ def test_everyday_packs_leave_unrelated_files_alone() -> None:
         assert evaluate(FileCandidate(name), cfg).match_type != "rule", name
 
 
-def test_return_to_defaults_uses_new_install_defaults(service_instance) -> None:
-    cfg = service_instance.config
-    cfg.apply_template("school")
-    service_instance.update_config(cfg)
-    service_instance.reset_to_defaults_and_shift(shift_files=False)
-    assert service_instance.config.rules == []
-
-
 def test_welcome_offers_every_pack_and_reports_the_ticked_ones(app_paths: AppPaths, v3_qapp) -> None:
     from download_sorter.ui.main_window import WalkthroughDialog
 
-    dlg = WalkthroughDialog(Path(app_paths.downloads_dir), 7)
+    dlg = WalkthroughDialog(Path(app_paths.downloads_dir))
     assert set(dlg.pack_boxes) == set(STARTER_PACK_LABELS)
     assert dlg.selected_packs() == []
     dlg.pack_boxes["finance"].setChecked(True)
@@ -83,7 +75,7 @@ def test_welcome_offers_every_pack_and_reports_the_ticked_ones(app_paths: AppPat
 def test_welcome_second_step_is_about_packs_not_3d_printing(app_paths: AppPaths, v3_qapp) -> None:
     from download_sorter.ui.main_window import WalkthroughDialog
 
-    dlg = WalkthroughDialog(Path(app_paths.downloads_dir), 7)
+    dlg = WalkthroughDialog(Path(app_paths.downloads_dir))
     dlg._on_next_clicked()
     assert ".3mf" not in dlg.lbl_banner_title.text().lower()
     assert "slicer" not in dlg.lbl_banner_title.text().lower()
@@ -109,13 +101,13 @@ def test_finishing_the_welcome_adds_the_chosen_packs(
     win.close()
 
 
-def test_rules_page_menu_lists_every_pack(service_instance, v3_qapp) -> None:
-    from download_sorter.ui.main_window import MainWindow
+def test_the_guide_adds_the_packs_you_tick(service_instance, v3_qapp, monkeypatch) -> None:
+    from download_sorter.ui import main_window as mw
 
-    win = MainWindow(service_instance)
-    actions = {a.data(): a for a in win.menu_rule_packs.actions()}
-    assert set(actions) == set(STARTER_PACK_LABELS)
-    actions["finance"].trigger()
+    win = mw.MainWindow(service_instance)
+    monkeypatch.setattr(mw.WalkthroughDialog, "exec", lambda self: 0)
+    monkeypatch.setattr(mw.WalkthroughDialog, "selected_packs", lambda self: ["finance"])
+    win.open_walkthrough()  # Settings › Show the guide, or the Downloads menu
     assert [r.name for r in service_instance.config.rules] == [r.name for r in STARTER_TEMPLATES["finance"]]
     win.close()
 

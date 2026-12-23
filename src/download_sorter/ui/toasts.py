@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.appearance import qcolor
 from download_sorter.ui.motion import animations_enabled
 
@@ -403,7 +404,6 @@ class ToastNotification(QFrame):
 
         self._kind = kind
         self._accent = qcolor(accent_hex)
-        self._badge_label = badge_label
 
         self.setObjectName("SideRibbon")
         # NOTE: Omit Qt.WindowType.WindowDoesNotAcceptFocus on Windows because it causes
@@ -626,6 +626,7 @@ class ToastNotification(QFrame):
         start = QPoint(target.x() + 140, target.y())
         self.move(start)
         self.setWindowOpacity(0.0)
+        name_controls_for_screen_readers(self)
         self.show()
         self.raise_()
 

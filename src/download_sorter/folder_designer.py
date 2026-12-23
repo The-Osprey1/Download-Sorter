@@ -122,7 +122,11 @@ def find_node(arch: FolderArchitecture, path: str) -> ArchNode | None:
     target = norm_path(path).lower()
     if not target:
         return None
+    name = target.rpartition("\\")[2]
     for node in arch.nodes:
+        # Working out a whole path is slow, so do it only for folders with the right name.
+        if not norm_path(node.name).lower().endswith(name):
+            continue
         if norm_path(arch.node_relative_path(node.id)).lower() == target:
             return node
     return None

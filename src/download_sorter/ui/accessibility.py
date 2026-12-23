@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QWidget
 
 _SPACES_RE = re.compile(r"\s+")
@@ -54,17 +53,20 @@ def name_controls_for_screen_readers(root: QWidget) -> int:
     return named
 
 
-class _NameOnShow(QObject):
-    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt's name
-        if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
-            name_controls_for_screen_readers(obj)
-        return False
-
-
 def install_screen_reader_names(app: QApplication) -> None:
-    """Name the controls of every window as it opens (dialogs, ribbons, the file pill)."""
+    """Name the controls of every window as it comes to the front (dialogs, menus, guides).
+
+    Windows that never take the keyboard, like the alerts and the file pill, call
+    ``name_controls_for_screen_readers`` themselves. This follows the active window
+    instead of filtering the app's events, which would run for every event there is.
+    """
     if getattr(app, _FILTER_ATTR, None) is not None:
         return
-    watcher = _NameOnShow(app)
-    app.installEventFilter(watcher)
-    setattr(app, _FILTER_ATTR, watcher)
+
+    def _name_front_window() -> None:
+        window = QApplication.activeWindow() or QApplication.activeModalWidget()
+        if window is not None:
+            name_controls_for_screen_readers(window)
+
+    app.focusWindowChanged.connect(_name_front_window)
+    setattr(app, _FILTER_ATTR, _name_front_window)

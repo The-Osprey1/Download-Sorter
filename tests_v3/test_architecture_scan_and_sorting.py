@@ -8,11 +8,7 @@ import zipfile
 from download_sorter.architecture import (
     ArchNode,
     FolderArchitecture,
-    delete_architecture_snapshot,
-    list_architecture_snapshots,
-    load_architecture_snapshot,
     merge_architectures,
-    save_architecture_snapshot,
     scan_folder_architecture,
 )
 from download_sorter.config import Config, Rule
@@ -23,7 +19,6 @@ from download_sorter.router import (
     evaluate,
     rule_specificity_score,
     sniff_magic_extension,
-    sort_rules_by_specificity,
 )
 
 
@@ -128,8 +123,6 @@ def test_rule_specificity_sorting_and_exif_tokens(app_paths: AppPaths) -> None:
         keywords=["invoice"],
         extensions=[".pdf"],
     )
-    ordered = sort_rules_by_specificity([broad, medium, narrow])
-    assert [r.id for r in ordered] == ["r3", "r2", "r1"]
     assert rule_specificity_score(narrow) > rule_specificity_score(medium) > rule_specificity_score(broad)
 
     # EXIF date token parsing from JPEG header bytes
@@ -141,27 +134,8 @@ def test_rule_specificity_sorting_and_exif_tokens(app_paths: AppPaths) -> None:
     assert expanded == "Images/2024/07"
 
 
-def test_architecture_snapshots_and_borrowed_rule_features(app_paths: AppPaths) -> None:
-    # 1. Folder Architecture Snapshots save/list/load/delete
-    arch = FolderArchitecture(
-        tier_count=2,
-        nodes=[
-            ArchNode(id="n1", name="Work", tier=1, kind="doc"),
-            ArchNode(id="n2", name="Invoices", tier=2, parent_id="n1", extensions=[".pdf"]),
-        ],
-    )
-    snap = save_architecture_snapshot(arch, "Work Setup", app_paths.data_dir, note="Before cleanup")
-    listed = list_architecture_snapshots(app_paths.data_dir)
-    assert len(listed) == 1
-    assert listed[0]["name"] == "Work Setup"
-
-    restored = load_architecture_snapshot(snap["id"], app_paths.data_dir)
-    assert restored is not None
-    assert [n.name for n in restored.nodes] == ["Work", "Invoices"]
-    assert delete_architecture_snapshot(snap["id"], app_paths.data_dir) is True
-    assert list_architecture_snapshots(app_paths.data_dir) == []
-
-    # 2. Exclude keywords, regex named capture groups, ALL match_mode, size/age bounds & rename template
+def test_borrowed_rule_features(app_paths: AppPaths) -> None:
+    # Exclude keywords, regex named capture groups, ALL match_mode, size/age bounds & rename template
     cfg = Config.with_starter_defaults()
     cfg.rules.insert(
         0,
@@ -221,16 +195,10 @@ def test_emblems_and_token_chip_bar_render_cleanly(v3_qapp) -> None:  # noqa: AN
     from PySide6.QtWidgets import QLineEdit
     from download_sorter.ui.emblems import (
         DetoxEmblemWidget,
-        FolderScanRadarWidget,
-        SnapshotEmblemWidget,
         TokenChipBar,
     )
 
-    for w in (
-        FolderScanRadarWidget(size=56, scanning=True),
-        SnapshotEmblemWidget(size=48),
-        DetoxEmblemWidget(size=48, active=True),
-    ):
+    for w in (DetoxEmblemWidget(size=48, active=True),):
         w.resize(w.sizeHint())
         pm = w.grab()
         assert not pm.isNull()

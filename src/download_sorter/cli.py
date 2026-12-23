@@ -1,4 +1,4 @@
-"""CLI entry point for Download Sorter v3 (--status, --explain, --simulate, --sort-now, --undo, --home, --tray, --quit)."""
+"""CLI entry point for Download Sorter (--status, --explain, --simulate, --sort-now, --undo, --home, --tray, --quit)."""
 
 from __future__ import annotations
 
@@ -114,7 +114,7 @@ def _print_status(paths: AppPaths, ipc_name: str = DEFAULT_IPC_NAME) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="download-sorter-v3", description="Download Sorter v3.0 CLI")
+    parser = argparse.ArgumentParser(prog="DownloadSorter-cli", description="Download Sorter command line")
     parser.add_argument("--version", "-v", action="store_true", help="Print version and exit")
     parser.add_argument("--status", action="store_true", help="Show configuration and DB status")
     parser.add_argument("--explain", metavar="FILENAME", help="Trace why a filename routes to its destination")
@@ -136,7 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Open the app and start the one-click Chrome extension setup",
     )
-    parser.add_argument("--quit", action="store_true", help="Stop running Download Sorter v3 process")
+    parser.add_argument("--quit", action="store_true", help="Stop the running Download Sorter")
     parser.add_argument("--data-dir", type=Path, help="Override state directory")
     parser.add_argument("--watch-dir", type=Path, help="Override watched Downloads directory")
     parser.add_argument("folder", nargs="?", type=Path, help="Optional folder to sort once via Explorer context menu")

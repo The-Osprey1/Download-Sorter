@@ -33,6 +33,7 @@ import random
 from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QWidget
+import shiboken6
 
 from download_sorter.ui.logo import LOGO_INK, LOGO_MINT, draw_arrow, draw_folder
 from download_sorter.ui.motion import SortyMascotWidget, animations_enabled, sorty_skin
@@ -1139,18 +1140,37 @@ class SortyStageOverlay(QWidget):
 
 
 class KonamiWatcher(QObject):
-    """Watches key presses in one window for ↑ ↑ ↓ ↓ ← → ← → B A. Never eats a key."""
+    """Watches key presses in one window for ↑ ↑ ↓ ↓ ← → ← → B A. Never eats a key.
+
+    It listens to the window and to the control that has the keyboard, and to nothing
+    else: a filter on the whole app would run for every event of every control.
+    """
 
     matched = Signal()
 
     def __init__(self, window: QWidget) -> None:
         super().__init__(window)
         self._window = window
+        self._focused: QWidget | None = None
         self._pos = 0
         self._last: tuple[int, int] | None = None
+        window.installEventFilter(self)
         app = QApplication.instance()
         if app is not None:
-            app.installEventFilter(self)
+            app.focusChanged.connect(self._follow_focus)
+            self._follow_focus()
+
+    def _follow_focus(self) -> None:
+        """Listen to the control the keyboard moved to, and stop listening to the last one."""
+        if not shiboken6.isValid(self) or not shiboken6.isValid(self._window):
+            return
+        if self._focused is not None and shiboken6.isValid(self._focused):
+            self._focused.removeEventFilter(self)
+        self._focused = None
+        now = QApplication.focusWidget()
+        if now is not None and now is not self._window and now.window() is self._window:
+            now.installEventFilter(self)
+            self._focused = now
 
     def feed(self, key: int) -> bool:
         """Advance with one key. Returns True when the whole code was just typed."""

@@ -120,12 +120,12 @@ def test_settings_page_adds_and_removes_extra_folders(service_instance, v3_qapp,
     from download_sorter.ui.main_window import MainWindow
 
     win = MainWindow(service_instance)
-    assert win.list_extra_folders.count() == 0
-    win._add_extra_folder(str(desktop))
-    win._save_settings_form()
+    assert win.settings.list_extra_folders.count() == 0
+    win.settings._add_extra_folder(str(desktop))
+    win.settings._save_settings_form()
     assert service_instance.config.extra_watch_folders == [str(desktop)]
-    win.list_extra_folders.setCurrentRow(0)
-    win._remove_extra_folder()
-    win._save_settings_form()
+    win.settings.list_extra_folders.setCurrentRow(0)
+    win.settings._remove_extra_folder()
+    win.settings._save_settings_form()
     assert service_instance.config.extra_watch_folders == []
     win.close()

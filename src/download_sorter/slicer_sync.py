@@ -320,6 +320,34 @@ class _Sync:
             logging.exception("Could not queue a slicer recent-projects update")
             return False
 
+    def note_folder_move(self, old_dir: str | Path, new_dir: str | Path) -> int:
+        """``note_move`` for every listed file inside a folder that moved in one step.
+
+        Only the slicers' own (short) lists are read, never the folder, so the cost
+        does not grow with what is in it. Returns how many files were queued."""
+        prefix = _norm(old_dir).rstrip("\\/")
+        if not prefix:
+            return 0
+        try:
+            with self._lock:
+                named = {entry["new"] for entry in self._pending}  # moved, but not written to a list yet
+                for _app, conf in self._installed():
+                    cfg = read_config(conf)
+                    recent = cfg.data.get("recent_projects") if cfg is not None else None
+                    if isinstance(recent, dict):
+                        named.update(v for v in recent.values() if isinstance(v, str))
+            inside: dict[str, Path] = {}
+            for text in sorted(named):
+                norm = _norm(text)
+                if norm.startswith((prefix + "\\", prefix + "/")):
+                    # The part after the folder keeps the letter case the list has.
+                    tail = os.path.normpath(text.strip())[len(prefix) :].strip("\\/")
+                    inside.setdefault(norm, Path(new_dir, *re.split(r"[\\/]", tail)))
+            return sum(1 for old, new in inside.items() if self.note_move(old, new))
+        except Exception:  # noqa: BLE001 - must never break a move
+            logging.exception("Could not queue slicer recent-projects updates for a folder")
+            return 0
+
     def has_pending(self) -> bool:
         with self._lock:
             return bool(self._pending)
@@ -378,6 +406,7 @@ _SYNC = _Sync()
 configure = _SYNC.configure
 reset = _SYNC.reset
 note_move = _SYNC.note_move
+note_folder_move = _SYNC.note_folder_move
 flush = _SYNC.flush
 has_pending = _SYNC.has_pending
 pending = _SYNC.pending

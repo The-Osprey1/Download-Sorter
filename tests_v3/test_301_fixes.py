@@ -251,7 +251,6 @@ def test_the_window_fits_and_no_button_is_cut_off(window, width: int, height: in
 def test_a_narrow_window_keeps_the_sorting_switch_and_drops_its_words(window) -> None:  # noqa: ANN001
     _resize(window, 1400, 900)
     assert window.lbl_sorting.isVisible() and window.switch_sorting.isVisible()
-    assert not window.lbl_status_badge.isVisible()
     _resize(window, 900, 560)
     assert not window.lbl_sorting.isVisible() and window.switch_sorting.isVisible()
     assert window.switch_sorting.accessibleName()
@@ -269,19 +268,19 @@ def test_the_toolbar_names_the_folder_and_keeps_the_path_in_its_tooltip(window) 
 
 def test_settings_shows_the_folder_as_a_path_and_saves_it_portably(window) -> None:  # noqa: ANN001
     window.service.config.watch_folder = r"${USERPROFILE}\Downloads"
-    window._refresh_settings_fields()
-    assert window.edit_watch_folder.text() == str(HOME / "Downloads")
-    window._save_settings_form()
+    window.settings._refresh_settings_fields()
+    assert window.settings.edit_watch_folder.text() == str(HOME / "Downloads")
+    window.settings._save_settings_form()
     assert window.service.config.watch_folder == r"${USERPROFILE}\Downloads"
 
 
 def test_settings_refuses_an_unusable_hotkey_and_says_so(window) -> None:  # noqa: ANN001
-    window.edit_qs_hotkey.setText("Q")
-    window._save_settings_form()
+    window.settings.edit_qs_hotkey.setText("Q")
+    window.settings._save_settings_form()
     assert window.service.config.quick_switcher_hotkey == "Ctrl+G"
-    assert window.edit_qs_hotkey.text() == "Ctrl+G"
+    assert window.settings.edit_qs_hotkey.text() == "Ctrl+G"
     assert "can't be used" in window.banner._text.text()
 
-    window.edit_qs_hotkey.setText("alt + f2")
-    window._save_settings_form()
+    window.settings.edit_qs_hotkey.setText("alt + f2")
+    window.settings._save_settings_form()
     assert window.service.config.quick_switcher_hotkey == "Alt+F2"

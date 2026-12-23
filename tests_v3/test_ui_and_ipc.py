@@ -14,7 +14,7 @@ from download_sorter.ui.main_window import MainWindow
 from download_sorter.ui.toasts import ToastManager
 
 
-def test_main_window_live_tester_templates_and_simulator(v3_qapp, app_paths: AppPaths) -> None:
+def test_templates_explain_and_simulate_without_moving(v3_qapp, app_paths: AppPaths) -> None:
     cfg = Config(rules=[], settle_seconds=0.0)
     save_config(cfg, app_paths)
 
@@ -26,18 +26,19 @@ def test_main_window_live_tester_templates_and_simulator(v3_qapp, app_paths: App
     svc = SorterService(app_paths)
     win = MainWindow(svc)
 
-    # Apply School template via UI action
-    win._apply_template("school")
+    # Apply the School template
+    cfg = svc.config
+    assert cfg.apply_template("school")
+    win._commit_config(cfg)
     assert any(r.name == "School coursework" for r in svc.config.rules)
 
-    # Live "Why" tester reacts immediately to text input
-    win.edit_test_name.setText("Capacitance_Lab_Report.pdf")
-    assert "Documents\\School" in win.lbl_test_result.text()
-    assert win.list_test_trace.count() >= 2
+    # "Why" explains where a name goes, step by step
+    decision = svc.explain("Capacitance_Lab_Report.pdf", "")
+    assert "Documents\\School" in str(decision.relative_dest)
+    assert len(decision.trace) >= 2
 
-    # Read-only simulation previews move without moving file on disk
-    win._run_simulation()
-    assert win.tbl_sim.rowCount() == 1
+    # Read-only simulation previews the move without moving the file on disk
+    assert len(svc.simulate_top_level()) == 1
     assert sample.exists()
 
     # In-process toast creation
@@ -117,8 +118,8 @@ def test_main_entry_version_and_held_3mf_ui_and_folder_cli(
 ) -> None:
     import main as root_main
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     assert root_main.main(["--version"]) == 0
     assert f"Download Sorter {about.__version__}" in capsys.readouterr().out
@@ -136,15 +137,14 @@ def test_main_entry_version_and_held_3mf_ui_and_folder_cli(
 
     svc = SorterService(app_paths)
     win = MainWindow(svc)
-    assert win.btn_file_held.isEnabled()
-    assert "(1)" in win.btn_file_held.text()
-    assert win.chk_hold_3mf.isChecked()
-    assert win.spin_hold_days.value() == 7
+    assert win._held_count == 1
+    assert win.settings.chk_hold_3mf.isChecked()
+    assert win.settings.spin_hold_days.value() == 7
 
     win._on_file_held_now()
     assert not held_file.exists()
     assert (dl / "3D Models" / "3MF" / "print_part.3mf").exists()
-    assert not win.btn_file_held.isEnabled()
+    assert win._held_count == 0
 
     # Explorer positional folder argument sorts target folder even when main config is paused
     cfg.paused = True
@@ -166,8 +166,8 @@ def test_autosort_toggle_banner_and_animations(
 ) -> None:
     from download_sorter.ui.motion import AnimatedBanner, fade_in, flash_rows
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     cfg = Config.with_starter_defaults()
     cfg.paused = True
@@ -176,12 +176,11 @@ def test_autosort_toggle_banner_and_animations(
     svc = SorterService(app_paths)
     win = MainWindow(svc)
     assert not win.switch_sorting.isChecked() and win.lbl_sorting.text() == "Sorting paused"
-    assert "Turn Auto-Sort ON" in win.btn_home_autosort.text()
-    assert not win.chk_auto_sort.isChecked()
+    assert not win.settings.chk_auto_sort.isChecked()
 
     win._toggle_pause()
     assert not svc.paused
-    assert win.chk_auto_sort.isChecked()
+    assert win.settings.chk_auto_sort.isChecked()
     assert win.switch_sorting.isChecked() and win.lbl_sorting.text() == "Sorting on"
     assert "Sorting is on" in win.banner.text()
     # The toolbar switch pauses and resumes too.
@@ -190,21 +189,21 @@ def test_autosort_toggle_banner_and_animations(
     win.switch_sorting.setChecked(True)
     assert not svc.paused
 
-    win.chk_auto_sort.setChecked(False)
-    win._save_settings_form()
+    win.settings.chk_auto_sort.setChecked(False)
+    win.settings._save_settings_form()
     assert svc.paused
-    assert "Turn Auto-Sort ON" in win.btn_home_autosort.text()
+    assert not win.switch_sorting.isChecked()
 
     banner = AnimatedBanner(win)
     banner.show_message("Sorted 2 files.", kind="success")
     assert banner.text() == "Sorted 2 files."
-    fade_in(win.lbl_test_result, duration=50)
-    flash_rows(win.tbl_sim, [], duration=50)
+    fade_in(win.lbl_footer, duration=50)
+    flash_rows(win.tbl_activity, [], duration=50)
     v3_qapp.processEvents()
     win.close()
 
 
-def test_first_run_walkthrough_hides_instructions_and_persists(
+def test_first_run_walkthrough_persists(
     v3_qapp,
     app_paths: AppPaths,
     monkeypatch,
@@ -212,8 +211,8 @@ def test_first_run_walkthrough_hides_instructions_and_persists(
     from download_sorter.config import load_config
     from download_sorter.ui.main_window import WalkthroughDialog
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     cfg = Config.with_starter_defaults()
     cfg.tutorial_completed = False
@@ -221,10 +220,9 @@ def test_first_run_walkthrough_hides_instructions_and_persists(
 
     svc = SorterService(app_paths)
     win = MainWindow(svc)
-    assert win.instructions_widget.isHidden() is False
 
     # Exercise the 3-step frameless WalkthroughDialog navigation
-    dlg = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    dlg = WalkthroughDialog(svc.watch_root, win)
     assert dlg.pages.currentIndex() == 0
     assert dlg._dots[0].property("active") == "true"
     dlg._on_next_clicked()
@@ -235,18 +233,15 @@ def test_first_run_walkthrough_hides_instructions_and_persists(
     assert "Finish" in dlg.btn_next.text()
     dlg.close()
 
-    # Completing the walkthrough persists tutorial_completed and hides instructions
+    # Completing the walkthrough persists tutorial_completed
     win.complete_walkthrough()
     assert svc.config.tutorial_completed is True
     assert load_config(app_paths).tutorial_completed is True
-    assert win.instructions_widget.isHidden() is True
     win.close()
 
-    # Reopening the window loads persisted state and keeps instructions hidden
+    # Reopening the window loads the saved state
     svc2 = SorterService(app_paths)
-    win2 = MainWindow(svc2)
-    assert win2.instructions_widget.isHidden() is True
-    win2.close()
+    assert svc2.config.tutorial_completed is True
 
 
 def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
@@ -259,11 +254,10 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
         SortyMascotWidget,
         WalkthroughDiagramCanvas,
         make_vector_icon,
-        slide_toggle,
     )
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     # Vector icons render cleanly for ribbon and tab icons
     for icon_name in ("home", "rules", "settings", "bolt", "undo", "folder", "cube", "pause", "play", "help", "check"):
@@ -302,7 +296,6 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
     win = MainWindow(svc)
     assert isinstance(win.header_mascot, SortyMascotWidget)
     assert win.header_mascot.pose == "smart"
-    assert not win.btn_sort_now.icon().isNull()
     assert not win.tabs.tabIcon(0).isNull()
 
     # Pausing transitions header mascot to sleeping
@@ -312,7 +305,7 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
     assert win.header_mascot.pose == "smart"
 
     # Walkthrough modal wires mascot poses, Sorty speech bubble, and animated arrow stage
-    dlg = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    dlg = WalkthroughDialog(svc.watch_root, win)
     assert isinstance(dlg.mascot_widget, SortyMascotWidget)
     assert isinstance(dlg.stage_canvas, WalkthroughDiagramCanvas)
     assert "Sorty" in dlg.lbl_mascot_speech.text()
@@ -328,8 +321,6 @@ def test_sorty_mascot_ribbon_icons_and_show_and_tell_canvas(
     assert dlg.stage_canvas.step == 2
     dlg.close()
 
-    slide_toggle(win.instructions_widget, False, animate=False)
-    assert win.instructions_widget.isHidden() is True
     win.close()
 
 
@@ -412,8 +403,8 @@ def test_sorty_click_tips_and_cute_animation(
     from download_sorter.ui.main_window import WalkthroughDialog
     from download_sorter.ui.motion import SortyMascotWidget
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     assert len(SortyMascotWidget.SORTY_TIPS) >= 5
     cfg = Config.with_starter_defaults()
@@ -439,7 +430,7 @@ def test_sorty_click_tips_and_cute_animation(
     assert not px.isNull() and px.width() == 54
 
     # Walkthrough mascot click also updates Sorty speech label
-    dlg = WalkthroughDialog(svc.watch_root, svc.config.hold_3mf_days, win)
+    dlg = WalkthroughDialog(svc.watch_root, win)
     wt_tip = dlg.mascot_widget.trigger_cute_tip()
     assert wt_tip in dlg.lbl_mascot_speech.text()
     dlg.close()
@@ -457,8 +448,8 @@ def test_upgrade_carry_over_and_export_setup(
     from download_sorter.config import carry_over_setup, export_setup_file
     from download_sorter.ui.main_window import UpgradeCarryOverDialog
 
-    monkeypatch.setattr("download_sorter.ui.main_window.is_startup_enabled", lambda: False)
-    monkeypatch.setattr("download_sorter.ui.main_window.is_context_menu_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_startup_enabled", lambda: False)
+    monkeypatch.setattr("download_sorter.ui.settings_tab.is_context_menu_enabled", lambda: False)
 
     legacy_path = tmp_path / "v2_config.json"
     legacy_payload = {
@@ -539,11 +530,11 @@ def test_ribbon_timer_setting_and_close_bug_fix(v3_qapp, app_paths: AppPaths) ->
     v3_qapp.processEvents()
 
     # Settings exposes Ribbon Timer setting, persists it, and applies it to ribbons
-    win.spin_ribbon_timeout.setValue(4.0)
-    win._save_settings_form()
+    win.settings.spin_ribbon_timeout.setValue(4.0)
+    win.settings._save_settings_form()
     assert svc.config.ribbon_timeout_seconds == 4.0
 
-    win._on_preview_ribbon()
+    win.settings._on_preview_ribbon()
     v3_qapp.processEvents()
     active = list(win._preview_toast_mgr._active)
     assert len(active) == 1
@@ -559,10 +550,10 @@ def test_ribbon_timer_setting_and_close_bug_fix(v3_qapp, app_paths: AppPaths) ->
     assert toast not in win._preview_toast_mgr._active
 
     # Preview again and test Close Ribbons button
-    win._on_preview_ribbon()
+    win.settings._on_preview_ribbon()
     v3_qapp.processEvents()
     assert len(win._preview_toast_mgr._active) == 1
-    win.btn_close_ribbons.click()
+    win.settings.btn_close_ribbons.click()
     v3_qapp.processEvents()
     assert len(win._preview_toast_mgr._active) == 0
 
@@ -587,12 +578,11 @@ def test_sorty_party_easter_egg(v3_qapp, app_paths: AppPaths) -> None:
     win.show()
     v3_qapp.processEvents()
 
-    # Method 1: Secret keyword in Custom Rules Live Tester
-    win.edit_test_name.setText("sorty")
+    # Method 1: the secret word typed in the Folders search
+    win.folders_tab.tester.setText("sorty")
     v3_qapp.processEvents()
     assert win.header_mascot._party_mode is True
     assert win._confetti.isVisible()
-    assert "EASTER EGG" in win.lbl_test_result.text()
     assert "Secret found" in win.banner.text()
     assert "New look unlocked: Party King" in win.banner.text()
     assert svc.config.found_eggs == ["party"]

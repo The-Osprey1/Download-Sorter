@@ -159,10 +159,10 @@ def test_the_place_page_shows_the_sentence_and_stopping_keeps_the_folder(
 def test_settings_has_the_inbox_switch_off_by_default(app_paths, v3_qapp) -> None:  # noqa: ANN001
     win, svc = _window(app_paths, v3_qapp)
     try:
-        assert win.chk_inbox.isChecked() is False
-        assert win.spin_inbox_days.value() == 30
-        win.spin_inbox_days.setValue(14)
-        win.chk_inbox.click()
+        assert win.settings.chk_inbox.isChecked() is False
+        assert win.settings.spin_inbox_days.value() == 30
+        win.settings.spin_inbox_days.setValue(14)
+        win.settings.chk_inbox.click()
         _settle(v3_qapp)
         assert svc.config.inbox_enabled is True
         assert svc.config.inbox_days == 14

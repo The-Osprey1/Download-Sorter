@@ -139,7 +139,7 @@ def test_accept_keyword_rule_suggestion_and_no_folder_guessing(
         assert dec.match_type == "fallback"
         assert not any("Finance" in step.detail for step in dec.trace)
 
-        # 2. MainWindow._accept_rule_suggestion pre-fills keyword rule from learned suggestion
+        # 2. Accepting a learned suggestion pre-fills keyword rule from learned suggestion
         win = MainWindow(svc)
         try:
             win.show()
@@ -170,7 +170,7 @@ def test_accept_keyword_rule_suggestion_and_no_folder_guessing(
                 return QDialog.DialogCode.Accepted
 
             monkeypatch.setattr(RuleEditorDialog, "exec", _fake_exec)
-            win._accept_rule_suggestion()
+            win._on_flow_action("accept_suggestion", "")
             assert captured["name"] == "Files with 'receipt'"
             assert captured["keywords"] == ["receipt"]
             assert captured["destination"] == r"Finance\Receipts"
@@ -206,11 +206,10 @@ def test_fade_in_detaches_opacity_effect_and_version_badges_visible(
         v3_qapp.processEvents()
         expected_v = f"v{about.__version__}"
         assert expected_v in win.windowTitle()
-        assert win.lbl_version_badge.text() == expected_v
-        assert win.lbl_footer_version.text() == expected_v
+        assert win.settings.lbl_footer_version.text() == expected_v
         # The version shows once, in Settings › Backup and updates, not in the toolbar.
-        assert not win.lbl_version_badge.isVisibleTo(win)
-        assert win._settings_tab.isAncestorOf(win.lbl_footer_version)
+        assert not hasattr(win, "lbl_version_badge")
+        assert win._settings_tab.isAncestorOf(win.settings.lbl_footer_version)
     finally:
         win.close()
         svc.stop(timeout=1.0)

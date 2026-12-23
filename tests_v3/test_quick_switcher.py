@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 from download_sorter.config import Config, import_v2_config, load_config, save_config
 from download_sorter.paths import AppPaths
 from download_sorter.quick_switcher import (
+    consume_items,
     IDCANCEL,
     WM_COMMAND,
     QuickSwitcherMonitor,
@@ -31,11 +33,9 @@ from download_sorter.quick_switcher import (
     get_recent_file,
     inject_file_into_dialog,
     inject_files_into_dialog,
-    invalidate_recent_file,
     is_file_dialog,
     plan_injection,
     prune_stages,
-    read_clipboard_files,
     record_recent_file,
     stage_batch,
     window_is_elevated,
@@ -43,6 +43,44 @@ from download_sorter.quick_switcher import (
 from tests_v3.mock_win32 import FakeWin32Desktop
 from download_sorter.service import SorterService
 from download_sorter.ui.quick_switcher_pill import QuickSwitcherPill
+
+
+_CF_HDROP = 15
+
+
+def _read_clipboard_files() -> list[str]:
+    """Read the file paths on the clipboard (CF_HDROP), to check a copy round trip."""
+    if sys.platform != "win32":
+        return []
+    u32 = ctypes.windll.user32
+    s32 = ctypes.windll.shell32
+
+    u32.OpenClipboard.restype = wintypes.BOOL
+    u32.OpenClipboard.argtypes = [wintypes.HWND]
+    u32.CloseClipboard.restype = wintypes.BOOL
+    u32.CloseClipboard.argtypes = []
+    u32.GetClipboardData.restype = wintypes.HANDLE
+    u32.GetClipboardData.argtypes = [wintypes.UINT]
+
+    s32.DragQueryFileW.restype = wintypes.UINT
+    s32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+
+    if not u32.OpenClipboard(None):
+        return []
+    try:
+        hdrop = u32.GetClipboardData(_CF_HDROP)
+        if not hdrop:
+            return []
+        count = s32.DragQueryFileW(hdrop, 0xFFFFFFFF, None, 0)
+        out = []
+        for i in range(count):
+            length = s32.DragQueryFileW(hdrop, i, None, 0)
+            buf = ctypes.create_unicode_buffer(length + 1)
+            s32.DragQueryFileW(hdrop, i, buf, length + 1)
+            out.append(buf.value)
+        return out
+    finally:
+        u32.CloseClipboard()
 
 
 # ---------------------------------------------------------------------------
@@ -131,14 +169,14 @@ def test_clear_and_invalidate_recent_file(tmp_path: Path) -> None:
     assert batch["batch_count"] == 2
 
     # Invalidate f2 -> only f1 remains
-    invalidate_recent_file(f2, data_dir=tmp_path)
+    consume_items([f2], data_dir=tmp_path)
     rem = get_recent_file(data_dir=tmp_path)
     assert rem is not None
     assert rem["name"] == "item1.stl"
     assert rem["batch_count"] == 1
 
     # Invalidate f1 -> buffer cleared
-    invalidate_recent_file(f1, data_dir=tmp_path)
+    consume_items([f1], data_dir=tmp_path)
     assert get_recent_file(data_dir=tmp_path) is None
 
 
@@ -678,7 +716,7 @@ def test_clipboard_64bit_allocation_and_roundtrip(tmp_path: Path) -> None:
     assert ok is True
 
     # Read back from clipboard and verify roundtrip
-    retrieved = read_clipboard_files()
+    retrieved = _read_clipboard_files()
     assert len(retrieved) == 2
     assert str(f1.resolve()) in retrieved
     assert str(f2.resolve()) in retrieved

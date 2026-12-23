@@ -401,7 +401,7 @@ def test_a_new_folder_pulls_in_the_loose_files_that_match_it(app_paths: AppPaths
         service.update_config(change.config)
         fills = list(change.all_fill_paths())
         assert fills == ["3D Models\\CNC Files"]
-        result = service.fill_folder_on_disk(fills[0])
+        result = service.execute_move_plan(service.plan_fill(fills[0]))
 
         assert result["ok"] is True
         assert result["moved_count"] == 4
