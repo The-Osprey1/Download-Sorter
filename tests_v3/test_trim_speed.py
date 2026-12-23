@@ -383,3 +383,48 @@ def test_the_folder_a_waiting_file_goes_to(dest: str, folder: str) -> None:
     assert FoldersTab._dest_folder(RouteDecision("move", Path(dest), "", "", "")) == folder
     assert FoldersTab._dest_folder(RouteDecision("leave", Path(dest), "", "", "")) == ""
     assert FoldersTab._dest_folder(RouteDecision("move", None, "", "", "")) == ""
+
+
+def test_opening_the_window_builds_the_folder_list_only_when_it_changes(  # noqa: ANN001
+    service_instance, app_paths, v3_qapp, monkeypatch
+) -> None:
+    from download_sorter.ui.folders.folders_tab import FoldersTab
+    from download_sorter.ui.main_window import MainWindow
+
+    cfg = Config.new_install()
+    cfg.tutorial_completed = True
+    service_instance.update_config(cfg)
+    (app_paths.downloads_dir / "Documents").mkdir()
+    rebuilds = _count_calls(monkeypatch, FoldersTab, "_rebuild_tree")
+
+    win = MainWindow(service_instance)
+
+    # From the settings at first, again with the window's first refresh, then once with
+    # what is really in Downloads.
+    assert len(rebuilds) == 3
+    assert win.folders_tab.selected_path() == "Documents"
+    assert win.folders_tab.tree.currentItem().text(0) == "Documents"
+
+    win.folders_tab.scan_disk()  # nothing changed in Downloads
+    assert len(rebuilds) == 3
+
+    (app_paths.downloads_dir / "Images").mkdir()
+    win.folders_tab.scan_disk()
+    assert len(rebuilds) == 4
+    win.close()
+
+
+def test_a_folder_is_found_without_working_out_every_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    from download_sorter import folder_designer as fd
+    from download_sorter.architecture import FolderArchitecture
+
+    arch = fd.working_architecture(Config.with_starter_defaults())
+    paths = [fd.path_of(arch, node) for node in arch.nodes]
+    worked_out = _count_calls(monkeypatch, FolderArchitecture, "node_relative_path")
+
+    for path in paths:
+        assert fd.path_of(arch, fd.find_node(arch, path.upper().replace("\\", "/"))) == path
+    assert fd.find_node(arch, "No such folder") is None
+    assert fd.find_node(arch, "") is None
+
+    assert len(worked_out) < 4 * len(paths)

@@ -2459,6 +2459,7 @@ class FoldersTab(QWidget):
             if callable(remove):
                 self.destroyed.connect(lambda *_a, fn=listener, rm=remove: rm(fn))
         self._leftover_for: object = None
+        self._missing_when_listed: set[str] = set()  # so a look at Downloads knows if the list is out of date
         self._scanned = False
         # Where each loose file goes, and the settings that answer was worked out with.
         self._decisions: list[tuple[FileCandidate, RouteDecision]] | None = None
@@ -2682,7 +2683,7 @@ class FoldersTab(QWidget):
         self._scan_ready.connect(self._on_scan_ready)
         self.refresh()
         self._select_first_folder()
-        QTimer.singleShot(40, self.scan_disk)
+        QTimer.singleShot(40, self._first_look)
 
     # ------------------------------------------------------------------
     # Plumbing
@@ -2860,6 +2861,11 @@ class FoldersTab(QWidget):
     # ------------------------------------------------------------------
     # Disk scan (off the GUI thread)
     # ------------------------------------------------------------------
+    def _first_look(self) -> None:
+        """Look at Downloads soon after opening, unless the window has already asked for it."""
+        if not self._scanned and not self._scan_running:
+            self.scan_disk()
+
     def scan_disk(self) -> None:
         if self._scan_running:
             self._scan_again = True
@@ -3008,7 +3014,6 @@ class FoldersTab(QWidget):
         if first_look and self._page == PAGE_FOLDER and self._selected and self.is_missing(self._selected):
             # Opening on a folder that isn't in Downloads: open the first one that is instead.
             self._page = PAGE_EMPTY
-            self._rebuild_tree()
         if self._page == PAGE_EMPTY:
             # The open folder isn't in Downloads (yet): open the first one that is.
             self._selected = ""
@@ -3035,7 +3040,7 @@ class FoldersTab(QWidget):
                 tip = str(item.toolTip(0) or "").replace("\n" + MISSING_TIP, "")
                 item.setToolTip(0, tip + ("\n" + MISSING_TIP if missing else ""))
             it += 1
-        if {p.lower() for p in self.missing_folders()} != getattr(self, "_hidden_missing", set()):
+        if self._missing_now() != self._missing_when_listed:
             self._rebuild_tree()  # a folder appeared in Downloads or went away: list it, or stop listing it
             return
         self.tree.viewport().update()
@@ -3051,6 +3056,10 @@ class FoldersTab(QWidget):
             return False
         # A folder that catches nothing (left over after its types moved elsewhere) is never offered.
         return key not in self._leftover_folders()
+
+    def _missing_now(self) -> set[str]:
+        """The folders ``is_missing`` says are not in Downloads, in lower case."""
+        return {key for key in self._missing if self.is_missing(key)}
 
     def _leftover_folders(self) -> set[str]:
         cfg = self.config()
@@ -3324,7 +3333,6 @@ class FoldersTab(QWidget):
         # The list mirrors Downloads: a folder that isn't there yet isn't listed. It
         # appears the moment the first file needs it (or someone makes it).
         shown = 0
-        hidden_missing: set[str] = set()
         for tier in range(1, arch.MAX_TIERS + 1):
             for node in sorted((n for n in type_nodes if n.tier == tier), key=lambda n: n.name.lower()):
                 parent = types_head if tier == 1 else by_id.get(node.parent_id or "")
@@ -3333,7 +3341,6 @@ class FoldersTab(QWidget):
                 path = fd.path_of(arch, node)
                 # A folder you just made stays listed while it is being made on disk.
                 if self.is_missing(path) and path.lower() not in self._just_made:
-                    hidden_missing.add(path.lower())
                     continue
                 shown += 1
                 manual = fd.is_manual(cfg, path, arch)
@@ -3422,7 +3429,7 @@ class FoldersTab(QWidget):
             # from Activity) without a row in the list; anything else is gone.
             self._page = PAGE_EMPTY
         self.page_empty.set_has_folders(bool(arch.nodes))
-        self._hidden_missing = hidden_missing
+        self._missing_when_listed = self._missing_now()
         self._tip_wanted = shown > 1
         self._update_missing_bar()
         self._apply_search()
@@ -3658,7 +3665,11 @@ class FoldersTab(QWidget):
         while it.value() is not None:
             path = str(it.value().data(0, ROLE_PATH) or "")
             if path and it.value().data(0, ROLE_PAGE) is None:
-                self.select_path(path)
+                self._selected = path
+                self.tree.blockSignals(True)
+                self.tree.setCurrentItem(it.value())
+                self.tree.blockSignals(False)
+                self.show_page(PAGE_FOLDER)
                 return
             it += 1
 
