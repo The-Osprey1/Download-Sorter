@@ -287,21 +287,8 @@ def _compose_state(items: list[dict[str, Any]], batch_id: str) -> dict[str, Any]
 # Recency Registration & Queries
 # ---------------------------------------------------------------------------
 
-def record_recent_file(
-    dest_path: str | Path,
-    downloads_root: str | Path | None = None,
-    batch_id: str | None = None,
-    *,
-    settings: dict[str, Any] | None = None,
-    now: float | None = None,
-    data_dir: Path | str | None = None,
-) -> None:
-    """Record a freshly sorted file into the recent file buffer, with batch coalescing."""
-    dest = Path(dest_path).resolve()
-    if not dest.exists() or not dest.is_file():
-        return
-
-    dl_root = Path(downloads_root).resolve() if downloads_root else default_downloads_dir()
+def _recent_item(dest: Path, dl_root: Path, batch_id: str | None, timestamp: float) -> dict[str, Any]:
+    """The entry the recent list keeps for one file that was just put away."""
     try:
         rel = dest.relative_to(dl_root)
         folder_disp = str(rel.parent) if rel.parent != Path(".") else "Downloads"
@@ -314,16 +301,8 @@ def record_recent_file(
         from download_sorter.ui.toasts import category_info
         color, _badge, category = category_info(dest, folder_disp)
     except Exception:
-        ext = dest.suffix.lower()
-        if ext in THREE_D_EXTENSIONS:
+        if dest.suffix.lower() in THREE_D_EXTENSIONS:
             category = "cad"
-            color = "#69E6AD"
-
-    timestamp = time.time() if now is None else float(now)
-    cfg = settings or {}
-    gap = float(cfg.get("gap_seconds", 25.0))
-    span = float(cfg.get("max_span_seconds", 120.0))
-    cap = int(cfg.get("max_files", 50))
 
     item: dict[str, Any] = {
         "path": str(dest),
@@ -335,41 +314,83 @@ def record_recent_file(
     }
     if batch_id:
         item["source_batch"] = str(batch_id)
+    return item
+
+
+def _joins_batch(item: dict[str, Any], items: list[dict[str, Any]], gap: float, span: float) -> bool:
+    """True when ``item`` belongs with the files already listed: same Tidy, or soon enough after."""
+    if not items:
+        return False
+    if item.get("source_batch") and items[-1].get("source_batch") == item["source_batch"]:
+        return True
+    now = item["timestamp"]
+    return now - float(items[-1]["timestamp"]) <= gap and now - float(items[0]["timestamp"]) <= span
+
+
+def record_recent_files(
+    dest_paths: Iterable[str | Path],
+    downloads_root: str | Path | None = None,
+    batch_id: str | None = None,
+    *,
+    settings: dict[str, Any] | None = None,
+    now: float | None = None,
+    data_dir: Path | str | None = None,
+) -> None:
+    """Add files that were just put away to the recent list, saving it once for all of them."""
+    dl_root = Path(downloads_root).resolve() if downloads_root else default_downloads_dir()
+    timestamp = time.time() if now is None else float(now)
+    new_items = [
+        _recent_item(dest, dl_root, batch_id, timestamp)
+        for dest in (Path(p).resolve() for p in dest_paths)
+        if dest.is_file()
+    ]
+    if not new_items:
+        return
+    cfg = settings or {}
+    gap = float(cfg.get("gap_seconds", 25.0))
+    span = float(cfg.get("max_span_seconds", 120.0))
+    cap = int(cfg.get("max_files", 50))
 
     with state_lock(data_dir):
         state = _read_state_data(data_dir)
         items = [i for i in _items_from_state(state) if _file_exists(i)]
         state_batch = str((state or {}).get("batch_id") or uuid.uuid4().hex[:8])
-
-        joined = False
-        if items:
-            for existing in items:
-                if existing["path"] == item["path"] and timestamp - float(existing["timestamp"]) < gap:
-                    return  # already recorded recently
-            last, first = items[-1], items[0]
-            same_pass = bool(batch_id) and last.get("source_batch") == str(batch_id)
-            by_time = (
-                timestamp - float(last["timestamp"]) <= gap
-                and timestamp - float(first["timestamp"]) <= span
-            )
-            joined = same_pass or by_time
-
-        if joined:
-            items = [i for i in items if i["path"] != item["path"]]
-            if len(items) >= cap:
-                items = items[len(items) - cap + 1 :]
-        else:
-            items = []
-            state_batch = uuid.uuid4().hex[:8]
-
-        items.append(item)
+        added: set[str] = set()
+        for item in new_items:
+            path = item["path"]
+            if any(i["path"] == path and timestamp - float(i["timestamp"]) < gap for i in items):
+                continue  # already recorded recently
+            if _joins_batch(item, items, gap, span):
+                items = [i for i in items if i["path"] != path][-(cap - 1):] if cap > 1 else []
+            else:
+                items = []
+                state_batch = uuid.uuid4().hex[:8]
+            items.append(item)
+            added.add(path)
+        if not added:
+            return
         _write_state_data(_compose_state(items, state_batch), data_dir)
 
     if sys.platform == "win32":
-        try:
-            ctypes.windll.shell32.SHAddToRecentDocs(0x00000003, str(dest))
-        except Exception:
-            pass
+        # Windows' own Recent list, for the files this list keeps.
+        for path in (i["path"] for i in items if i["path"] in added):
+            try:
+                ctypes.windll.shell32.SHAddToRecentDocs(0x00000003, path)
+            except Exception:
+                pass
+
+
+def record_recent_file(
+    dest_path: str | Path,
+    downloads_root: str | Path | None = None,
+    batch_id: str | None = None,
+    *,
+    settings: dict[str, Any] | None = None,
+    now: float | None = None,
+    data_dir: Path | str | None = None,
+) -> None:
+    """Add one file that was just put away to the recent list."""
+    record_recent_files([dest_path], downloads_root, batch_id, settings=settings, now=now, data_dir=data_dir)
 
 
 def get_recent_file(

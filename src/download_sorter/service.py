@@ -475,13 +475,7 @@ class SorterService:
                 moved.append(rec)
         if on_progress is not None and total:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -667,13 +661,7 @@ class SorterService:
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
 
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
 
         return {"batch_id": batch_id if moved else "", "moved": moved}
 
@@ -1204,13 +1192,7 @@ class SorterService:
                         except OSError:
                             pass
 
-        if moved:
-            self.db.checkpoint()
-        if moved and self.on_moves_completed is not None:
-            try:
-                self.on_moves_completed(batch_id, moved)
-            except Exception:
-                logging.exception("Error in on_moves_completed callback during architecture shift")
+        self._finish_moves(batch_id, moved)
 
         return {
             "batch_id": batch_id if moved else "",
@@ -1322,13 +1304,7 @@ class SorterService:
             except OSError:
                 pass
 
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback during folder merge")
+        self._finish_moves(batch_id, moved)
 
         return {
             "ok": True,
@@ -1550,13 +1526,7 @@ class SorterService:
                 moved.append(rec)
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -1645,13 +1615,7 @@ class SorterService:
                 moved.append(rec)
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -1765,13 +1729,7 @@ class SorterService:
                 continue
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback")
+        self._finish_moves(batch_id, moved)
         out.update({"batch_id": batch_id if moved else "", "moved": moved, "moved_count": len(moved)})
         return out
 
@@ -1967,13 +1925,7 @@ class SorterService:
                 except OSError:
                     pass
 
-        if moved:
-            self.db.checkpoint()
-            if self.on_moves_completed is not None:
-                try:
-                    self.on_moves_completed(batch_id, moved)
-                except Exception:
-                    logging.exception("Error in on_moves_completed callback during folder removal")
+        self._finish_moves(batch_id, moved)
 
         return {
             "ok": True,
@@ -2348,6 +2300,30 @@ class SorterService:
                 self._stop_event.wait(min(LOOP_ERROR_PAUSE_SECONDS * 2.0 ** min(failures, 10), LOOP_ERROR_PAUSE_MAX_SECONDS))
                 failures += 1
 
+    def _finish_moves(self, batch_id: str, moved: list[dict[str, Any]]) -> None:
+        """Save the history of a batch that moved something, then tell the window about it."""
+        if not moved:
+            return
+        self.db.checkpoint()
+        if self.on_moves_completed is None:
+            return
+        try:
+            self.on_moves_completed(batch_id, moved)
+        except Exception:
+            logging.exception("Error in on_moves_completed callback")
+
+    def _remember_recent(self, recent: dict[Path, list[str]], batch_id: str) -> None:
+        """Offer the files of one Tidy in Open and Upload windows, saving that list once."""
+        if not self.config.quick_switcher_enabled:
+            return
+        try:
+            from download_sorter.quick_switcher import record_recent_files
+
+            for root, paths in recent.items():
+                record_recent_files(paths, downloads_root=root, batch_id=batch_id, data_dir=self.paths.data_dir)
+        except Exception as exc:
+            logging.debug("Error recording recent files in service: %s", exc)
+
     def _process_paths(
         self,
         paths_list: list[Path],
@@ -2374,6 +2350,7 @@ class SorterService:
         held = 0
         skipped_busy = 0
         waiting_for_slicer: dict[str, int] = {}
+        recent: dict[Path, list[str]] = {}  # moved files by watched folder, for the recent list
 
         total = len(paths_list)
         for index, path in enumerate(paths_list, start=1):
@@ -2540,22 +2517,7 @@ class SorterService:
                                 batch_id=batch_id,
                                 keep_original=bool(cfg.zip_keep_original),
                             )
-                    if self.config.quick_switcher_enabled:
-                        try:
-                            from download_sorter.quick_switcher import record_recent_file
-
-                            record_recent_file(
-                                rec["dest_path"],
-                                downloads_root=root,
-                                batch_id=batch_id,
-                                settings={
-                                    "timeout_seconds": self.config.quick_switcher_timeout_seconds,
-                                    "3d_timeout_hours": self.config.quick_switcher_3d_timeout_hours,
-                                },
-                                data_dir=self.paths.data_dir,
-                            )
-                        except Exception as exc:
-                            logging.debug("Error recording recent file in service: %s", exc)
+                    recent.setdefault(root, []).append(rec["dest_path"])
             except Exception:  # noqa: BLE001 - one file must never stop the others
                 skipped_busy += 1
                 news = self._note_busy(path, settle_seconds, "unexpected error") if requeue_unsettled else True
@@ -2565,13 +2527,8 @@ class SorterService:
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
 
-        if moved:
-            self.db.checkpoint()
-        if moved and self.on_moves_completed is not None:
-            try:
-                self.on_moves_completed(batch_id, moved)
-            except Exception:
-                logging.exception("Error in on_moves_completed callback")
+        self._remember_recent(recent, batch_id)
+        self._finish_moves(batch_id, moved)
 
         return {
             "batch_id": batch_id if moved else "",

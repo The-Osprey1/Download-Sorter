@@ -1207,10 +1207,9 @@ def _invalidate_recent(paths: list[str]) -> None:
     if not paths:
         return
     try:
-        from download_sorter.quick_switcher import invalidate_recent_file
+        from download_sorter.quick_switcher import consume_items
 
-        for p in paths:
-            invalidate_recent_file(p)
+        consume_items(paths)
     except Exception:
         pass
 
