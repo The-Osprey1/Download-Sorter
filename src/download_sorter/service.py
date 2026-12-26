@@ -58,6 +58,10 @@ from download_sorter.paths import AppPaths
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, read_zone_url
 
 
+# What browsers call a download until it finishes. Not ".tmp": other programs save that way.
+_DOWNLOAD_EXTS = frozenset({".crdownload", ".part", ".partial", ".download", ".opdownload"})
+
+
 class _TopLevelEventHandler(FileSystemEventHandler):
     """Queue new files in ``watch_root``.
 
@@ -73,7 +77,9 @@ class _TopLevelEventHandler(FileSystemEventHandler):
         on_candidate: Callable[[Path], None],
         on_nested: Callable[[Path], None] | None = None,
         on_folder: Callable[[str, bool], None] | None = None,
+        on_downloaded: Callable[[Path], None] | None = None,
     ) -> None:
+        self.on_downloaded = on_downloaded
         self.given_root = watch_root
         self.watch_root = watch_root.resolve()
         self.on_candidate = on_candidate
@@ -150,6 +156,11 @@ class _TopLevelEventHandler(FileSystemEventHandler):
             return
         src, dest = self._path(event.src_path), self._path(event.dest_path)
         renamed_in_place = src is not None and dest is not None and self._parent(src) == self._parent(dest)
+        if renamed_in_place and src.suffix.lower() in _DOWNLOAD_EXTS and self.on_downloaded is not None:
+            try:
+                self.on_downloaded(dest)
+            except Exception as exc:  # a listener must never stop the watcher
+                logging.debug("Download listener failed: %s", exc)
         self._enqueue_if_top_level(event.dest_path, new_file=renamed_in_place)
 
 
@@ -2221,7 +2232,11 @@ class SorterService:
         for root in roots:
             on_folder = self._tell_folder_listeners if root == main_root else None
             observer.schedule(
-                _TopLevelEventHandler(root, self._enqueue, self._enqueue_nested, on_folder), str(root), recursive=True
+                _TopLevelEventHandler(
+                    root, self._enqueue, self._enqueue_nested, on_folder, self.db.forget_undo_hold
+                ),
+                str(root),
+                recursive=True,
             )
         observer.start()
         with self._lock:

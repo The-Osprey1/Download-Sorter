@@ -8,6 +8,7 @@ import time
 import pytest
 from PySide6.QtWidgets import QLabel, QPushButton
 
+from download_sorter import db
 from download_sorter.config import Config, save_config
 from download_sorter.fixes import PlanItem
 from download_sorter.paths import AppPaths
@@ -157,7 +158,8 @@ def test_files_left_by_the_welcome_stay_after_a_restart_and_move_with_tidy(app_p
     assert (dl / "Documents" / "already-here.pdf").is_file()
 
 
-def test_a_new_file_with_an_old_name_is_sorted(app_paths: AppPaths) -> None:
+def test_a_new_file_with_an_old_name_is_sorted(app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(db, "_birth_ns", lambda _st: 1234)  # Windows reuses it for a name freed seconds ago
     svc, dl = _new_install(app_paths)
     old = dl / "report.pdf"
     old.write_bytes(b"old")
@@ -167,7 +169,7 @@ def test_a_new_file_with_an_old_name_is_sorted(app_paths: AppPaths) -> None:
 
     svc.scan_top_level_now(settle_seconds=0.0, automatic=True)
     assert not (dl / "report.pdf").exists()
-    assert kept.name
+    assert kept.is_file(), "the file that was left stays, under its new name"
 
 
 def _held(app_paths: AppPaths, name: str = "resume.docx") -> tuple[SorterService, Path]:
@@ -198,7 +200,10 @@ def test_a_file_renamed_while_the_app_was_closed_still_stays(app_paths: AppPaths
     assert _sorted_now(SorterService(app_paths)) == []
 
 
-def test_a_new_download_still_sorts_after_a_left_file_was_renamed(app_paths: AppPaths) -> None:
+def test_a_new_download_still_sorts_after_a_left_file_was_renamed(
+    app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(db, "_birth_ns", lambda _st: 1234)  # Windows reuses it for a name freed seconds ago
     svc, old = _held(app_paths)
     old.rename(old.with_name("resume final.docx"))
     assert _sorted_now(svc) == []
@@ -207,8 +212,6 @@ def test_a_new_download_still_sorts_after_a_left_file_was_renamed(app_paths: App
 
 
 def test_a_file_saved_by_replacing_it_stays(app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch) -> None:
-    from download_sorter import db
-
     monkeypatch.setattr(db, "_birth_ns", lambda _st: 1234)  # Windows keeps this time; Linux doesn't say
     svc, old = _held(app_paths)
     tmp = old.with_name("~WRD0001.tmp")

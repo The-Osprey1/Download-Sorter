@@ -660,13 +660,39 @@ class StateDB:
             same_file = bool(st.st_ino) and str(st.st_ino) == str(row["file_id"])
             if unchanged and same_file:
                 return True
-            if unchanged or same_file or (_birth_ns(st) and _birth_ns(st) == int(row["birth_ns"])):
+            if unchanged or same_file or self._saved_by_replacing(path, st, row):
                 self._write_holds(conn, [(path, st)])  # edited since: know it by how it is now
                 conn.commit()
                 return True
             conn.execute("DELETE FROM undo_holds WHERE path = ?", (key,))
             conn.commit()
             return False
+
+    @staticmethod
+    def _saved_by_replacing(path: Path, st: os.stat_result, row: sqlite3.Row) -> bool:
+        """True when a program saved the held file by putting a new one in its place.
+
+        Windows also gives the old creation time to any file that takes a name within
+        seconds of it being freed. So when the held file itself is still in the folder
+        under another name, this one is something else.
+        """
+        if not _birth_ns(st) or _birth_ns(st) != int(row["birth_ns"]):
+            return False
+        try:
+            for entry in os.scandir(path.parent):
+                if entry.name.lower().endswith(".tmp") or not entry.is_file(follow_symlinks=False):
+                    continue  # the program's own copy of the old file, about to go
+                if str(os.stat(entry.path).st_ino) == str(row["file_id"]):
+                    return False
+        except OSError:
+            return False
+        return True
+
+    def forget_undo_hold(self, path: Path) -> None:
+        """The name now belongs to a new download, so it is sorted like any other."""
+        with self._lock, self._connection() as conn:
+            conn.execute("DELETE FROM undo_holds WHERE path = ?", (os.path.normcase(str(path)),))
+            conn.commit()
 
     @staticmethod
     def _renamed_from_held(conn: sqlite3.Connection, key: str, st: os.stat_result) -> bool:
@@ -678,9 +704,14 @@ class StateDB:
             (str(st.st_ino), int(st.st_size), int(st.st_mtime_ns)),
         ).fetchall()
         folder = os.path.dirname(key)
-        return any(
-            os.path.dirname(str(r["path"])) == folder and not os.path.lexists(str(r["path"])) for r in rows
-        )
+
+        def _freed(old: str) -> bool:
+            try:
+                return os.stat(old).st_ino != st.st_ino  # another file has the old name already
+            except OSError:
+                return True
+
+        return any(os.path.dirname(str(r["path"])) == folder and _freed(str(r["path"])) for r in rows)
 
     def prune_undo_holds(self) -> int:
         """Forget holds whose file is gone, unless its whole folder is (a drive not plugged in).
