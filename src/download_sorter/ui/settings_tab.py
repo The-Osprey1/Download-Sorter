@@ -64,6 +64,7 @@ from download_sorter.ui.skin_picker import SkinPicker
 from download_sorter.ui.text_scale import scaled_px
 from download_sorter.ui.uninstall_dialog import UninstallDialog
 from download_sorter.ui.workers import run_async
+from download_sorter.store_edition import is_store_install
 from download_sorter.uninstall import find_uninstaller, start_uninstaller
 from download_sorter.windows_integration import (
     is_context_menu_enabled,
@@ -874,7 +875,9 @@ class SettingsTab(QWidget):
         if self._uninstaller is None:
             self.btn_uninstall.setEnabled(False)
             self.btn_uninstall.setToolTip(
-                "Only the installed app can uninstall itself. This copy was not set up with the installer."
+                "This copy came from the Microsoft Store. Remove it from Installed apps in Windows Settings."
+                if is_store_install()
+                else "Only the installed app can uninstall itself. This copy was not set up with the installer."
             )
         else:
             self.btn_uninstall.setToolTip("Remove Download Sorter from this PC. You are asked first.")
