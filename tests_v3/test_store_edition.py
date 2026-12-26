@@ -193,3 +193,13 @@ def test_tiles_are_drawn_at_their_sizes(tmp_path: Path):
         with Image.open(path) as img:
             assert img.size == store_build.TILES[path.name]
             assert img.mode == "RGBA"
+
+
+def test_the_command_line_helper_may_run_more_than_once():
+    """Windows refuses to pack a console program that doesn't say so, and Chrome and Claude each start one."""
+    root = ElementTree.fromstring(store_build.render_manifest(store_build.TEST_IDENTITY, "5.0.0"))
+    apps = root.iter("{http://schemas.microsoft.com/appx/manifest/foundation/windows10}Application")
+    desktop4 = "{http://schemas.microsoft.com/appx/manifest/desktop/windows10/4}"
+    helper = next(a for a in apps if a.get("Id") == "DownloadSorterCli")
+    assert helper.get(desktop4 + "Subsystem") == "console"
+    assert helper.get(desktop4 + "SupportsMultipleInstances") == "true"

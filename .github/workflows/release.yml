@@ -196,7 +196,7 @@ jobs:
       # Windows runs it, and removes it again. What this can't show is Smart App Control:
       # only the copy the Store signs is trusted there.
       - name: Check that the Microsoft Store copy installs and runs
-        shell: pwsh
+        shell: powershell  # the commands for Store packages need Windows PowerShell
         timeout-minutes: 10
         run: |
           New-Item -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" -Force | Out-Null

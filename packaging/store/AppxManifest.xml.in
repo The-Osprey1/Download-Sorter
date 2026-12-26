@@ -59,7 +59,7 @@
     </Application>
 
     <!-- The command-line helper: Chrome's helper, the Claude connection and scripts start it. -->
-    <Application Id="DownloadSorterCli" Executable="DownloadSorter-cli.exe" EntryPoint="Windows.FullTrustApplication" desktop4:Subsystem="console">
+    <Application Id="DownloadSorterCli" Executable="DownloadSorter-cli.exe" EntryPoint="Windows.FullTrustApplication" desktop4:Subsystem="console" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
         DisplayName="Download Sorter (command line)"
         Description="Command-line helper for Download Sorter."
