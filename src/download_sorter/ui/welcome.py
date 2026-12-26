@@ -81,6 +81,7 @@ class SetupPlan:
     items: list[PlanItem] = field(default_factory=list)  # loose files and where each would go
     existing: list[str] = field(default_factory=list)  # names of the folders already there
     staying: int = 0  # loose files that stay whatever the answer
+    unreadable: bool = False  # the folder can't be opened (gone, or its drive isn't connected)
 
 
 def folder_summary(items: list[PlanItem]) -> list[FolderLine]:
@@ -226,6 +227,10 @@ class WelcomeSheet(QDialog):
             self.title.setText(f"Hi, I'm Sorty. Here's where your {_files(n)} would go.")
             self.body.setText("I looked in your Downloads folder. Nothing has moved, and nothing will until you say so.")
             self.primary.setText(f"Move my {_files(n)}")
+        elif plan.unreadable:
+            self.title.setText("Hi, I'm Sorty. I can't open this folder.")
+            self.body.setText("If it's on another drive, connect the drive and try again. Or use a different folder.")
+            self.primary.setText("Try again")
         else:
             self.title.setText("Hi, I'm Sorty. There's nothing to move here.")
             self.body.setText("I'll put each new download in the right folder a few seconds after it finishes.")
@@ -304,6 +309,9 @@ class WelcomeSheet(QDialog):
 
     # -- answers -------------------------------------------------------
     def _on_primary(self) -> None:
+        if self.plan.unreadable:
+            self._read_again()
+            return
         self._finish(MOVE if self.plan.items else LEAVE)
 
     def _finish(self, answer: str) -> None:
@@ -315,10 +323,13 @@ class WelcomeSheet(QDialog):
         if not chosen:
             return
         self._show_folder(chosen)
+        self._read_again()
+
+    def _read_again(self) -> None:
         if self._look_again is not None:
             # The files on screen belong to the old folder: no answer until the new one is read.
             self._set_busy(True)
-            self.body.setText("Looking in the folder you picked…")
+            self.body.setText("Looking in the folder…")
             self._look_again(self.set_plan)
 
 

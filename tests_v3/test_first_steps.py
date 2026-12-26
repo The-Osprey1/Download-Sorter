@@ -196,9 +196,10 @@ def test_a_duplicate_or_an_old_file_is_not_the_first_download(v3_qapp) -> None: 
     old = os.path.join("D", "Old.pdf")
     page.wait_for_download({old})
     page.show_left(1)
-    assert not page.is_first_download({"src_path": old.lower()})
-    assert not page.is_first_download({"src_path": "D/new.pdf", "is_duplicate": 1})
-    assert page.is_first_download({"src_path": "D/new.pdf"})
+    assert not page.is_first_download({"src_path": old.lower(), "automatic": True})
+    assert not page.is_first_download({"src_path": "D/new.pdf", "automatic": True, "is_duplicate": 1})
+    assert page.is_first_download({"src_path": "D/new.pdf", "automatic": True})
+    assert not page.is_first_download({"src_path": "D/new.pdf"}), "Tidy or Move to… moved it"
 
 
 def test_the_first_download_never_pulls_the_person_back(first_run) -> None:  # noqa: ANN001
@@ -216,6 +217,49 @@ def test_got_it_opens_a_folder_and_the_page_never_returns(first_run) -> None:  #
     _download(win, dl)
     assert not page.record and win.folders_tab._page != PAGE_FIRST
     assert not win.service._first_run_pending()
+
+
+def test_a_move_by_hand_is_not_the_first_download(first_run) -> None:  # noqa: ANN001
+    win, dl = first_run("move")
+    page = win.folders_tab.page_first
+    win.service.on_moves_completed = win.moves_received.emit
+    bill = next(m for m in win.service.db.list_active_moves(limit=10) if m["filename"] == "bill.pdf")
+    win._on_refile([Path(bill["dest_path"])], "Taxes")
+    assert (dl / "Taxes" / "bill.pdf").is_file()
+    assert not page.record and page.waiting
+    assert not page.btn_back.isHidden(), "the first move can still be undone"
+
+
+def test_put_back_that_windows_refused_does_not_say_all_is_well(first_run, monkeypatch) -> None:  # noqa: ANN001
+    win, _dl = first_run("move")
+    monkeypatch.setattr(
+        win.service, "undo_batch_id", lambda _b, on_progress=None: {"restored": 0, "skipped": 3, "remaining": 3}
+    )
+    page = win.folders_tab.page_first
+    page.btn_back.click()
+    assert page.title.text() == "Nothing could be put back yet."
+    assert "Try again" in page.body.text()
+    assert not page.btn_back.isHidden() and page.btn_back.isEnabled() and page.batch_id
+
+
+def test_undo_of_a_file_already_put_back_elsewhere(first_run) -> None:  # noqa: ANN001
+    win, dl = first_run("leave")
+    page = win.folders_tab.page_first
+    _download(win, dl)
+    win.service.undo_single_move(page.record["id"])
+    page.btn_undo.click()
+    assert page.card_title.text() == "receipt.pdf was already put back or moved"
+
+
+def test_desktop_ini_is_not_counted(first_run, monkeypatch) -> None:  # noqa: ANN001
+    from download_sorter.ui.folders import folders_tab
+
+    win, dl = first_run("leave")
+    (dl / "desktop.ini").write_text("[x]")
+    win.folders_tab.scan_disk()
+    monkeypatch.setattr(folders_tab.TidyReviewDialog, "exec", lambda self: folders_tab.QDialog.DialogCode.Rejected)
+    win.folders_tab.page_first.btn_show.click()
+    assert win.folders_tab.page_first.title.text() == "You're set. Your 3 files stay where they are."
 
 
 def test_counts_are_dropped_when_tidy_moves_the_files(first_run) -> None:  # noqa: ANN001

@@ -217,15 +217,26 @@ class FirstStepsPage(QWidget):
         if restored:
             verb = "is" if restored == 1 else "are"
             self.title.setText(f"{files_text(restored)} {verb} back in Downloads.")
+            done = "Everything is as it was. I'll only sort what you download from now on."
+        elif more:
+            self.title.setText("Nothing could be put back yet.")
+            done = ""
         else:
-            self.title.setText("Nothing could be put back.")
-        self.body.setText(note or "Everything is as it was. I'll only sort what you download from now on.")
+            self.title.setText("There is nothing left to put back.")
+            done = "Those files were already put back or moved again. I'll sort what you download from now on."
+        if more and not note:
+            done = "Windows didn't let me move some files back. Try again in a moment."
+        self.body.setText(note or done)
         self._after(moved=more, files=restored)
 
     def forget_files(self) -> None:
         """Something else moved files (Tidy, an Undo): drop counts that may no longer be true."""
         if self.active and not self.record:
+            batch = self.batch_id
             self.show_left(0)
+            if batch:  # the first move can still be undone
+                self.batch_id = batch
+                self._after(moved=True, files=0)
 
     def _after(self, *, moved: bool, files: int) -> None:
         self.active = True
@@ -261,6 +272,7 @@ class FirstStepsPage(QWidget):
         return (
             self.active
             and self.waiting
+            and bool(record.get("automatic"))
             and not record.get("is_duplicate")
             and str(record.get("src_path") or "").lower() not in self._already_there
         )
@@ -290,14 +302,20 @@ class FirstStepsPage(QWidget):
         self.card_body.show()
         self.btn_undo.setEnabled(False)  # the note about that move has its own Undo
 
-    def show_file_back(self, worked: bool, note: str = "") -> None:
-        """Undo of the first download has finished."""
+    def show_file_back(self, worked: bool, note: str = "", *, more: bool = False) -> None:
+        """Undo of the first download has finished. ``more``: it can be tried again."""
         name = self.record.get("filename")
-        self.card_title.setText(f"{name} is back in Downloads" if worked else f"{name} could not be put back")
-        self.card_body.setText(note or ("It stays there until you move it." if worked else "It may be open in another app."))
+        if worked:
+            title, body = f"{name} is back in Downloads", "It stays there until you move it."
+        elif more:
+            title, body = f"{name} could not be put back yet", "Windows didn't let me move it. Try again in a moment."
+        else:
+            title, body = f"{name} was already put back or moved", "Activity shows where it went."
+        self.card_title.setText(title)
+        self.card_body.setText(note or body)
         self.card_body.show()
         for btn in (self.btn_file, self.btn_pick, self.btn_undo):
-            btn.setEnabled(not worked)
+            btn.setEnabled(more and not worked)
 
     def _on_done(self) -> None:
         self.active = False

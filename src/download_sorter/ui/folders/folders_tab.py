@@ -4305,11 +4305,18 @@ class FoldersTab(QWidget):
 
         def _failed(err: str) -> None:
             # Sorting stays off, so nothing can move unasked. The welcome shows again next time.
-            self.notice.emit(f"Could not finish setting up: {err}", None)
+            logging.warning("The first setup did not finish: %s", err)
+            self.notice.emit("Setup did not finish, so nothing is sorted yet. Close and open Download Sorter to try again.", None)
 
         def _look(then: Callable[[dict[str, Any]], None]) -> None:
             cfg = copy.deepcopy(self.config())
-            run_async(lambda: self._setup_state(cfg), then, _failed, parent=self)
+            root = str(self.service.watch_root)
+
+            def _unreadable(err: str) -> None:
+                logging.warning("Could not read %s for the welcome: %s", root, err)
+                then({"root": root, "there": set(), "plan": welcome.SetupPlan(unreadable=True)})
+
+            run_async(lambda: self._setup_state(cfg), then, _unreadable, parent=self)
 
         def _ask(state: dict[str, Any]) -> None:
             seen = {"state": state}
@@ -4331,10 +4338,18 @@ class FoldersTab(QWidget):
             )
             sheet.exec()
             answer, state = sheet.answer, seen["state"]
+            there: set[str] | None = state["there"]
             if state["root"] != str(self.service.watch_root):
                 # Closed while the newly picked folder was still being read.
-                answer = welcome.LEAVE
-            run_async(self.service.leave_loose_files, lambda _n: _closed(answer, state), _failed, parent=self)
+                answer, there = welcome.LEAVE, None
+            elif state["plan"].unreadable:
+                self.notice.emit(
+                    "Nothing is sorted yet, because I can't open your Downloads folder. "
+                    "Open Download Sorter again when it's there.",
+                    None,
+                )
+                return
+            run_async(lambda: self.service.leave_loose_files(there), lambda _n: _closed(answer, state), _failed, parent=self)
 
         def _closed(answer: str, state: dict[str, Any]) -> None:
             if state["root"] == str(self.service.watch_root):
@@ -4388,9 +4403,13 @@ class FoldersTab(QWidget):
     def _show_first_files(self) -> None:
         items = self.review_plan()
         if items:
-            self._review_first_files(items, len(self._loose) - len(items))
+            self._review_first_files(items, self._loose_count() - len(items))
         else:
             self.notice.emit("No folder takes the files in Downloads yet, so they stay where they are.", None)
+
+    def _loose_count(self) -> int:
+        """Loose files that move or stay, without the ones Windows keeps there (desktop.ini)."""
+        return sum(1 for _cand, dec in self._route_all() if dec.action in ("move", "leave"))
 
     def _review_first_files(self, items: list[fixes.PlanItem], staying: int) -> None:
         dlg = TidyReviewDialog(
@@ -4412,7 +4431,7 @@ class FoldersTab(QWidget):
 
         moved = list(res.get("moved") or [])
         if not moved:
-            self.show_first_left(len(self._loose))
+            self.show_first_left(self._loose_count())
             if note:
                 self.page_first.body.setText(note)
             return

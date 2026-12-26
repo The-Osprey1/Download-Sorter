@@ -395,13 +395,18 @@ class SorterService:
             on_progress=on_progress,
         )
 
-    def leave_loose_files(self) -> int:
+    def leave_loose_files(self, seen: set[str] | None = None) -> int:
         """Leave every file now loose in the watched folders where it is, until the person tidies it.
 
         Used when the welcome closes: those files were there before the app was, so
         automatic sorting must not move them. Tidy still can, and new downloads sort as usual.
+        ``seen``: the files the welcome counted in the main folder. Ones that arrived while
+        it was open are new downloads and are not held; neither is a download still running.
         """
         files: list[tuple[Path, os.stat_result]] = []
+        main = self.watch_root.resolve()
+        with self._lock:
+            unfinished = set(self.config.ignore_extensions)
         for root in self.watch_roots():
             try:
                 entries = list(root.iterdir())
@@ -410,8 +415,12 @@ class SorterService:
                 continue
             for entry in entries:
                 try:
-                    if entry.is_file():
-                        files.append((entry, entry.stat()))
+                    if not entry.is_file() or entry.suffix.lower() in unfinished:
+                        continue
+                    real = entry.resolve()
+                    if seen is not None and real.parent == main and str(real) not in seen:
+                        continue
+                    files.append((entry, entry.stat()))
                 except OSError:
                     continue
         if files:
@@ -2521,6 +2530,9 @@ class SorterService:
             on_progress(total, total, "Complete")
 
         self._remember_recent(recent, batch_id)
+        if automatic:
+            for rec in moved:
+                rec["automatic"] = True  # sorted on its own, not by Tidy or Move to…
         self._finish_moves(batch_id, moved)
 
         return {

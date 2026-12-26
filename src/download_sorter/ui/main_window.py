@@ -2714,7 +2714,7 @@ class MainWindow(QMainWindow):
 
         def _done(res: dict[str, Any]) -> None:
             restored = int(res.get("restored", 0) or 0)
-            more = bool(res.get("skipped_locked") or res.get("unreachable"))
+            more = bool(res.get("remaining"))
             note = self._undo_notes(res).strip()
             self.refresh_all(then=lambda: page.show_put_back(restored, note, more=more))
 
@@ -2731,7 +2731,7 @@ class MainWindow(QMainWindow):
             lambda report: self.service.undo_single_move(int(record.get("id") or 0), on_progress=report),
             lambda res: self.refresh_all(
                 then=lambda: self.folders_tab.page_first.show_file_back(
-                    bool(res.get("restored")), self._undo_notes(res).strip()
+                    bool(res.get("restored")), self._undo_notes(res).strip(), more=bool(res.get("remaining"))
                 )
             ),
             busy_text="Putting it back…",

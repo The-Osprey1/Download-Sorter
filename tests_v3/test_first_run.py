@@ -168,3 +168,115 @@ def test_a_new_file_with_an_old_name_is_sorted(app_paths: AppPaths) -> None:
     svc.scan_top_level_now(settle_seconds=0.0, automatic=True)
     assert not (dl / "report.pdf").exists()
     assert kept.name
+
+
+def _held(app_paths: AppPaths, name: str = "resume.docx") -> tuple[SorterService, Path]:
+    svc, dl = _new_install(app_paths)
+    old = dl / name
+    old.write_bytes(b"was in Downloads before the app")
+    svc.leave_loose_files()
+    return svc, old
+
+
+def _sorted_now(svc: SorterService) -> list:
+    return svc.scan_top_level_now(settle_seconds=0.0, automatic=True)["moved"]
+
+
+def test_renaming_or_editing_a_file_that_was_left_keeps_it_there(app_paths: AppPaths) -> None:
+    svc, old = _held(app_paths)
+    old.write_bytes(b"edited in place, so a different size")
+    assert _sorted_now(svc) == []
+    new = old.rename(old.with_name("resume final.docx"))
+    assert _sorted_now(svc) == []
+    assert new.is_file()
+
+
+def test_a_file_renamed_while_the_app_was_closed_still_stays(app_paths: AppPaths) -> None:
+    svc, old = _held(app_paths)
+    old.rename(old.with_name("resume final.docx"))
+    svc.db.prune_undo_holds()
+    assert _sorted_now(SorterService(app_paths)) == []
+
+
+def test_a_new_download_still_sorts_after_a_left_file_was_renamed(app_paths: AppPaths) -> None:
+    svc, old = _held(app_paths)
+    old.rename(old.with_name("resume final.docx"))
+    assert _sorted_now(svc) == []
+    old.write_bytes(b"a new download with the old name")
+    assert [m["filename"] for m in _sorted_now(svc)] == ["resume.docx"]
+
+
+def test_a_file_saved_by_replacing_it_stays(app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch) -> None:
+    from download_sorter import db
+
+    monkeypatch.setattr(db, "_birth_ns", lambda _st: 1234)  # Windows keeps this time; Linux doesn't say
+    svc, old = _held(app_paths)
+    tmp = old.with_name("~WRD0001.tmp")
+    tmp.write_bytes(b"what the program saved")
+    tmp.replace(old)
+    assert _sorted_now(svc) == []
+    assert old.read_bytes() == b"what the program saved"
+
+
+@pytest.mark.windows_only("only Windows gives a replaced file the old one's creation time")
+def test_a_file_saved_the_way_word_does_stays(app_paths: AppPaths) -> None:
+    svc, old = _held(app_paths)
+    time.sleep(0.1)
+    new = old.with_name("~WRD0001.tmp")
+    new.write_bytes(b"what the program saved")
+    old.rename(old.with_name("~WRL0001.tmp"))
+    new.rename(old)
+    old.with_name("~WRL0001.tmp").unlink()
+    assert _sorted_now(svc) == []
+    assert old.is_file()
+
+
+def test_a_start_without_the_drive_forgets_nothing(app_paths: AppPaths) -> None:
+    svc, old = _held(app_paths)
+    away = old.parent.rename(old.parent.with_name("unplugged"))
+    svc.db.prune_undo_holds()
+    away.rename(old.parent)
+    assert _sorted_now(svc) == []
+
+
+def test_only_files_the_welcome_counted_are_held(app_paths: AppPaths) -> None:
+    svc, dl = _new_install(app_paths)
+    old, new, part = dl / "old.pdf", dl / "arrived-meanwhile.pdf", dl / "big.zip.crdownload"
+    for path in (old, new, part):
+        path.write_bytes(path.name.encode())
+    assert svc.leave_loose_files({str(old.resolve())}) == 1
+    part.rename(dl / "big.zip")  # the download finishes after the welcome
+    assert {m["filename"] for m in _sorted_now(svc)} == {"arrived-meanwhile.pdf", "big.zip"}
+    assert old.is_file()
+
+
+def test_a_folder_that_cannot_be_read_offers_to_try_again(v3_qapp) -> None:  # noqa: ANN001
+    waiting: list = []
+    sheet = welcome.WelcomeSheet("E:/Gone", welcome.SetupPlan(unreadable=True), look_again=waiting.append)
+    assert "can't open" in sheet.title.text() and sheet.primary.text() == "Try again"
+    sheet.primary.click()
+    assert not sheet.primary.isEnabled() and sheet.answer == "leave"
+    waiting[0](welcome.SetupPlan(unreadable=True))
+    assert sheet.primary.isEnabled() and sheet.change is not None
+
+
+def test_a_missing_downloads_folder_shows_the_welcome_and_says_nothing_is_sorted(
+    v3_qapp, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
+) -> None:
+    from download_sorter.ui.main_window import MainWindow
+
+    from download_sorter.ui import workers
+
+    svc, dl = _new_install(app_paths)
+    win = MainWindow(svc)
+    seen: list[bool] = []
+    notes: list[str] = []
+    win.folders_tab.notice.connect(lambda text, _action: notes.append(text))
+    monkeypatch.setattr(welcome.WelcomeSheet, "exec", lambda sheet: seen.append(sheet.plan.unreadable))
+    dl.rename(dl.with_name("unplugged"))
+    monkeypatch.setattr(workers, "async_enabled", lambda: True)  # errors are only handed over off the main thread
+    win.open_first_run_setup()
+    assert _wait_for(lambda: bool(seen), v3_qapp)
+    assert seen == [True] and svc._first_run_pending()
+    assert any(note.startswith("Nothing is sorted yet") for note in notes)
+    win.close()
