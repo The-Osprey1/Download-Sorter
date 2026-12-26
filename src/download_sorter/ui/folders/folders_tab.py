@@ -4279,8 +4279,13 @@ class FoldersTab(QWidget):
         *,
         change_folder: Callable[[], str] | None = None,
         add_to_chrome: Callable[[], None] | None = None,
+        finished: Callable[[], None] | None = None,
     ) -> None:
-        """First launch: the three-step welcome, then use the existing folders that were ticked."""
+        """First launch: the two-step welcome, then use the folders already there.
+
+        ``finished`` runs once the welcome has closed and the files already in Downloads
+        are marked to stay put. Automatic sorting must not start before that.
+        """
         from download_sorter.architecture import scan_existing_folders
         from download_sorter.ui.welcome import WelcomeSheet
 
@@ -4306,6 +4311,21 @@ class FoldersTab(QWidget):
                 parent=self.window(),
             )
             sheet.exec()
+            _leave_files_then(lambda: _use_answers(sheet, scanned))
+
+        def _leave_files_then(then: Callable[[], None]) -> None:
+            def _go(_result: Any = None) -> None:
+                if finished is not None:
+                    finished()
+                then()
+
+            def _failed(err: str) -> None:
+                # Sorting stays off, so nothing can move unasked. The welcome shows again next time.
+                self.notice.emit(f"Could not finish setting up: {err}", None)
+
+            run_async(self.service.leave_loose_files, _go, _failed, parent=self)
+
+        def _use_answers(sheet: WelcomeSheet, scanned: Any) -> None:
             if sheet.folder_changed:
                 QTimer.singleShot(0, self.use_existing_folders)
             else:

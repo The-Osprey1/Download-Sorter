@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **A Microsoft Store edition.** The Store signs the app, so Windows' Smart App Control lets it run, and the Store installs its updates.
+
+### Fixed
+- **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.
+
 ## [4.4.0] - 2026-12-21
 
 ### Changed

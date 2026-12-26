@@ -395,6 +395,29 @@ class SorterService:
             on_progress=on_progress,
         )
 
+    def leave_loose_files(self) -> int:
+        """Leave every file now loose in the watched folders where it is, until the person tidies it.
+
+        Used when the welcome closes: those files were there before the app was, so
+        automatic sorting must not move them. Tidy still can, and new downloads sort as usual.
+        """
+        files: list[tuple[Path, os.stat_result]] = []
+        for root in self.watch_roots():
+            try:
+                entries = list(root.iterdir())
+            except OSError as exc:
+                logging.warning("Could not look in %s: %s", root, exc)
+                continue
+            for entry in entries:
+                try:
+                    if entry.is_file():
+                        files.append((entry, entry.stat()))
+                except OSError:
+                    continue
+        if files:
+            self.db.hold_undone_files(files)
+        return len(files)
+
     def tidy_planned(
         self,
         plan: dict[str, str],
@@ -2331,7 +2354,7 @@ class SorterService:
                     self._clear_busy(path)  # deleted or moved by the user: nothing to retry
                     continue
                 if automatic and self.db.is_undo_held(path):
-                    # Undo put it here, so it stays until the person tidies it.
+                    # Undo put it here, or it was here before the app: it stays until the person tidies it.
                     self._clear_busy(path)
                     left += 1
                     continue

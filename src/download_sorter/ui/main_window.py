@@ -3060,14 +3060,15 @@ class MainWindow(QMainWindow):
     def open_first_run_setup(self) -> bool:
         """First launch: open the Folders screen and offer the folders already in Downloads.
 
-        Opening the app counts as the first run being seen, because automatic sorting
-        waits for ``tutorial_completed``. Always returns True.
+        Closing the welcome, any way, counts as the first run being seen: automatic
+        sorting waits for ``tutorial_completed``, so nothing moves while it is open.
+        Always returns True.
         """
-        self.complete_walkthrough()
         self.tabs.setCurrentWidget(self.folders_tab)
         self.folders_tab.run_welcome(
             change_folder=self._welcome_change_folder,
             add_to_chrome=self.open_chrome_setup,
+            finished=self.complete_walkthrough,
         )
         return True
 
