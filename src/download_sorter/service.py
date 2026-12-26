@@ -58,6 +58,10 @@ from download_sorter.paths import AppPaths
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, read_zone_url
 
 
+# What browsers call a download until it finishes. Not ".tmp": other programs save that way.
+_DOWNLOAD_EXTS = frozenset({".crdownload", ".part", ".partial", ".download", ".opdownload"})
+
+
 class _TopLevelEventHandler(FileSystemEventHandler):
     """Queue new files in ``watch_root``.
 
@@ -73,7 +77,9 @@ class _TopLevelEventHandler(FileSystemEventHandler):
         on_candidate: Callable[[Path], None],
         on_nested: Callable[[Path], None] | None = None,
         on_folder: Callable[[str, bool], None] | None = None,
+        on_downloaded: Callable[[Path], None] | None = None,
     ) -> None:
+        self.on_downloaded = on_downloaded
         self.given_root = watch_root
         self.watch_root = watch_root.resolve()
         self.on_candidate = on_candidate
@@ -150,6 +156,11 @@ class _TopLevelEventHandler(FileSystemEventHandler):
             return
         src, dest = self._path(event.src_path), self._path(event.dest_path)
         renamed_in_place = src is not None and dest is not None and self._parent(src) == self._parent(dest)
+        if renamed_in_place and src.suffix.lower() in _DOWNLOAD_EXTS and self.on_downloaded is not None:
+            try:
+                self.on_downloaded(dest)
+            except Exception as exc:  # a listener must never stop the watcher
+                logging.debug("Download listener failed: %s", exc)
         self._enqueue_if_top_level(event.dest_path, new_file=renamed_in_place)
 
 
@@ -394,6 +405,38 @@ class SorterService:
             automatic=automatic,
             on_progress=on_progress,
         )
+
+    def leave_loose_files(self, seen: set[str] | None = None) -> int:
+        """Leave every file now loose in the watched folders where it is, until the person tidies it.
+
+        Used when the welcome closes: those files were there before the app was, so
+        automatic sorting must not move them. Tidy still can, and new downloads sort as usual.
+        ``seen``: the files the welcome counted in the main folder. Ones that arrived while
+        it was open are new downloads and are not held; neither is a download still running.
+        """
+        files: list[tuple[Path, os.stat_result]] = []
+        main = self.watch_root.resolve()
+        with self._lock:
+            unfinished = set(self.config.ignore_extensions)
+        for root in self.watch_roots():
+            try:
+                entries = list(root.iterdir())
+            except OSError as exc:
+                logging.warning("Could not look in %s: %s", root, exc)
+                continue
+            for entry in entries:
+                try:
+                    if not entry.is_file() or entry.suffix.lower() in unfinished:
+                        continue
+                    real = entry.resolve()
+                    if seen is not None and real.parent == main and str(real) not in seen:
+                        continue
+                    files.append((entry, entry.stat()))
+                except OSError:
+                    continue
+        if files:
+            self.db.hold_undone_files(files)
+        return len(files)
 
     def tidy_planned(
         self,
@@ -2189,7 +2232,11 @@ class SorterService:
         for root in roots:
             on_folder = self._tell_folder_listeners if root == main_root else None
             observer.schedule(
-                _TopLevelEventHandler(root, self._enqueue, self._enqueue_nested, on_folder), str(root), recursive=True
+                _TopLevelEventHandler(
+                    root, self._enqueue, self._enqueue_nested, on_folder, self.db.forget_undo_hold
+                ),
+                str(root),
+                recursive=True,
             )
         observer.start()
         with self._lock:
@@ -2331,7 +2378,7 @@ class SorterService:
                     self._clear_busy(path)  # deleted or moved by the user: nothing to retry
                     continue
                 if automatic and self.db.is_undo_held(path):
-                    # Undo put it here, so it stays until the person tidies it.
+                    # Undo put it here, or it was here before the app: it stays until the person tidies it.
                     self._clear_busy(path)
                     left += 1
                     continue
@@ -2498,6 +2545,9 @@ class SorterService:
             on_progress(total, total, "Complete")
 
         self._remember_recent(recent, batch_id)
+        if automatic:
+            for rec in moved:
+                rec["automatic"] = True  # sorted on its own, not by Tidy or Move to…
         self._finish_moves(batch_id, moved)
 
         return {

@@ -61,9 +61,23 @@ CREATE TABLE IF NOT EXISTS undo_holds (
     file_id TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
     mtime_ns INTEGER NOT NULL,
-    held_at REAL NOT NULL
+    held_at REAL NOT NULL,
+    birth_ns INTEGER NOT NULL DEFAULT 0
 );
 """
+
+
+def _birth_ns(st: os.stat_result) -> int:
+    """When the file was made, or 0 where the system doesn't say.
+
+    Windows keeps this time when a program saves by writing a new file and giving it
+    the old one's name, as Word does.
+    """
+    made = getattr(st, "st_birthtime_ns", None)
+    if made is None and os.name == "nt":
+        made = st.st_ctime_ns
+    return int(made or 0)
+
 
 # Hidden folder that holds partial copies while a cross-volume move or a ZIP
 # extraction is in progress (``<folder>\\.staging\\<id>\\``).
@@ -188,6 +202,9 @@ class StateDB:
             if "note" not in columns:
                 conn.execute("ALTER TABLE moves ADD COLUMN note TEXT NOT NULL DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_status ON moves(status)")
+            hold_columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(undo_holds)")}
+            if "birth_ns" not in hold_columns:
+                conn.execute("ALTER TABLE undo_holds ADD COLUMN birth_ns INTEGER NOT NULL DEFAULT 0")
             conn.commit()
 
     def record_move(
@@ -600,46 +617,126 @@ class StateDB:
 
     def hold_undone_files(self, files: list[tuple[Path, os.stat_result]]) -> None:
         """``hold_undone`` for every file of a folder that Undo puts back in one step."""
-        now = time.time()
         with self._lock, self._connection() as conn:
-            conn.executemany(
-                "INSERT OR REPLACE INTO undo_holds (path, file_id, size_bytes, mtime_ns, held_at) VALUES (?, ?, ?, ?, ?)",
-                [
-                    (os.path.normcase(str(path)), str(st.st_ino), int(st.st_size), int(st.st_mtime_ns), now)
-                    for path, st in files
-                ],
-            )
+            self._write_holds(conn, files)
             conn.commit()
 
+    @staticmethod
+    def _write_holds(conn: sqlite3.Connection, files: list[tuple[Path, os.stat_result]]) -> None:
+        now = time.time()
+        conn.executemany(
+            "INSERT OR REPLACE INTO undo_holds (path, file_id, size_bytes, mtime_ns, held_at, birth_ns)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (os.path.normcase(str(p)), str(st.st_ino), int(st.st_size), int(st.st_mtime_ns), now, _birth_ns(st))
+                for p, st in files
+            ],
+        )
+
     def is_undo_held(self, path: Path) -> bool:
-        """True while the file at ``path`` is the one Undo put there.
+        """True while the file at ``path`` is one that was left there on purpose.
 
         It is the same file when its file id matches (it may have been edited since),
-        or its size and time do (Undo copied it from another drive). A different file
-        that took the name later is not held, and clears the old entry.
+        its size and time do (Undo copied it from another drive), or it was made at the
+        same moment (a program saved it by replacing it). A held file that got a new name
+        in the same folder stays held. A different file that took the name later is not,
+        and clears the old entry.
         """
         key = os.path.normcase(str(path))
         with self._lock, self._connection() as conn:
             row = conn.execute("SELECT * FROM undo_holds WHERE path = ?", (key,)).fetchone()
-            if row is None:
-                return False
             try:
                 st = os.stat(path)
             except OSError:
                 return False
-            if st.st_ino and str(st.st_ino) == str(row["file_id"]):
+            if row is None:
+                if not self._renamed_from_held(conn, key, st):
+                    return False
+                self._write_holds(conn, [(path, st)])
+                conn.commit()
                 return True
-            if (int(st.st_size), int(st.st_mtime_ns)) == (int(row["size_bytes"]), int(row["mtime_ns"])):
+            looks = (int(st.st_size), int(st.st_mtime_ns))
+            unchanged = looks == (int(row["size_bytes"]), int(row["mtime_ns"]))
+            same_file = bool(st.st_ino) and str(st.st_ino) == str(row["file_id"])
+            if unchanged and same_file:
+                return True
+            if unchanged or same_file or self._saved_by_replacing(path, st, row):
+                self._write_holds(conn, [(path, st)])  # edited since: know it by how it is now
+                conn.commit()
                 return True
             conn.execute("DELETE FROM undo_holds WHERE path = ?", (key,))
             conn.commit()
             return False
 
+    @staticmethod
+    def _saved_by_replacing(path: Path, st: os.stat_result, row: sqlite3.Row) -> bool:
+        """True when a program saved the held file by putting a new one in its place.
+
+        Windows also gives the old creation time to any file that takes a name within
+        seconds of it being freed. So when the held file itself is still in the folder
+        under another name, this one is something else.
+        """
+        if not _birth_ns(st) or _birth_ns(st) != int(row["birth_ns"]):
+            return False
+        try:
+            for entry in os.scandir(path.parent):
+                if entry.name.lower().endswith(".tmp") or not entry.is_file(follow_symlinks=False):
+                    continue  # the program's own copy of the old file, about to go
+                if str(os.stat(entry.path).st_ino) == str(row["file_id"]):
+                    return False
+        except OSError:
+            return False
+        return True
+
+    def forget_undo_hold(self, path: Path) -> None:
+        """The name now belongs to a new download, so it is sorted like any other."""
+        with self._lock, self._connection() as conn:
+            conn.execute("DELETE FROM undo_holds WHERE path = ?", (os.path.normcase(str(path)),))
+            conn.commit()
+
+    @staticmethod
+    def _renamed_from_held(conn: sqlite3.Connection, key: str, st: os.stat_result) -> bool:
+        """True when the file now called ``key`` was held under another name in the same folder."""
+        if not st.st_ino:
+            return False
+        rows = conn.execute(
+            "SELECT path FROM undo_holds WHERE file_id = ? AND size_bytes = ? AND mtime_ns = ?",
+            (str(st.st_ino), int(st.st_size), int(st.st_mtime_ns)),
+        ).fetchall()
+        folder = os.path.dirname(key)
+
+        def _freed(old: str) -> bool:
+            try:
+                return os.stat(old).st_ino != st.st_ino  # another file has the old name already
+            except OSError:
+                return True
+
+        return any(os.path.dirname(str(r["path"])) == folder and _freed(str(r["path"])) for r in rows)
+
     def prune_undo_holds(self) -> int:
-        """Forget holds whose file is gone from where Undo put it."""
+        """Forget holds whose file is gone, unless its whole folder is (a drive not plugged in).
+
+        A file renamed while the app was closed keeps its hold under the new name.
+        """
         with self._lock, self._connection() as conn:
             rows = conn.execute("SELECT path FROM undo_holds").fetchall()
-            missing = [(str(r["path"]),) for r in rows if not os.path.lexists(str(r["path"]))]
+            missing = [
+                (str(r["path"]),)
+                for r in rows
+                if not os.path.lexists(str(r["path"])) and os.path.isdir(os.path.dirname(str(r["path"])))
+            ]
+            for folder in {os.path.dirname(path) for (path,) in missing}:
+                try:
+                    here = [Path(e.path) for e in os.scandir(folder) if e.is_file(follow_symlinks=False)]
+                except OSError:
+                    continue
+                for path in here:
+                    try:
+                        st = os.stat(path)
+                    except OSError:
+                        continue
+                    if self._renamed_from_held(conn, os.path.normcase(str(path)), st):
+                        self._write_holds(conn, [(path, st)])
             if missing:
                 conn.executemany("DELETE FROM undo_holds WHERE path = ?", missing)
                 conn.commit()

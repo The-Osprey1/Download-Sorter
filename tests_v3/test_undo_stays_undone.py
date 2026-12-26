@@ -81,7 +81,12 @@ def test_undone_file_stays_after_a_restart_and_tidy_still_moves_it(
 
 
 @pytest.mark.windows_only("Linux reuses a deleted file's number at once; NTFS file ids do not")
-def test_a_new_download_with_the_undone_name_is_sorted(running: SorterService, app_paths: AppPaths) -> None:
+def test_a_new_download_with_the_undone_name_is_sorted(
+    running: SorterService, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from download_sorter import db
+
+    monkeypatch.setattr(db, "_birth_ns", lambda _st: 1234)  # Windows reuses it for a name freed seconds ago
     dl = app_paths.downloads_dir
     top, filed = _sort_then_undo(running, dl)
     top.unlink()

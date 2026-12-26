@@ -26,6 +26,7 @@ import time
 from typing import Any
 
 from download_sorter.about import __version__
+from download_sorter.store_edition import is_store_install
 
 APP_AGENT = "Download-Sorter"
 REPO = "The-Osprey1/Download-Sorter"
@@ -102,6 +103,8 @@ def display_version(release: Release) -> str:
 def is_enabled(check_for_updates: bool = True) -> bool:
     if os.environ.get(DISABLE_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
         return False
+    if is_store_install():
+        return False  # the Microsoft Store updates the Store copy itself
     return bool(check_for_updates)
 
 
@@ -204,6 +207,8 @@ def check(
 ) -> Release | None:
     """The newer release, if there is one. Asks GitHub at most once a day;
     in between it answers from what the last check saw."""
+    if is_store_install():
+        return None  # the Microsoft Store updates this copy, also when someone asks by hand
     if not force and not is_enabled(enabled):
         return None
     now = time.time() if now is None else now

@@ -64,6 +64,7 @@ from download_sorter.ui.skin_picker import SkinPicker
 from download_sorter.ui.text_scale import scaled_px
 from download_sorter.ui.uninstall_dialog import UninstallDialog
 from download_sorter.ui.workers import run_async
+from download_sorter.store_edition import is_store_install
 from download_sorter.uninstall import find_uninstaller, start_uninstaller
 from download_sorter.windows_integration import (
     is_context_menu_enabled,
@@ -831,14 +832,27 @@ class SettingsTab(QWidget):
         self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
         self.btn_check_updates = InteractiveRibbonBtn("Check now", make_vector_icon("refresh", "#F5F5F7", 13))
         self.btn_check_updates.clicked.connect(self._on_check_updates_now)
-        card_updates.add_row(
-            SettingRow(
-                "Check for updates once a day",
-                "Asks GitHub for a newer version. Nothing about your files is sent.",
-                controls=[self.btn_check_updates, self.chk_check_updates],
-                search_words="update version github",
+        if is_store_install():
+            # The Store updates this copy. The controls stay built because the form reads them.
+            for control in (self.btn_check_updates, self.chk_check_updates):
+                control.setParent(card_updates)
+                control.hide()
+            card_updates.add_row(
+                SettingRow(
+                    "Updates come from the Microsoft Store",
+                    "Windows installs new versions for you.",
+                    search_words="update version store",
+                )
             )
-        )
+        else:
+            card_updates.add_row(
+                SettingRow(
+                    "Check for updates once a day",
+                    "Asks GitHub for a newer version. Nothing about your files is sent.",
+                    controls=[self.btn_check_updates, self.chk_check_updates],
+                    search_words="update version github",
+                )
+            )
         lay_backup.addWidget(card_updates)
 
         card_setup = SettingCard("Your setup")
@@ -874,7 +888,9 @@ class SettingsTab(QWidget):
         if self._uninstaller is None:
             self.btn_uninstall.setEnabled(False)
             self.btn_uninstall.setToolTip(
-                "Only the installed app can uninstall itself. This copy was not set up with the installer."
+                "This copy came from the Microsoft Store. Remove it from Installed apps in Windows Settings."
+                if is_store_install()
+                else "Only the installed app can uninstall itself. This copy was not set up with the installer."
             )
         else:
             self.btn_uninstall.setToolTip("Remove Download Sorter from this PC. You are asked first.")
