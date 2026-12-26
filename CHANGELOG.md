@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **A Microsoft Store edition.** The Store signs the app, so Windows' Smart App Control lets it run, and the Store installs its updates.
+- **The welcome shows where your own files would go.** One screen lists the folders, with counts and example names. Move them, leave them and only sort new downloads, or look at every file first. Closing the window moves nothing.
+- **A page that shows the app working.** After the welcome it says how many files moved, with one button to put them all back, then shows where your first download went, with Undo and "Wrong folder? Pick another".
+
+### Changed
+- **The first setup uses a folder you already have only when its name says what it is for,** like Pictures for images. Before, a Taxes folder with PDFs in it was given every new PDF.
 
 ### Fixed
 - **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.

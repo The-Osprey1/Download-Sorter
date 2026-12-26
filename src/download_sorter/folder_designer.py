@@ -702,6 +702,37 @@ def new_folders_in(cfg: Config, scanned: FolderArchitecture) -> list[str]:
     return out
 
 
+def use_kind_folders(cfg: Config, on_disk: list[str]) -> Config:
+    """Settings that use the person's own folder for a kind of file, such as Pictures for Images.
+
+    ``on_disk`` is the names of the folders at the top of Downloads. Only a name that says
+    the kind counts: a Taxes folder full of PDFs must not start to take every PDF.
+    Changes settings only; nothing on disk is made, moved or renamed.
+    """
+    from download_sorter.checkup import _PLACE_WORDS, name_key
+
+    def key(name: str) -> str:
+        found = name_key(name)
+        return "image" if found == "photo" else found
+
+    there = {name.lower() for name in on_disk}
+    arch = working_architecture(cfg)
+    listed = {n.name.lower() for n in arch.nodes_in_tier(1)}
+    own: dict[str, str] = {}
+    for name in sorted(on_disk, key=lambda n: (name_key(n) == "photo", n.lower())):
+        if name.lower() not in listed and name.lower() not in _PLACE_WORDS:
+            own.setdefault(key(name), name)
+    for built_in in [n.name for n in arch.nodes_in_tier(1) if n.name.lower() not in there]:
+        name = own.pop(key(built_in), "")
+        if not name:
+            continue
+        try:
+            cfg = rename_folder(cfg, built_in, name).config
+        except DesignerError:
+            continue  # that folder's name can't be used: the built-in one stays
+    return cfg
+
+
 def adopt_existing_folders(cfg: Config, scanned: FolderArchitecture, chosen: list[str]) -> Change:
     """Add the chosen folders found on disk (and the folders above them) to the settings."""
     from download_sorter.architecture import merge_architectures
@@ -1218,6 +1249,7 @@ __all__ = [
     "add_folder",
     "add_project_folders",
     "adopt_existing_folders",
+    "use_kind_folders",
     "new_folders_in",
     "advanced_rules_for",
     "extra_rules_for",

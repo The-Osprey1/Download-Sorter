@@ -38,7 +38,7 @@
 - [x] Merge #127 into 4.4.0
 - [x] `test_store_copy_never_asks_github_even_when_told_to`: `update_check.check(..., force=True)` returns `None` and never fetches
 - [x] `test_settings_in_the_store_copy_say_who_updates_it`
-- [ ] Pack, register and start the package on the Windows build machine (workflow step "Check that the Microsoft Store copy installs and runs")
+- [x] Pack, register and start the package on the Windows build machine (workflow step "Check that the Microsoft Store copy installs and runs")
 
 ### Task 2: Nothing moves during setup (done)
 
@@ -56,10 +56,10 @@
 **Consumes:** `fixes.PlanItem` list from `FoldersTab.review_plan()`; `leave_loose_files`
 **Produces:** `welcome.folder_summary(items: list[PlanItem]) -> list[FolderLine]` with `FolderLine(name: str, count: int, examples: tuple[str, ...])`, top-level folders only, most files first, two examples; `WelcomeSheet.answer: Literal["move", "leave", "review"]` (closing the window means `"leave"`)
 
-- [ ] Failing tests: `folder_summary` groups `Documents\PDF` and `Documents\Career` under Documents; the primary button reads `Move my 18 files`, `Move my 1 file`, and `Start sorting` with none; closing gives `"leave"`; picking a different folder rebuilds the lines for it; at most 8 lines, then "and N more folders"
-- [ ] Run `pytest tests_v3/test_first_run.py` and see them fail
-- [ ] Implement; `"move"` runs the existing `tidy_plan_requested` with every item's suggested folder, `"review"` opens `TidyReviewDialog`, `"leave"` moves nothing
-- [ ] Run the tests, the clipping gate and `test_plain_words.py`; commit
+- [x] Failing tests: `folder_summary` groups `Documents\PDF` and `Documents\Career` under Documents; the primary button reads `Move my 18 files`, `Move my 1 file`, and `Start sorting` with none; closing gives `"leave"`; picking a different folder rebuilds the lines for it; at most 8 lines, then "and N more folders"
+- [x] Run `pytest tests_v3/test_first_run.py` and see them fail
+- [x] Implement; `"move"` runs the existing `tidy_plan_requested` with every item's suggested folder, `"review"` opens `TidyReviewDialog`, `"leave"` moves nothing
+- [x] Run the tests, the clipping gate and `test_plain_words.py`; commit
 
 ### Task 4: The "Done" page
 
@@ -68,8 +68,8 @@
 **Consumes:** the `batch_id` of the setup move; `SorterService` undo
 **Produces:** `FirstStepsPage(QWidget)` with `show_moved(files: int, folders: int, batch_id: str)`, `show_left(files: int)`, `show_first_download(record: dict)`; `Config.first_steps_done: bool = True` (new installs `False`, existing settings files load as `True`)
 
-- [ ] Failing tests: after `"move"` the page reads `Done. 18 files are in 8 folders.`; *Put them all back* undoes only that batch and reports files it could not restore; after `"leave"` it reads `You're set. Your 18 files stay where they are.`; an upgraded install never sees the page
-- [ ] Run, see them fail, implement, run again, commit
+- [x] Failing tests: after `"move"` the page reads `Done. 18 files are in 8 folders.`; *Put them all back* undoes only that batch and reports files it could not restore; after `"leave"` it reads `You're set. Your 18 files stay where they are.`; an upgraded install never sees the page
+- [x] Run, see them fail, implement, run again, commit
 
 ### Task 5: The first download
 
@@ -77,8 +77,16 @@
 
 **Consumes:** `FirstStepsPage.show_first_download(record)`, `SorterService.refile`
 
-- [ ] Failing tests: an automatic move shows `receipt.pdf went to Documents`; a duplicate or an unmoved file leaves the page waiting; *Undo* puts the file back and it stays; *Got it* sets `first_steps_done` and the page never returns
-- [ ] Run, see them fail, implement, run again, commit
+- [x] Failing tests: an automatic move shows `receipt.pdf went to Documents`; a duplicate or an unmoved file leaves the page waiting; *Undo* puts the file back and it stays; *Got it* sets `first_steps_done` and the page never returns
+- [x] Run, see them fail, implement, run again, commit
+
+### Rulings made while building Tasks 3 to 5
+
+- The welcome uses a folder the person already has only when its name says the kind (Pictures for Images). Looking at the contents, as 4.4.0 did, sent every new PDF to a Taxes folder full of PDFs.
+- No `Config.first_steps_done`: the page only follows the one-time welcome and lives for that session.
+- The numbers on the Done page are what really moved, not what was planned.
+- *See or change every file* that is cancelled counts as "leave".
+- The welcome no longer offers the Chrome helper; it stays in Settings.
 
 ### Task 6: Release candidate and the Store submission
 

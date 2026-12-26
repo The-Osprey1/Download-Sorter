@@ -1794,6 +1794,9 @@ class MainWindow(QMainWindow):
         self.folders_tab.tidy_requested.connect(self._on_sort_now)
         self.folders_tab.tidy_plan_requested.connect(self._on_tidy_plan)
         self.folders_tab.refile_requested.connect(self._on_refile)
+        self.folders_tab.first_move_requested.connect(self._on_first_move)
+        self.folders_tab.first_undo_requested.connect(self._on_first_undo)
+        self.folders_tab.first_file_undo_requested.connect(self._on_first_file_undo)
         self.folders_tab.recycle_requested.connect(lambda paths: self._delete_watch_files(list(paths)))
 
         self._home_tab = self._build_home_tab()
@@ -2081,6 +2084,8 @@ class MainWindow(QMainWindow):
             fade_in(page, 180)
 
     def _on_background_moves_received(self, _batch_id: str, moves: list[dict[str, Any]]) -> None:
+        self.folders_tab.note_new_moves(moves)
+
         def _after_refresh() -> None:
             if moves:
                 for i, rec in enumerate(moves[:6]):
@@ -2339,6 +2344,7 @@ class MainWindow(QMainWindow):
         pass_progress: bool = False,
         finish_text: str = "Done",
         quiet: bool = False,
+        on_failed: Callable[[], None] | None = None,
     ) -> None:
         """Run a file-moving service call off the GUI thread, then ``on_done(result)``.
 
@@ -2368,6 +2374,7 @@ class MainWindow(QMainWindow):
                 self.progress_hud.finish(finish_text, kind="success")
             elif self.lbl_footer.text() == busy_text:
                 self.lbl_footer.setText(finish_text)
+            self.folders_tab.page_first.forget_files()
             on_done(result)
 
         def _failed(message: str) -> None:
@@ -2377,6 +2384,8 @@ class MainWindow(QMainWindow):
             self.banner.show_message(f"That did not finish: {message}", kind="warning")
             self.lbl_footer.setText(f"That did not finish: {message}")
             self.refresh_all()
+            if on_failed is not None:
+                on_failed()
 
         try:
             run_async(
@@ -2664,6 +2673,69 @@ class MainWindow(QMainWindow):
             busy_text="Tidying Downloads...",
             pass_progress=True,
             finish_text="Done",
+        )
+
+    def _on_first_move(self, plan: dict[str, str]) -> None:
+        """Move the files the person agreed to in the welcome, then say so on the page after it."""
+        if self._action_running:  # a repair at start-up is still running: this must not be dropped
+            QTimer.singleShot(200, lambda: self._on_first_move(plan))
+            return
+
+        def _after(res: dict[str, Any]) -> None:
+            from download_sorter.activity import slicer_wait_sentence
+
+            moved, stayed = len(res["moved"]), len(plan) - len(res["moved"])
+            note = slicer_wait_sentence(res.get("waiting_for_slicer"))
+            if not note and stayed > 0:
+                note = (
+                    "1 file is still in Downloads: it's open in another app or still downloading. Tidy moves it later."
+                    if stayed == 1
+                    else f"{stayed} files are still in Downloads: they're open in another app or still downloading. "
+                    "Tidy moves them later."
+                )
+            if moved:
+                self.header_mascot.celebrate()
+            self.folders_tab.show_first_moved(res, note)
+
+        self._run_service_action(
+            lambda report: self.service.tidy_planned(dict(plan), on_progress=report),
+            lambda res: self.refresh_all(then=lambda: _after(res)),
+            busy_text="Moving your files…",
+            pass_progress=True,
+        )
+
+    def _on_first_undo(self, batch_id: str) -> None:
+        """Put them all back: undo the welcome's move, and only that one."""
+        page = self.folders_tab.page_first
+        if self._action_running:
+            self.lbl_footer.setText("Still working on the previous request...")
+            page.put_back_failed()
+            return
+
+        def _done(res: dict[str, Any]) -> None:
+            restored = int(res.get("restored", 0) or 0)
+            more = bool(res.get("skipped_locked") or res.get("unreachable"))
+            note = self._undo_notes(res).strip()
+            self.refresh_all(then=lambda: page.show_put_back(restored, note, more=more))
+
+        self._run_service_action(
+            lambda report: self.service.undo_batch_id(batch_id, on_progress=report),
+            _done,
+            busy_text="Putting them back…",
+            pass_progress=True,
+            on_failed=page.put_back_failed,
+        )
+
+    def _on_first_file_undo(self, record: dict[str, Any]) -> None:
+        self._run_service_action(
+            lambda report: self.service.undo_single_move(int(record.get("id") or 0), on_progress=report),
+            lambda res: self.refresh_all(
+                then=lambda: self.folders_tab.page_first.show_file_back(
+                    bool(res.get("restored")), self._undo_notes(res).strip()
+                )
+            ),
+            busy_text="Putting it back…",
+            pass_progress=True,
         )
 
     def _after_sort_now(self, res: dict[str, Any]) -> None:
@@ -3067,7 +3139,6 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentWidget(self.folders_tab)
         self.folders_tab.run_welcome(
             change_folder=self._welcome_change_folder,
-            add_to_chrome=self.open_chrome_setup,
             finished=self.complete_walkthrough,
         )
         return True
@@ -3359,6 +3430,9 @@ class MainWindow(QMainWindow):
                     "That file could not be moved. It may be open in another app, or already there.", kind="warning"
                 )
                 return
+            first = self.folders_tab.page_first
+            if len(files) == 1 and str(files[0]) == str(first.record.get("dest_path")):
+                first.show_file_moved(str(res["moved"][0].get("dest_path") or ""), leaf)
             what = files[0].name if n == 1 and len(files) == 1 else f"{n} files"
             self._on_folders_notice(f"Moved {what} to {leaf}", self._undo_batches_action([str(res["batch_id"])]))
             if ask and len(files) == 1 and not os.environ.get("PYTEST_CURRENT_TEST"):

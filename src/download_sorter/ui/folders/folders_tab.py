@@ -89,6 +89,7 @@ PAGE_EMPTY = 4
 PAGE_PROJECT = 5
 PAGE_UNLISTED = 6  # a real folder in Downloads that isn't one of your folders
 PAGE_PLACE = 7  # one of the other places: a folder outside Downloads
+PAGE_FIRST = 8  # right after the welcome: what happened, and the first download
 
 # Sidebar section headers: type folders, projects, and finished projects.
 SECTION_TYPES = "types"
@@ -2412,6 +2413,10 @@ class FoldersTab(QWidget):
     tidy_requested = Signal()
     tidy_plan_requested = Signal(object)  # {file path: folder} checked in the Tidy review
     refile_requested = Signal(object, str, str)  # ([paths], folder, original folder)
+    # The page after the welcome. The window runs these and answers on ``page_first``.
+    first_move_requested = Signal(object)  # {file path: folder} agreed to in the welcome
+    first_undo_requested = Signal(str)  # that move's batch id
+    first_file_undo_requested = Signal(object)  # the first download's move record
     recycle_requested = Signal(object)  # [paths] in Downloads to send to the Recycle Bin, after a question
     easter_egg = Signal(str)  # a hidden word typed in the tester (see sorty_skins.tester_egg)
     _scan_ready = Signal(object)
@@ -2625,6 +2630,16 @@ class FoldersTab(QWidget):
         from download_sorter.ui.folders.places import PlacePage
 
         self.page_place = PlacePage(self)
+        from download_sorter.ui.folders.first_steps import FirstStepsPage
+
+        self.page_first = FirstStepsPage(self)
+        self.page_first.open_downloads.connect(self._open_downloads)
+        self.page_first.put_back.connect(self.first_undo_requested)
+        self.page_first.show_files.connect(self._show_first_files)
+        self.page_first.show_file.connect(self._show_sorted)
+        self.page_first.pick_folder.connect(self._pick_for_first_download)
+        self.page_first.undo_file.connect(self.first_file_undo_requested)
+        self.page_first.done.connect(self._leave_first_steps)
         for p in (
             self.page_folder,
             self.page_other,
@@ -2634,6 +2649,7 @@ class FoldersTab(QWidget):
             self.page_project,
             self.page_unlisted,
             self.page_place,
+            self.page_first,
         ):
             self.stack.addWidget(p)
         self.stack.setCurrentIndex(PAGE_EMPTY)
@@ -4278,80 +4294,163 @@ class FoldersTab(QWidget):
         self,
         *,
         change_folder: Callable[[], str] | None = None,
-        add_to_chrome: Callable[[], None] | None = None,
         finished: Callable[[], None] | None = None,
     ) -> None:
-        """First launch: the two-step welcome, then use the folders already there.
+        """First launch: show where the files already in Downloads would go, then do what was picked.
 
-        ``finished`` runs once the welcome has closed and the files already in Downloads
-        are marked to stay put. Automatic sorting must not start before that.
+        ``finished`` runs once the welcome has closed and those files are marked to stay
+        put. Automatic sorting must not start before that.
         """
-        from download_sorter.architecture import scan_existing_folders
-        from download_sorter.ui.welcome import WelcomeSheet
+        from download_sorter.ui import welcome
 
-        root = self.service.watch_root
+        def _failed(err: str) -> None:
+            # Sorting stays off, so nothing can move unasked. The welcome shows again next time.
+            self.notice.emit(f"Could not finish setting up: {err}", None)
 
-        def _work() -> dict[str, Any]:
-            res = scan_existing_folders(root)
-            try:
-                loose = sum(1 for p in root.iterdir() if p.is_file() and not p.name.startswith("."))
-            except OSError:
-                loose = 0
-            return {"scan": res, "loose": loose}
+        def _look(then: Callable[[dict[str, Any]], None]) -> None:
+            cfg = copy.deepcopy(self.config())
+            run_async(lambda: self._setup_state(cfg), then, _failed, parent=self)
 
-        def _done(res: dict[str, Any]) -> None:
-            scanned = res["scan"]["architecture"]
-            new = fd.new_folders_in(self.config(), scanned)
-            sheet = WelcomeSheet(
-                str(root),
-                [(_crumb(p), p) for p in new],
-                int(res["loose"]),
+        def _ask(state: dict[str, Any]) -> None:
+            seen = {"state": state}
+
+            def _look_again(show: Callable[[Any], None]) -> None:
+                def _shown(new: dict[str, Any]) -> None:
+                    seen["state"] = new
+                    if shiboken6.isValid(sheet):
+                        show(new["plan"])
+
+                _look(_shown)
+
+            sheet = welcome.WelcomeSheet(
+                str(self.service.watch_root),
+                state["plan"],
                 change_folder=change_folder,
-                add_to_chrome=add_to_chrome,
+                look_again=_look_again,
                 parent=self.window(),
             )
             sheet.exec()
-            _leave_files_then(lambda: _use_answers(sheet, scanned))
+            answer, state = sheet.answer, seen["state"]
+            if state["root"] != str(self.service.watch_root):
+                # Closed while the newly picked folder was still being read.
+                answer = welcome.LEAVE
+            run_async(self.service.leave_loose_files, lambda _n: _closed(answer, state), _failed, parent=self)
 
-        def _leave_files_then(then: Callable[[], None]) -> None:
-            def _go(_result: Any = None) -> None:
-                if finished is not None:
-                    finished()
-                then()
-
-            def _failed(err: str) -> None:
-                # Sorting stays off, so nothing can move unasked. The welcome shows again next time.
-                self.notice.emit(f"Could not finish setting up: {err}", None)
-
-            run_async(self.service.leave_loose_files, _go, _failed, parent=self)
-
-        def _use_answers(sheet: WelcomeSheet, scanned: Any) -> None:
-            if sheet.folder_changed:
-                QTimer.singleShot(0, self.use_existing_folders)
+        def _closed(answer: str, state: dict[str, Any]) -> None:
+            if state["root"] == str(self.service.watch_root):
+                # Pictures instead of a new Images, when that is the folder they already have.
+                before = self.config()
+                after = fd.use_kind_folders(copy.deepcopy(before), state["plan"].existing)
+                if after.to_dict() != before.to_dict():
+                    self.config_committed.emit(after)
+            if finished is not None:
+                finished()
+            plan = state["plan"]
+            self.page_first.wait_for_download(state["there"])
+            if answer == welcome.MOVE:
+                self.first_move_requested.emit({item.path: item.dest for item in plan.items})
+            elif answer == welcome.REVIEW:
+                self._review_first_files(plan.items, plan.staying)
             else:
-                chosen = sheet.chosen_folders()
-                if chosen and self.apply(lambda cfg: fd.adopt_existing_folders(cfg, scanned, chosen)):
-                    self._selected = chosen[0]
-                    self.show_page(PAGE_FOLDER)
-                if sheet.wants_tidy:
-                    # Set it up: show where the loose files would go. Nothing moves until they agree.
-                    QTimer.singleShot(0, self._tidy_after_setup)
-            if sheet.wants_chrome and add_to_chrome is not None:
-                QTimer.singleShot(0, add_to_chrome)
+                self.show_first_left(len(plan.items) + plan.staying)
+            self.scan_disk()
 
-        run_async(
-            _work,
-            _done,
-            lambda err: self.notice.emit(f"Could not read your Downloads: {err}", None),
-            parent=self,
+        _look(_ask)
+
+    def _setup_state(self, cfg: Config) -> dict[str, Any]:
+        """What the welcome shows about Downloads, worked out with the folders they already have.
+
+        Reads the disk: call it off the main thread.
+        """
+        from download_sorter.ui.welcome import SetupPlan
+
+        root = self.service.watch_root
+        tops = sorted(
+            (p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith((".", "$", "~"))), key=str.lower
         )
+        cfg = fd.use_kind_folders(cfg, tops)
+        loose = [
+            candidate_from_path(p)
+            for p in sorted(root.iterdir(), key=lambda p: p.name.lower())
+            if p.is_file() and not p.name.startswith(".")
+        ]
+        decisions = _route_files(loose, self.service.list_held_3mf(), cfg)
+        return {
+            "root": str(root),
+            "there": {str(cand.path.resolve()) for cand in loose if cand.path is not None},
+            "plan": SetupPlan(
+                items=fixes.build_plan(decisions, cfg),
+                existing=tops,
+                staying=sum(1 for _cand, dec in decisions if dec.action == "leave"),
+            ),
+        }
 
-    def _tidy_after_setup(self, tries: int = 0) -> None:
-        """Open Tidy's review once Downloads has been looked at, so it lists every loose file."""
-        if (not self._scanned or self._scan_running) and tries < 60:
-            QTimer.singleShot(150, lambda: self._tidy_after_setup(tries + 1))
+    def _show_first_files(self) -> None:
+        items = self.review_plan()
+        if items:
+            self._review_first_files(items, len(self._loose) - len(items))
+        else:
+            self.notice.emit("No folder takes the files in Downloads yet, so they stay where they are.", None)
+
+    def _review_first_files(self, items: list[fixes.PlanItem], staying: int) -> None:
+        dlg = TidyReviewDialog(
+            items,
+            self,
+            folders=self.move_targets(),
+            save_rule=self.save_fix_rule,
+            save_project=self.save_project,
+            route=self.route_item,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.first_move_requested.emit(dlg.plan())
+        else:
+            self.show_first_left(len(items) + staying)
+
+    def show_first_moved(self, res: dict[str, Any], note: str = "") -> None:
+        """The welcome's move finished. ``note`` says why some files stayed, if any did."""
+        from download_sorter.ui.folders.first_steps import top_folder
+
+        moved = list(res.get("moved") or [])
+        if not moved:
+            self.show_first_left(len(self._loose))
+            if note:
+                self.page_first.body.setText(note)
             return
-        self.review_and_tidy()
+        tops = {top_folder(str(m.get("dest_path") or ""), self.service.watch_root.resolve()).lower() for m in moved}
+        self.page_first.show_moved(len(moved), len(tops), str(res.get("batch_id") or ""), note)
+        self.show_page(PAGE_FIRST)
+
+    def show_first_left(self, files: int) -> None:
+        self.page_first.show_left(files)
+        self.show_page(PAGE_FIRST)
+
+    def note_new_moves(self, moves: list[dict[str, Any]]) -> None:
+        """Files were just sorted: show the first new download on the page that waits for it."""
+        from download_sorter.ui.folders.first_steps import top_folder
+
+        page = self.page_first
+        first = next((m for m in moves if page.is_first_download(m)), None)
+        if first is not None:
+            page.show_first_download(first, top_folder(str(first.get("dest_path") or ""), self.service.watch_root.resolve()))
+
+    def _pick_for_first_download(self, record: dict[str, Any], button: QWidget) -> None:
+        path = Path(str(record.get("dest_path") or ""))
+        try:
+            now = fd.norm_path(str(path.parent.relative_to(self.service.watch_root.resolve())))
+        except ValueError:
+            now = ""
+        menu = folder_menu(self, self.move_targets(), now, lambda dest: self.refile_requested.emit([path], dest, now))
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+
+    def _open_downloads(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.service.watch_root)))
+
+    def _leave_first_steps(self) -> None:
+        self._page = PAGE_EMPTY
+        self._selected = ""
+        self._select_first_folder()
+        if self._page == PAGE_EMPTY:
+            self.show_page(PAGE_EMPTY)
 
     def use_existing_folders(self, when_none: str = "") -> None:
         """Offer the folders already in Downloads as sorting folders. Nothing moves.
