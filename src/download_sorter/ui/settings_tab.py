@@ -832,14 +832,27 @@ class SettingsTab(QWidget):
         self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
         self.btn_check_updates = InteractiveRibbonBtn("Check now", make_vector_icon("refresh", "#F5F5F7", 13))
         self.btn_check_updates.clicked.connect(self._on_check_updates_now)
-        card_updates.add_row(
-            SettingRow(
-                "Check for updates once a day",
-                "Asks GitHub for a newer version. Nothing about your files is sent.",
-                controls=[self.btn_check_updates, self.chk_check_updates],
-                search_words="update version github",
+        if is_store_install():
+            # The Store updates this copy. The controls stay built because the form reads them.
+            for control in (self.btn_check_updates, self.chk_check_updates):
+                control.setParent(card_updates)
+                control.hide()
+            card_updates.add_row(
+                SettingRow(
+                    "Updates come from the Microsoft Store",
+                    "Windows installs new versions for you.",
+                    search_words="update version store",
+                )
             )
-        )
+        else:
+            card_updates.add_row(
+                SettingRow(
+                    "Check for updates once a day",
+                    "Asks GitHub for a newer version. Nothing about your files is sent.",
+                    controls=[self.btn_check_updates, self.chk_check_updates],
+                    search_words="update version github",
+                )
+            )
         lay_backup.addWidget(card_updates)
 
         card_setup = SettingCard("Your setup")

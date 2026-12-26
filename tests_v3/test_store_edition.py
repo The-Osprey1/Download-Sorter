@@ -77,6 +77,32 @@ def test_store_copy_starts_at_sign_in_through_its_shortcut(monkeypatch: pytest.M
     assert windows_integration.resolve_executable() == str(shortcut)
 
 
+def test_store_copy_never_asks_github_even_when_told_to(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setattr(update_check, "is_store_install", lambda: True)
+    asked: list[bool] = []
+
+    assert update_check.check(tmp_path, force=True, fetch=lambda: asked.append(True)) is None
+    assert asked == []
+
+
+def test_settings_in_the_store_copy_say_who_updates_it(v3_qapp, app_paths, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN001
+    from PySide6.QtWidgets import QLabel
+
+    from download_sorter.service import SorterService
+    from download_sorter.ui import settings_tab
+    from download_sorter.ui.main_window import MainWindow
+
+    monkeypatch.setattr(settings_tab, "is_store_install", lambda: True)
+    win = MainWindow(SorterService(app_paths))
+    try:
+        texts = [label.text() for label in win.settings.findChildren(QLabel)]
+        assert "Updates come from the Microsoft Store" in texts
+        assert "Check for updates once a day" not in texts
+        assert win.settings.btn_check_updates.isHidden() and win.settings.chk_check_updates.isHidden()
+    finally:
+        win.close()
+
+
 # --------------------------------------------------------------------------- building the package
 def test_store_version_keeps_the_last_number_for_the_store():
     assert store_build.store_version("4.0.0") == "4.0.0.0"

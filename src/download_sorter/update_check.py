@@ -207,6 +207,8 @@ def check(
 ) -> Release | None:
     """The newer release, if there is one. Asks GitHub at most once a day;
     in between it answers from what the last check saw."""
+    if is_store_install():
+        return None  # the Microsoft Store updates this copy, also when someone asks by hand
     if not force and not is_enabled(enabled):
         return None
     now = time.time() if now is None else now
