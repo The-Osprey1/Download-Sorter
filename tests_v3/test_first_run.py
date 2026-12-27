@@ -283,3 +283,18 @@ def test_a_missing_downloads_folder_shows_the_welcome_and_says_nothing_is_sorted
     assert seen == [True] and svc._first_run_pending()
     assert any(note.startswith("Nothing is sorted yet") for note in notes)
     win.close()
+
+
+def test_enter_and_space_do_not_answer_the_welcome(v3_qapp) -> None:  # noqa: ANN001
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    sheet = _sheet({"a.pdf": "Documents"})
+    sheet.show()  # it opens on its own, maybe while the person is typing somewhere else
+    v3_qapp.processEvents()
+    for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+        QTest.keyClick(sheet.focusWidget() or sheet, key)
+    assert sheet.isVisible() and sheet.answer == "leave"
+    sheet.primary.setFocus()
+    QTest.keyClick(sheet.primary, Qt.Key.Key_Space)
+    assert not sheet.isVisible() and sheet.answer == "move", "the keyboard still works once a button is chosen"

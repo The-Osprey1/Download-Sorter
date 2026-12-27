@@ -5,7 +5,7 @@
 Everything lives in FOLDER: ``Downloads`` with made-up sample files, and ``settings``.
 It is a second app with its own name, so an installed Download Sorter keeps running.
 This copy can't change the registry (Chrome link, right-click menu, start with
-Windows), slicer settings or the installed app, and never looks at the real Downloads.
+Windows), slicer settings, the Claude app or the installed app, and never looks at the real Downloads.
 
 ``--fresh`` starts over. Nothing is deleted: the last try is renamed and kept.
 """
@@ -57,7 +57,7 @@ def prepare(folder: Path, *, fresh: bool = False) -> tuple[Path, Path]:
 
 def keep_apart(folder: Path) -> None:
     """Block everything this copy could change outside ``folder``."""
-    from download_sorter import chrome_bridge, slicer_sync, twin_folders, uninstall
+    from download_sorter import chrome_bridge, claude_setup, slicer_sync, twin_folders, uninstall
 
     def _refuse(*_a: object, **_k: object) -> None:
         raise PermissionError("Not in a tryout copy")
@@ -71,6 +71,20 @@ def keep_apart(folder: Path) -> None:
     slicer_sync._config_root = lambda: None
     twin_folders.HOME_OVERRIDE = folder
     uninstall.find_uninstaller = lambda *_a, **_k: None
+    claude_setup.config_files = lambda *_a, **_k: []  # as if the Claude app is not installed
+
+
+def close_running_try() -> None:
+    """Close a try-out that is still open. Never the installed app: it has another name."""
+    from download_sorter.ipc import send_ipc_command
+
+    if send_ipc_command("quit", server_name=IPC_NAME) is None:
+        return
+    for _ in range(40):
+        time.sleep(0.25)
+        if send_ipc_command("ping", server_name=IPC_NAME, timeout_ms=200) is None:
+            break
+    time.sleep(1.0)  # its files close a moment after it stops answering
 
 
 def main() -> int:
@@ -86,6 +100,8 @@ def main() -> int:
     real = AppPaths.default().data_dir.resolve()
     if folder == real or real in folder.parents or folder in real.parents:
         raise SystemExit("Pick a folder away from the installed app's settings.")
+    if args.fresh:
+        close_running_try()
     downloads, settings = prepare(folder, fresh=args.fresh)
     keep_apart(folder)
     paths = AppPaths(data_dir=settings, downloads_dir=downloads)

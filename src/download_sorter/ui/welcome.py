@@ -169,7 +169,6 @@ class WelcomeSheet(QDialog):
         buttons.setSpacing(10)
         self.primary = QPushButton("Start sorting", self)
         self.primary.setObjectName("WelcomePrimary")
-        self.primary.setDefault(True)
         self.primary.clicked.connect(self._on_primary)
         self.secondary = QPushButton("Leave them, only sort new downloads", self)
         self.secondary.setObjectName("WelcomeSecond")
@@ -203,6 +202,10 @@ class WelcomeSheet(QDialog):
         lay.addLayout(foot)
         for btn in (self.primary, self.secondary, self.review, self.change):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            # Enter must not answer: this window opens on its own, maybe while they are typing.
+            btn.setAutoDefault(False)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocus()
 
         self._show_folder(watch_folder)
         self.set_plan(plan)
