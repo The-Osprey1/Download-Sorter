@@ -95,6 +95,7 @@ def label_as_tryout(downloads: Path) -> None:
     from PySide6.QtWidgets import QPushButton
 
     from download_sorter.ui import tray_app
+    from download_sorter.ui.settings_tab import SettingsTab
 
     class TryoutTray(tray_app.QSystemTrayIcon):
         def setToolTip(self, text: str) -> None:  # noqa: N802 - Qt's name
@@ -104,6 +105,7 @@ def label_as_tryout(downloads: Path) -> None:
         def __init__(self, *args: object, **kwargs: object) -> None:
             super().__init__(*args, **kwargs)
             self.setWindowTitle("TRY-OUT of Download Sorter 5")
+            SettingsTab.startup_problem = "This is a try-out, so that only works in your installed Download Sorter."
             page = self.folders_tab.page_first
             self.btn_pretend = QPushButton("Pretend to download a file", page.file_row.parentWidget())
             self.btn_pretend.setObjectName("Primary")

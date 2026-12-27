@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The window always opens on a screen.** On a PC with several screens at different scaling it could open past the edge of all of them, at twice its size, so nothing seemed to happen. It now opens in the middle of the main screen, and comes back when you open it from the icon next to the clock.
 
+- **"Start when I sign in to Windows" and the right-click menu switch work again.** Since at least 4.3.0, both went back to off as soon as you pressed them, and nothing changed in Windows. If Windows refuses the change, the switch goes back and the app says why. If you turned the app off in Task Manager, the switch shows off and tells you where to turn it on.
+
 ## [4.4.0] - 2026-12-21
 
 ### Changed

@@ -69,6 +69,7 @@ from download_sorter.uninstall import find_uninstaller, start_uninstaller
 from download_sorter.windows_integration import (
     is_context_menu_enabled,
     is_startup_enabled,
+    is_startup_turned_off_in_windows,
     set_context_menu_enabled,
     set_startup_enabled,
 )
@@ -142,6 +143,9 @@ def _make_scroll_page(title: str, subtitle: str) -> tuple[QScrollArea, QVBoxLayo
 
 class SettingsTab(QWidget):
     """Settings, with a sidebar of sections on the left and the open one on the right."""
+
+    # Said instead of the usual warning when this copy may not change Windows (a try-out).
+    startup_problem = ""
 
     # Older names for sections, still used by links elsewhere in the app.
     _PREFS_SECTION_ALIASES = {
@@ -1222,6 +1226,9 @@ class SettingsTab(QWidget):
 
     def _save_settings_form(self) -> None:
         cfg, hotkey_note = self._settings_form_config()
+        # Saving redraws this form from what is saved, and Windows keeps these two: read them first.
+        want_startup = self.chk_startup.isChecked()
+        want_ctx = self.chk_context_menu.isChecked()
         self.win._preview_toast_mgr.default_duration_ms = int(cfg.ribbon_timeout_seconds * 1000)
         self.edit_qs_hotkey.setText(cfg.quick_switcher_hotkey)
         self.win._commit_config(cfg)
@@ -1229,17 +1236,30 @@ class SettingsTab(QWidget):
             QTimer.singleShot(150, self.win._on_sort_now)
 
         warnings: list[str] = []
-        want_startup = self.chk_startup.isChecked()
-        if want_startup != is_startup_enabled() and not set_startup_enabled(want_startup):
-            warnings.append("Could not update Windows Startup setting.")
-        want_ctx = self.chk_context_menu.isChecked()
+        if want_startup != is_startup_enabled():
+            if not set_startup_enabled(want_startup):
+                warnings.append(self.startup_problem or "Windows didn't let me change whether I start when you sign in.")
+            elif want_startup and is_startup_turned_off_in_windows():
+                warnings.append(
+                    "Download Sorter is turned off in Windows' own list of startup apps, so Windows won't start it. "
+                    "Open Task Manager, choose Startup apps, and enable Download Sorter there."
+                )
         if want_ctx != is_context_menu_enabled() and not set_context_menu_enabled(want_ctx):
-            warnings.append("Could not update File Explorer right-click menu setting.")
+            warnings.append(self.startup_problem or "Windows didn't let me change the right-click menu.")
 
+        # Show what Windows really has now, also after a refusal: a switch left on would
+        # bring the same warning back with every other setting.
+        for switch, real in (
+            (self.chk_startup, is_startup_enabled()),
+            (self.chk_context_menu, is_context_menu_enabled()),
+        ):
+            switch.blockSignals(True)
+            switch.setChecked(real)
+            switch.blockSignals(False)
         if warnings:
-            QMessageBox.warning(self, "Windows Integration Warning", "\n".join(warnings))
-            self.win.banner.show_message("Saved settings, but Windows integration update failed.", kind="warning")
-            self.win.lbl_footer.setText("Saved settings, but Windows integration update failed.")
+            text = "\n".join(dict.fromkeys(warnings))
+            self.win.banner.show_message(text, kind="warning")
+            self.win.lbl_footer.setText(text)
         elif hotkey_note:
             self.win.banner.show_message(hotkey_note, kind="warning")
             self.win.lbl_footer.setText(hotkey_note)
