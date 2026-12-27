@@ -43,6 +43,9 @@ def _present_window(window: MainWindow) -> None:
     window.show()
     window.raise_()
     window.activateWindow()
+    window.keep_on_screen()
+    # Moving between screens with different scaling can change the size once more.
+    QTimer.singleShot(600, window, window.keep_on_screen)
 
 
 def make_moves_ribbon_handler(

@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.
 
+- **The window always opens on a screen.** On a PC with several screens at different scaling it could open past the edge of all of them, at twice its size, so nothing seemed to happen. It now opens in the middle of the main screen, and comes back when you open it from the icon next to the clock.
+
 ## [4.4.0] - 2026-12-21
 
 ### Changed

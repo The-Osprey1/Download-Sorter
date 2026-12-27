@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QSize, QTimer, Signal
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
@@ -77,6 +77,7 @@ from download_sorter.ui.text_scale import scaled_px
 from download_sorter.ui.chrome_setup_dialog import ChromeSetupDialog
 from download_sorter.ui.chrome_walkthrough import ChromeExtensionWalkthroughDialog
 from download_sorter.ui.sorty_scenes import KonamiWatcher, SortyStageOverlay, StartupSplash
+from download_sorter.ui.on_screen import centre_on_main_screen, keep_on_screen
 from download_sorter.ui.motion import (
     AnimatedBanner,
     AnimatedRibbon,
@@ -1725,6 +1726,7 @@ def _draft_rule_from_suggestion(sugg: dict[str, Any]) -> Rule:
 class MainWindow(QMainWindow):
     """Unified, Apple-clean Download Sorter control window."""
 
+    START_SIZE = QSize(1100, 760)
     moves_received = Signal(str, list)
     # The uninstaller has started; the app should quit so it can remove the files.
     uninstall_started = Signal()
@@ -1759,7 +1761,8 @@ class MainWindow(QMainWindow):
         self._konami.matched.connect(lambda: self.play_sorty_egg("flip"))
         self._splash: StartupSplash | None = None
         self.setWindowTitle(f"Download Sorter v{__version__}")
-        self.resize(1100, 760)
+        self.resize(self.START_SIZE)
+        centre_on_main_screen(self)
         self.setStyleSheet(STYLESHEET)
 
         central = QWidget(self)
@@ -2932,8 +2935,14 @@ class MainWindow(QMainWindow):
         splash.finished.connect(self._on_splash_finished)
         return splash.play()
 
+    def keep_on_screen(self) -> None:
+        """Bring the window back if it ended up off every screen, or larger than its screen."""
+        if self.isVisible():
+            keep_on_screen(self, self.START_SIZE)
+
     def _on_splash_finished(self) -> None:
         self._splash = None
+        self.keep_on_screen()
         if not self._first_run_prompted and not self.service.config.tutorial_completed and self.isVisible():
             QTimer.singleShot(150, self._maybe_show_first_run_walkthrough)
 
