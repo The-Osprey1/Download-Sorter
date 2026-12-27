@@ -33,3 +33,28 @@ def test_a_folder_with_other_files_is_refused(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         tryout.prepare(tmp_path)
     assert [p.name for p in tmp_path.iterdir()] == ["something.pdf"]
+
+
+def test_the_tryout_says_so_and_can_pretend_a_download(v3_qapp, app_paths, monkeypatch) -> None:  # noqa: ANN001
+    from download_sorter.config import Config, save_config
+    from download_sorter.service import SorterService
+    from download_sorter.ui import tray_app
+
+    monkeypatch.setattr(tray_app, "MainWindow", tray_app.MainWindow)  # put back after the test
+    monkeypatch.setattr(tray_app, "QSystemTrayIcon", tray_app.QSystemTrayIcon)
+    save_config(Config.with_starter_defaults(), app_paths)
+    dl = app_paths.downloads_dir
+    tryout.label_as_tryout(dl)
+    win = tray_app.MainWindow(SorterService(app_paths))
+    win.refresh_all()
+    assert "TRY-OUT" in win.windowTitle()
+    page = win.folders_tab.page_first
+    page.wait_for_download(set())
+    win.folders_tab.show_first_left(0)
+    assert "try-out" in page.card_body.text() and not win.btn_pretend.isHidden()
+    win.btn_pretend.click()
+    assert (dl / "receipt-1.pdf").is_file()
+    moved = win.service.scan_top_level_now(settle_seconds=0.0, automatic=True)["moved"]
+    win._on_background_moves_received("b", moved)
+    assert page.card_title.text() == "receipt-1.pdf went to Documents" and win.btn_pretend.isHidden()
+    win.close()

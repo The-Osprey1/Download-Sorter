@@ -74,6 +74,63 @@ def keep_apart(folder: Path) -> None:
     claude_setup.config_files = lambda *_a, **_k: []  # as if the Claude app is not installed
 
 
+def pretend_download(downloads: Path) -> Path:
+    """Put a new made-up file in the sample Downloads the way a browser does."""
+    number = 1
+    while any(downloads.rglob(f"receipt-{number}.pdf")):
+        number += 1
+    done = downloads / f"receipt-{number}.pdf"
+    part = done.with_name(done.name + ".crdownload")
+    part.write_bytes(f"made-up receipt {number}\n".encode() * 40)
+    part.rename(done)
+    return done
+
+
+def label_as_tryout(downloads: Path) -> None:
+    """Tell this copy apart from the installed one, and stand in for the browser.
+
+    A browser saves to the real Downloads, which this copy doesn't watch.
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QPushButton
+
+    from download_sorter.ui import tray_app
+
+    class TryoutTray(tray_app.QSystemTrayIcon):
+        def setToolTip(self, text: str) -> None:  # noqa: N802 - Qt's name
+            super().setToolTip(f"TRY-OUT of {text}")
+
+    class TryoutWindow(tray_app.MainWindow):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            self.setWindowTitle("TRY-OUT of Download Sorter 5")
+            page = self.folders_tab.page_first
+            self.btn_pretend = QPushButton("Pretend to download a file", page.file_row.parentWidget())
+            self.btn_pretend.setObjectName("Primary")
+            self.btn_pretend.clicked.connect(lambda: pretend_download(downloads))
+            card = page.file_row.parentWidget().layout()
+            card.addWidget(self.btn_pretend)
+            card.setAlignment(self.btn_pretend, Qt.AlignmentFlag.AlignLeft)
+            after, first = page._after, page.show_first_download
+
+            def _after(**kw: object) -> None:
+                after(**kw)
+                if not page.record:
+                    page.card_body.setText(
+                        "This is a try-out, so your browser's downloads don't come here. Press the button instead: "
+                        "a made-up receipt arrives, and I sort it a few seconds later."
+                    )
+
+            def _first(record: dict, folder: str) -> None:
+                self.btn_pretend.hide()
+                first(record, folder)
+
+            page._after, page.show_first_download = _after, _first
+
+    tray_app.QSystemTrayIcon = TryoutTray
+    tray_app.MainWindow = TryoutWindow
+
+
 def close_running_try() -> None:
     """Close a try-out that is still open. Never the installed app: it has another name."""
     from download_sorter.ipc import send_ipc_command
@@ -111,6 +168,7 @@ def main() -> int:
 
     from download_sorter.ui.tray_app import run_app
 
+    label_as_tryout(downloads)
     os.chdir(folder)
     return run_app(paths, ipc_name=IPC_NAME)
 
