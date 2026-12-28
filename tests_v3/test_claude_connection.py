@@ -288,7 +288,7 @@ class _Trip:
         self.backend = cc.Backend(app_paths, sender=self.send, sleep=self.press, wait_seconds=5)
 
     def send(self, cmd: str, payload: dict[str, Any], _timeout: int) -> dict[str, Any] | None:
-        if cmd in ("claude_submit", "claude_status", "claude_undo", "ping"):
+        if cmd in ("claude_submit", "claude_status", "claude_undo", "claude_read", "ping"):
             # The app reloads settings when they change; the test changed them on disk.
             if cmd == "claude_submit":
                 self.svc.reload_config()
@@ -505,6 +505,39 @@ def test_turning_off_in_the_app_refuses_requests(app_paths: AppPaths, v3_qapp, r
         assert resp["ok"] is False and "turned off" in resp["error"]
     finally:
         trip.close()
+
+
+def test_the_helper_asks_the_app_and_never_reads_an_old_copy(app_paths: AppPaths, v3_qapp, ready_file: Path, tmp_path: Path) -> None:
+    """Started by a packaged Claude app, Windows can show the helper a private, old settings folder."""
+    old_copy = AppPaths(data_dir=tmp_path / "private copy")
+    trip = _Trip(app_paths, v3_qapp, "approve")
+    try:
+        helper = cc.Backend(old_copy, sender=trip.send, sleep=trip.press, wait_seconds=5, through_app=True)
+        seen = cc.call_tool(helper, "get_overview", {})
+        assert seen["isError"] is False, seen
+        assert seen["structuredContent"]["downloads_folder"] == str(app_paths.downloads_dir.resolve())
+        listed = cc.call_tool(helper, "list_files", {})["structuredContent"]
+        assert [f["file"] for f in listed["files"]] == ["lamp_wiring.pdf"]
+        assert cc.call_tool(helper, "get_recent_activity", {})["isError"] is False
+        done = cc.call_tool(helper, "propose_sort_waiting", {})["structuredContent"]
+        assert done["status"] == "done" and done["moved"] == 1
+
+        trip.svc.config.claude_connection_enabled = False
+        for tool in cc.public_tools():
+            res = cc.call_tool(helper, tool["name"], {})
+            assert res["isError"] is True and "turned off" in res["content"][0]["text"], tool["name"]
+        assert not old_copy.data_dir.exists(), "the helper must not write a settings folder of its own"
+    finally:
+        trip.close()
+
+
+def test_the_helper_says_to_open_the_app_instead_of_guessing(tmp_path: Path) -> None:
+    nowhere = AppPaths(data_dir=tmp_path / "private copy")
+    helper = cc.Backend(nowhere, sender=lambda _c, _p, _t: None, sleep=lambda _s: None, wait_seconds=0, through_app=True)
+    for tool in cc.public_tools():
+        res = cc.call_tool(helper, tool["name"], {})
+        assert res["isError"] is True and "open Download Sorter" in res["content"][0]["text"], tool["name"]
+    assert not nowhere.data_dir.exists()
 
 
 # ---------------------------------------------------------------------------

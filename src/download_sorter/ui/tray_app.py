@@ -233,6 +233,18 @@ def build_ipc_handler(
             else:
                 window.refresh_all()
             return {"ok": True, "move_id": move_id, "batch_id": batch_id}
+        if cmd == "claude_read":
+            # The helper reads nothing itself: this app answers, off the window's thread.
+            from download_sorter.claude_connection import read_in_app
+
+            reply = DeferredReply()
+            run_async(
+                lambda: read_in_app(service, req.get("tool"), req.get("args")),
+                reply.resolve,
+                lambda message: reply.resolve({"ok": False, "error": message}),
+                parent=parent,
+            )
+            return reply
         if cmd in ("claude_submit", "claude_status", "claude_undo"):
             bridge = _claude_bridge()
             if cmd == "claude_submit":
