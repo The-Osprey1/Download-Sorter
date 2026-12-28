@@ -2093,7 +2093,8 @@ class _ListPage(QWidget):
         lay.addWidget(self.list, 1)
         self.empty = QLabel("Nothing here. Nice and tidy.", self)
         self.empty.setObjectName("Muted")
-        lay.addWidget(self.empty)
+        # Takes the room the hidden list leaves, so the page doesn't spread out.
+        lay.addWidget(self.empty, 1, Qt.AlignmentFlag.AlignTop)
         self.actions_host = QWidget(self)
         self.actions = FlowLayout(self.actions_host, spacing=8)
         lay.addWidget(self.actions_host)

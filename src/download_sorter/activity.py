@@ -132,7 +132,8 @@ def headline(change: RecentChange) -> str:
         return f"Kept both versions of {change.title}"
     if change.subtitle in ("Folder moved", "Folder renamed"):
         return change.title
-    return f"{change.title}: {change.subtitle.lower()}"
+    # Only the first letter goes small: a folder called PDF keeps its name.
+    return f"{change.title}: {change.subtitle[:1].lower()}{change.subtitle[1:]}"
 
 
 def moved_sentence(moves: list[Any], root: Path) -> str:

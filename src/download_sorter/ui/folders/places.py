@@ -87,7 +87,7 @@ class PlacesSection(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 4, 0, 0)
         lay.setSpacing(2)
-        self.head = _label("OTHER PLACES", self, "SideEyebrow", wrap=False)
+        self.head = _label("Other places", self, "SideEyebrow", wrap=False)
         self.head.setToolTip("Folders outside Downloads that some files are sent to")
         lay.addWidget(self.head)
         self.rows_box = QVBoxLayout()

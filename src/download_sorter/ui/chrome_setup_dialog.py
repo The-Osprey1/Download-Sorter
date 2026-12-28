@@ -38,6 +38,7 @@ from download_sorter.chrome_setup import (
     reveal_in_explorer,
     start_chrome_setup,
 )
+from download_sorter.ui import appearance
 from download_sorter.ui.chrome_pictures import CHROME_STEPS, ChromeStep, ChromeStepPicture
 from download_sorter.ui.motion import (
     InteractiveRibbonBtn,
@@ -226,8 +227,8 @@ class ChromeSetupDialog(QDialog):
         self.step_rows[2].add_action(self.btn_show_folder)
 
         self.lbl_cant_drag = QLabel(
-            '<a href="unpacked" style="color: #64D2FF; text-decoration: none;">Can\'t drag it?</a>'
-            '<span style="color: #8E8E93;"> Click Load unpacked, press Ctrl+V, then Enter.</span>'
+            f'<a href="unpacked" style="color: {appearance.c("#4DA3FF")}; text-decoration: none;">Can\'t drag it?</a>'
+            f'<span style="color: {appearance.c("#8E8E93")};"> Click Load unpacked, press Ctrl+V, then Enter.</span>'
         )
         self.lbl_cant_drag.setWordWrap(True)
         self.lbl_cant_drag.setStyleSheet("font-size: 12px; background: transparent; border: none;")

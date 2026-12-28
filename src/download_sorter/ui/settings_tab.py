@@ -347,6 +347,11 @@ class SettingsTab(QWidget):
         btn_add_extra.setToolTip("Choose another folder to keep tidy, like your Desktop or Screenshots")
         btn_add_extra.clicked.connect(self._browse_extra_folder)
         btn_remove_extra = InteractiveRibbonBtn("Remove")
+        # Nothing to remove until a folder in the list is picked.
+        btn_remove_extra.setEnabled(False)
+        self.list_extra_folders.itemSelectionChanged.connect(
+            lambda: btn_remove_extra.setEnabled(bool(self.list_extra_folders.selectedItems()))
+        )
         btn_remove_extra.setToolTip("Stop tidying the selected folder (files already sorted stay where they are)")
         btn_remove_extra.clicked.connect(self._remove_extra_folder_and_save)
         card_folders.add_row(
@@ -609,7 +614,7 @@ class SettingsTab(QWidget):
         self.spin_ribbon_timeout.setSingleStep(1.0)
         self.spin_ribbon_timeout.setSuffix(" s")
         self.spin_ribbon_timeout.setFixedWidth(80)
-        self.btn_preview_ribbon = InteractiveRibbonBtn("Show a Sample")
+        self.btn_preview_ribbon = InteractiveRibbonBtn("Show a sample")
         self.btn_preview_ribbon.setToolTip("Display a sample alert in the top-right corner")
         self.btn_preview_ribbon.clicked.connect(self._on_preview_ribbon)
         self.btn_close_ribbons = InteractiveRibbonBtn("Close alerts")
@@ -719,12 +724,8 @@ class SettingsTab(QWidget):
         chrome_row.addStretch(1)
         chrome_col.addLayout(chrome_row)
 
-        self.lbl_chrome_hint = QLabel(
-            '<span style="color: #AEAEB2;">One click gets everything ready and opens Chrome. '
-            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
-            '<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Show me with pictures →</b></a>  '
-            f'<span style="color: #8E8E93;">(Extension ID: {CHROME_EXTENSION_ID})</span>'
-        )
+        self.lbl_chrome_hint = QLabel()
+        self._write_chrome_hint()
         self.lbl_chrome_hint.setObjectName("MutedText")
         self.lbl_chrome_hint.setWordWrap(True)
         self.lbl_chrome_hint.setOpenExternalLinks(False)
@@ -1005,9 +1006,20 @@ class SettingsTab(QWidget):
     def _on_skin_hints_toggled(self) -> None:
         self.win._save_sorty_prefs(skin_hints=self.chk_skin_hints.isChecked())
 
+    def _write_chrome_hint(self) -> None:
+        # Colours inside a label's text don't follow light and dark by themselves.
+        grey, link, faint = appearance.c("#AEAEB2"), appearance.c("#4DA3FF"), appearance.c("#8E8E93")
+        self.lbl_chrome_hint.setText(
+            f'<span style="color: {grey};">One click gets everything ready and opens Chrome. '
+            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
+            f'<a href="guide" style="color: {link}; text-decoration: none;"><b>Show me with pictures →</b></a>  '
+            f'<span style="color: {faint};">(Extension ID: {CHROME_EXTENSION_ID})</span>'
+        )
+
     def _on_appearance_changed(self) -> None:
         """Settings > General > Appearance: switch now and save."""
         appearance.set_preference(str(self.combo_appearance.currentData() or "system"))
+        self._write_chrome_hint()
         self._autosave_settings()
         self.win.update()
 
