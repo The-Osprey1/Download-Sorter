@@ -2,7 +2,7 @@
 
 Two kinds of top folders:
 
-* **Kinds of files** (a type folder): pick the file types it gets, like Images or CNC.
+* **Kinds of files** (a type folder): pick the file types it gets, like Pictures or Music.
 * **Everything for one project**: closes this sheet and opens the New project sheet
   (``new_project_sheet.py``), which starts from one word and shows every file with it.
 

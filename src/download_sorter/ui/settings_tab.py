@@ -1134,6 +1134,7 @@ class SettingsTab(QWidget):
         """Show what is saved now, rules and projects included."""
         self.rules_page.refresh()
         self._refresh_settings_fields()
+        self._write_chrome_hint()  # its colours follow light and dark
 
     def _refresh_settings_fields(self) -> None:
         cfg = self.service.config
@@ -1270,7 +1271,8 @@ class SettingsTab(QWidget):
             switch.blockSignals(False)
         if warnings:
             text = "\n".join(dict.fromkeys(warnings))
-            self.win.banner.show_message(text, kind="warning")
+            # It says what to do next, so it stays until the person closes it.
+            self.win.banner.show_message(text, kind="warning", timeout_ms=0)
             self.win.lbl_footer.setText(text)
         elif hotkey_note:
             self.win.banner.show_message(hotkey_note, kind="warning")

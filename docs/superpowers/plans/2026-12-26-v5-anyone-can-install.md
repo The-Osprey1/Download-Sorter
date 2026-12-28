@@ -106,3 +106,4 @@
 
 The owner asked for "a full production version fully polished". Ruling: the version goes straight to `5.0.0` (no `5.0.0-rc.1`), with a polish pass over every screen first. The Store submission and the watched try-outs follow the release instead of gating it, because both wait on the owner. Cost if wrong: something a watched newcomer would have caught ships in 5.0.0 and needs a 5.0.1.
 
+Final review of the 5.0.0 changes (2026-12-28): long answers between the helper and the app were cut off (fixed, `test_long_messages_cross_whole_in_both_directions`), a warning with steps vanished after 6 seconds (fixed, `test_a_warning_with_steps_stays_until_closed`), plus the small findings. Minor (deferred): run from source with `python main.py`, the sign-in switch acts on the installed app's entry. Only developers meet it; the try-out blocks it.

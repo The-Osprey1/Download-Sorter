@@ -172,6 +172,6 @@ def set_context_menu_enabled(enabled: bool, exe_path: str | None = None) -> bool
 
         _delete_tree(winreg, SORT_MENU_KEY)
         _delete_tree(winreg, UNDO_MENU_KEY)
-        return True
+        return not is_context_menu_enabled()  # a refusal leaves it there
     except OSError:
         return False

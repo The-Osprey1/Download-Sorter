@@ -52,6 +52,14 @@ NOT_OPEN_MESSAGE = (
     "Download Sorter isn't open, so its folders and settings can't be read. Ask the person to open "
     "Download Sorter, then try again."
 )
+SLOW_MESSAGE = (
+    "Download Sorter is open but didn't answer in time. Try again, or ask for a smaller part, "
+    "like one folder."
+)
+OLDER_APP_MESSAGE = (
+    "The open Download Sorter is another version than this connection. Ask the person to quit "
+    "Download Sorter from the icon next to the clock and open it again."
+)
 NOT_RUNNING_MESSAGE = (
     "Download Sorter isn't running, so it can't show the approval card. Ask the person to open "
     "Download Sorter, then try again."
@@ -346,7 +354,7 @@ def tool_get_recent_activity(backend: Backend, args: dict[str, Any]) -> dict[str
     cfg = backend.config()
     root = _watch_root(backend, cfg)
     limit = max(1, min(50, int(args.get("limit") or 10)))
-    db = StateDB(backend.paths.db_file)
+    db = backend._service.db if backend._service is not None else StateDB(backend.paths.db_file)
     out = []
     for batch_id, moves in db.recent_batch_moves(limit):
         change = describe_batch(batch_id, moves, root)
@@ -788,16 +796,19 @@ def _read(backend: Backend, name: str, args: dict[str, Any]) -> dict[str, Any]:
     if backend.through_app:
         resp = backend.send("claude_read", {"tool": name, "args": args}, 120000)
         if resp is None:
-            raise ToolError(NOT_OPEN_MESSAGE)
+            raise ToolError(SLOW_MESSAGE if backend.app_running() else NOT_OPEN_MESSAGE)
         if not resp.get("ok"):
-            raise ToolError(str(resp.get("error") or "Download Sorter could not answer."))
+            error = str(resp.get("error") or "Download Sorter could not answer.")
+            raise ToolError(OLDER_APP_MESSAGE if error.startswith("Unknown command") else error)
         result = resp.get("result")
         return result if isinstance(result, dict) else {}
     if not backend.config().claude_connection_enabled:
         raise ToolError(OFF_MESSAGE)
     tool = _TOOLS_BY_NAME.get(name)
-    if tool is None or not tool.get("_read"):
+    if not name:
         return {}
+    if tool is None or not tool.get("_read"):
+        raise ToolError(OLDER_APP_MESSAGE)
     return tool["_run"](backend, args)
 
 

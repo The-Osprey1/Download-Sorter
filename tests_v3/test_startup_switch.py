@@ -89,3 +89,13 @@ def test_the_real_registry(monkeypatch: pytest.MonkeyPatch) -> None:
             except OSError:
                 pass
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, base)
+
+
+def test_a_warning_with_steps_stays_until_closed(settings, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+    tab, _said = settings
+    kept: list[int] = []
+    monkeypatch.setattr(tab.win.banner, "show_message", lambda _text, **k: kept.append(k.get("timeout_ms", 6000)))
+    monkeypatch.setattr(settings_tab, "set_startup_enabled", lambda _on: False)
+    tab.chk_startup.setChecked(True)
+    tab._autosave_settings()
+    assert kept == [0]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+import time
 import sys
 from typing import Any
 
@@ -139,11 +140,14 @@ class IPCServer(QObject):
             sock.deleteLater()
 
     def _handle_socket(self, sock: QLocalSocket) -> None:
-        raw = bytes(sock.readAll()).decode("utf-8", errors="ignore").strip()
+        # A long request arrives in pieces: wait until its whole line is here.
+        if not sock.canReadLine():
+            return
+        raw = bytes(sock.readLine()).decode("utf-8", errors="ignore").strip()
         if not raw:
             return
         try:
-            req = json.loads(raw.splitlines()[0])
+            req = json.loads(raw)
             if not isinstance(req, dict):
                 req = {"cmd": ""}
             resp = self._handler(req)
@@ -193,11 +197,21 @@ def send_ipc_command(
     sock.write((json.dumps(req) + "\n").encode("utf-8"))
     sock.flush()
     sock.waitForBytesWritten(timeout_ms)
-    if not sock.waitForReadyRead(timeout_ms if reply_timeout_ms is None else reply_timeout_ms):
-        sock.abort()
-        return None
-    raw = bytes(sock.readAll()).decode("utf-8", errors="ignore").strip()
+    # A long answer (a big folder list) arrives in pieces: read until its line ends,
+    # the app hangs up, or time runs out.
+    wait_ms = timeout_ms if reply_timeout_ms is None else reply_timeout_ms
+    deadline = time.monotonic() + wait_ms / 1000.0
+    data = bytearray()
+    while b"\n" not in data:
+        left = int((deadline - time.monotonic()) * 1000)
+        if left <= 0:
+            break
+        if sock.bytesAvailable() <= 0 and not sock.waitForReadyRead(left):
+            data += bytes(sock.readAll())
+            break  # hung up, or nothing more in time
+        data += bytes(sock.readAll())
     sock.abort()
+    raw = bytes(data).decode("utf-8", errors="ignore").strip()
     if not raw:
         return None
     try:

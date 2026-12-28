@@ -26,7 +26,7 @@ The version anyone can install and understand without help.
 
 - **The window always opens on a screen.** On a PC with several screens at different scaling it could open past the edge of all of them, at twice its size, so nothing seemed to happen. It now opens in the middle of the main screen, and comes back when you open it from the icon next to the clock.
 
-- **"Start when I sign in to Windows" and the right-click menu switch work again.** Since at least 4.3.0, both went back to off as soon as you pressed them, and nothing changed in Windows. If Windows refuses the change, the switch goes back and the app says why. If you turned the app off in Task Manager, the switch shows off and tells you where to turn it on.
+- **"Start when I sign in to Windows" and the right-click menu switch work again.** Since at least 4.3.0, both went back to off as soon as you pressed them, and nothing changed in Windows. If Windows refuses the change, the switch goes back and the app tells you. If you turned the app off in Task Manager, the switch shows off and tells you where to turn it on.
 
 - **Claude sees your real settings.** Started from the Claude app, the connection could read an out-of-date copy of the settings that Windows keeps apart, and say "Let Claude connect" was off when it was on, or list last month's folders. It now asks the open app for everything and reads no settings itself. When Download Sorter isn't open, it says so.
 

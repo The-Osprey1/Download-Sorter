@@ -609,3 +609,58 @@ def test_moving_a_folder_of_ones_own_runs_after_approval_and_undoes(app_paths: A
         assert (mine / "axe.stl").is_file()
     finally:
         trip.close()
+
+
+def test_long_messages_cross_whole_in_both_directions(v3_qapp, tmp_path: Path) -> None:
+    """A big folder list arrives in pieces; cut short, the helper used to say the app wasn't open."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    from download_sorter.ipc import IPCServer
+
+    name = f"ds-test-long-{os.getpid()}"
+    got: list[int] = []
+
+    def handler(req: dict[str, Any]) -> dict[str, Any]:
+        got.append(len(req.get("blob", "")))
+        return {"ok": True, "blob": "é" * 1_500_000}
+
+    server = IPCServer(handler, server_name=name)
+    assert server.start()
+    code = (
+        "import sys; from PySide6.QtCore import QCoreApplication; app = QCoreApplication([]);"
+        "from download_sorter.ipc import send_ipc_command;"
+        f"r = send_ipc_command('x', {{'blob': 'y' * 700000}}, server_name={name!r}, timeout_ms=5000, reply_timeout_ms=20000);"
+        "print(len(r['blob']) if r else 'none')"
+    )
+    src = str(Path(cc.__file__).resolve().parents[1])
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": src})
+    try:
+        deadline = time.monotonic() + 40
+        while proc.poll() is None and time.monotonic() < deadline:
+            v3_qapp.processEvents()
+            time.sleep(0.01)
+        assert proc.poll() is not None, "the helper never got its answer"
+        assert proc.stdout is not None and proc.stdout.read().strip() == "1500000"
+        assert got == [700000]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        server.stop()
+
+
+def test_the_helper_tells_slow_and_older_apart_from_closed(tmp_path: Path) -> None:
+    paths = AppPaths(data_dir=tmp_path / "private copy")
+
+    def older(cmd: str, _p: dict[str, Any], _t: int) -> dict[str, Any] | None:
+        return {"ok": True} if cmd == "ping" else {"ok": False, "error": f"Unknown command '{cmd}'"}
+
+    def slow(cmd: str, _p: dict[str, Any], _t: int) -> dict[str, Any] | None:
+        return {"ok": True} if cmd == "ping" else None
+
+    for sender, words in ((older, "another version"), (slow, "didn't answer in time")):
+        helper = cc.Backend(paths, sender=sender, sleep=lambda _s: None, wait_seconds=0, through_app=True)
+        res = cc.call_tool(helper, "get_folders", {})
+        assert res["isError"] is True and words in res["content"][0]["text"]
