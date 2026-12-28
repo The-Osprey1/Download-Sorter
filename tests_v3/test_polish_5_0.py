@@ -78,6 +78,7 @@ def test_undo_only_touches_its_own_recent_files_list(app_paths: AppPaths, tmp_pa
 
 def test_activity_never_shows_a_sideways_scrollbar(v3_qapp, app_paths: AppPaths) -> None:  # noqa: ANN001
     from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QListWidget
 
     win = MainWindow(SorterService(app_paths))
     try:
@@ -85,6 +86,9 @@ def test_activity_never_shows_a_sideways_scrollbar(v3_qapp, app_paths: AppPaths)
         assert table is not None
         assert table.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         assert table.textElideMode() == Qt.TextElideMode.ElideMiddle
+        changes = win.findChild(QListWidget, "ChangeList")
+        assert changes is not None
+        assert changes.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     finally:
         win.close()
 

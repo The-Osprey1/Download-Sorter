@@ -51,6 +51,9 @@ class RecentChangesPanel(QWidget):
         self.list.setAccessibleName("Recent changes")
         self.list.setMinimumWidth(240)
         self.list.setMaximumWidth(380)
+        # Long lines are shortened and shown whole on hover, never scrolled sideways.
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list.currentRowChanged.connect(self._on_row)
         # List row -> index in self._changes (day headings map to -1).
         self._row_change: list[int] = []

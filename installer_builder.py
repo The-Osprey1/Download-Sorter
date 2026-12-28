@@ -456,6 +456,11 @@ namespace DownloadSorterInstaller
                     {
                         continue;
                     }
+                    string ext = Path.GetExtension(file);
+                    if (ext.Length == 37 && ext.StartsWith(".old_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;  // renamed aside while in use: CleanupRenamedAside takes it next time
+                    }
                     try
                     {
                         File.SetAttributes(file, FileAttributes.Normal);
