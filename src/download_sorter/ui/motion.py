@@ -900,8 +900,118 @@ def _draw_wizard_hat(p: QPainter) -> None:
     p.drawEllipse(QPointF(25.0, 12.5), 0.8, 0.8)
 
 
+_RA_GOLD = "#F5B91C"
+_RA_GOLD_EDGE = "#9A6A00"
+_RA_BLUE = "#1F4FA8"
+
+
+def _draw_ra_headcloth(p: QPainter) -> None:
+    """Sorty Ra: the striped headcloth that hangs down behind both sides of the folder."""
+    for side in (1, -1):
+        x = (lambda v: v) if side == 1 else (lambda v: 64.0 - v)
+        flap = QPainterPath()
+        flap.moveTo(x(18), 9.5)
+        flap.quadTo(x(7), 13, x(1.8), 34)
+        flap.lineTo(x(2.4), 49)
+        flap.quadTo(x(2.6), 52, x(6), 52)
+        flap.lineTo(x(14), 52)
+        flap.lineTo(x(14), 20)
+        flap.closeSubpath()
+        p.setPen(_round_pen(_RA_GOLD_EDGE, 1.0))
+        p.setBrush(QColor(_RA_GOLD))
+        p.drawPath(flap)
+        stripes = QPainterPath()
+        for y in (17.0, 23.0, 29.0, 35.0, 41.0, 47.0):
+            stripe = QPainterPath()
+            stripe.moveTo(x(0), y + 1.5)
+            stripe.lineTo(x(16), y - 2.0)
+            stripe.lineTo(x(16), y + 0.4)
+            stripe.lineTo(x(0), y + 3.9)
+            stripe.closeSubpath()
+            stripes.addPath(stripe)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(_RA_BLUE))
+        p.drawPath(stripes.intersected(flap))
+
+
+def _draw_ra_crown(p: QPainter) -> None:
+    """Sorty Ra: the top of the headcloth, a gold band, a red sun disk and a little cobra."""
+    dome = QPainterPath()
+    dome.moveTo(14.0, 17.5)
+    dome.quadTo(15.0, 7.0, 32.0, 6.5)
+    dome.quadTo(49.0, 7.0, 50.0, 17.5)
+    dome.closeSubpath()
+    p.setPen(_round_pen(_RA_GOLD_EDGE, 1.0))
+    p.setBrush(QColor(_RA_GOLD))
+    p.drawPath(dome)
+    stripes = QPainterPath()
+    for sx in (19.0, 25.0, 36.6, 42.6):
+        stripes.addRect(QRectF(sx, 4.0, 2.4, 14.0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(_RA_BLUE))
+    p.drawPath(stripes.intersected(dome))
+    # The band across the brow.
+    p.setPen(_round_pen(_RA_GOLD_EDGE, 0.8))
+    p.setBrush(QColor("#FFD60A"))
+    p.drawRoundedRect(QRectF(13.2, 14.2, 37.6, 4.2), 2.0, 2.0)
+    # The sun disk, glowing softly, with a gold rim.
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 190, 40, 80))
+    p.drawEllipse(QPointF(32.0, 7.4), 7.2, 7.2)
+    p.setPen(_round_pen("#FFD60A", 1.2))
+    p.setBrush(QColor("#E5391B"))
+    p.drawEllipse(QPointF(32.0, 7.4), 5.6, 5.6)
+    # The cobra rises from the band in front of the disk.
+    p.setPen(_round_pen(_RA_GOLD_EDGE, 2.6))
+    p.drawLine(QPointF(32.0, 15.6), QPointF(32.0, 12.0))
+    p.setPen(_round_pen("#FFD60A", 1.6))
+    p.drawLine(QPointF(32.0, 15.6), QPointF(32.0, 12.0))
+    p.setPen(_round_pen(_RA_GOLD_EDGE, 0.7))
+    p.setBrush(QColor("#FFD60A"))
+    p.drawEllipse(QPointF(32.0, 10.8), 2.0, 2.4)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor("#1C1C1E"))
+    p.drawEllipse(QPointF(31.3, 10.2), 0.35, 0.35)
+    p.drawEllipse(QPointF(32.7, 10.2), 0.35, 0.35)
+
+
+def _draw_ra_eye_lines(p: QPainter) -> None:
+    """Sorty Ra: dark lines drawn out from the corner of each eye, with the falcon's mark below."""
+    p.setPen(_round_pen("#06122B", 1.4))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    for side in (1, -1):
+        x = (lambda v: v) if side == 1 else (lambda v: 64.0 - v)
+        p.drawLine(QPointF(x(20.0), 37.4), QPointF(x(15.4), 35.8))
+        p.drawLine(QPointF(x(21.6), 41.8), QPointF(x(20.6), 44.4))
+
+
+def _draw_ra_collar(p: QPainter) -> None:
+    """Sorty Ra: a wide gold collar under the chin, with a blue and a turquoise row of beads."""
+    face = QPainterPath()
+    face.addRoundedRect(QRectF(8, 25, 48, 29), 8, 8)
+    below = QPainterPath()
+    below.moveTo(7.0, 44.5)
+    below.quadTo(32.0, 53.5, 57.0, 44.5)
+    below.lineTo(57.0, 56.0)
+    below.lineTo(7.0, 56.0)
+    below.closeSubpath()
+    p.setPen(_round_pen(_RA_GOLD_EDGE, 0.9))
+    p.setBrush(QColor(_RA_GOLD))
+    p.drawPath(below.intersected(face))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    for (x0, y0, dip), color in (((9.8, 46.6, 55.4), _RA_BLUE), ((11.6, 49.2, 57.0), "#2EC4B6")):
+        row = QPainterPath()
+        row.moveTo(x0, y0)
+        row.quadTo(32.0, dip, 64.0 - x0, y0)
+        p.setPen(_round_pen(color, 1.2))
+        p.drawPath(row)
+
+
 def _draw_skin_behind(p: QPainter, skin_id: str) -> None:
-    """Parts of a look that sit behind Sorty's body (the Stunt Star cape)."""
+    """Parts of a look that sit behind Sorty's body (the Stunt Star cape, Sorty Ra's headcloth)."""
+    if skin_id == "ra":
+        _draw_ra_headcloth(p)
+        return
     if skin_id != "stunt":
         return
     p.setPen(Qt.PenStyle.NoPen)
@@ -974,6 +1084,11 @@ def _draw_skin_front(p: QPainter, skin_id: str, *, party_mode: bool) -> None:
             _draw_snow_beanie(p)
     elif skin_id == "wizard" and not party_mode:
         _draw_wizard_hat(p)
+    elif skin_id == "ra":
+        _draw_ra_collar(p)
+        if not party_mode:
+            _draw_ra_eye_lines(p)
+            _draw_ra_crown(p)
     elif skin_id == "school":
         collar = QPainterPath()
         collar.moveTo(8.8, 43)

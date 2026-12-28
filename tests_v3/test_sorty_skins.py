@@ -50,7 +50,7 @@ def _pixels(px: QPixmap) -> list[int]:
 
 def test_every_egg_has_its_own_look() -> None:
     assert SKIN_IDS[0] == "classic"
-    assert sorted(EGGS) == ["benchy", "flip", "owl", "party", "rocket", "senpai", "snow", "wizard"]
+    assert sorted(EGGS) == ["benchy", "flip", "owl", "party", "ra", "rocket", "senpai", "snow", "wizard"]
     assert len({s.name for s in SKINS}) == len(SKINS)
     assert skin_for_egg("benchy").id == "captain"
     assert skin_for_egg("flip").id == "stunt"

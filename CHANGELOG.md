@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **A new Easter egg and a tenth look for Sorty.** Type "praise the sun" in the Folders search box and Sorty Ra, the sun god of Egypt, raises the sun over a pyramid built from file cards. The look has a red sun disk with a gold cobra, a striped headcloth and a wide gold collar. It touches no files.
+
 ## [5.0.0] - 2026-12-28
 
 The version anyone can install and understand without help.

@@ -31,7 +31,17 @@ import os
 import random
 
 from PySide6.QtCore import QElapsedTimer, QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import QApplication, QWidget
 import shiboken6
 
@@ -40,7 +50,7 @@ from download_sorter.ui.motion import SortyMascotWidget, animations_enabled, sor
 
 CARD_COLORS = (("#5AC8FA", "PDF"), ("#30D158", "PNG"), ("#FFD60A", "3MF"))
 # Looks with a hat or helmet, swapped out while the nozzle hat is on.
-HAT_SKINS = ("party", "captain", "school", "owl", "rocket", "snow", "wizard")
+HAT_SKINS = ("party", "captain", "school", "owl", "rocket", "snow", "wizard", "ra")
 PETAL_COLORS = ("#FFB7C5", "#FFC8D6", "#FF9EB5", "#FFE1E8")
 RAIN_COLORS = ("#0A84FF", "#30D158", "#FFD60A", "#FF9F0A", "#BF5AF2", "#64D2FF")
 KONAMI: tuple[int, ...] = tuple(
@@ -437,6 +447,7 @@ class SortyStageOverlay(QWidget):
         "snow": 4300,
         "wizard": 3900,
         "orbit": 4400,
+        "ra": 4500,
     }
     BENCHY_LAYERS = 30
 
@@ -544,6 +555,8 @@ class SortyStageOverlay(QWidget):
             self._draw_wizard(p, ms, fade, width, height)
         elif scene == "orbit":
             self._draw_orbit(p, ms, fade, width, height)
+        elif scene == "ra":
+            self._draw_ra(p, ms, fade, width, height)
 
     def _draw_benchy(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
         # A small card near the bottom of the window, like a print bed in a window.
@@ -1062,6 +1075,163 @@ class SortyStageOverlay(QWidget):
             p.setOpacity(fade * k)
             _draw_sparkles(p, [(fx - 80, ground - 120), (fx + 78, ground - 140)], 9.0 * math.sin(k * math.pi * 0.5))
             self._bubble(p, "Ta-da! Sorted by magic.", cx + size * 0.4, base_y - 38, ("#B9A6FF", "#F6F2FF", "#3B2C8F"))
+        p.restore()
+
+    # ------------------------------------------------------------------
+    # Sorty Ra: "praise the sun" typed in the tester
+    # ------------------------------------------------------------------
+    RA_PYRAMID_HEIGHT = 190.0
+    RA_PYRAMID_HALF = 150.0
+    RA_SUN_RADIUS = 40.0
+    # The file cards that stack up into the pyramid, bottom row first: (row, place in row, colour, label).
+    RA_CARDS = (
+        (0, 0, "#5AC8FA", "PDF"),
+        (0, 1, "#30D158", "PNG"),
+        (0, 2, "#FFD60A", "3MF"),
+        (1, 0, "#FF9F0A", "ZIP"),
+        (1, 1, "#BF5AF2", "MP3"),
+        (2, 0, "#64D2FF", "DOC"),
+    )
+
+    def ra_pyramid_spot(self, width: float, height: float) -> tuple[float, float]:
+        """Where the pyramid stands: the middle of its base, and the ground it stands on."""
+        return min(width / 2.0 + 150.0, width - self.RA_PYRAMID_HALF - 16.0), height - 30.0
+
+    def _draw_ra(self, p: QPainter, ms: float, fade: float, width: int, height: int) -> None:
+        p.save()
+        px, ground = self.ra_pyramid_spot(width, height)
+        top = ground - self.RA_PYRAMID_HEIGHT
+        # Night over the desert, warming to dawn as the sun comes up.
+        dusk = _seg(ms, 0, 600)
+        dawn = _in_out(_seg(ms, 2300, 3400))
+        sky = QLinearGradient(0, 0, 0, height)
+        sky.setColorAt(0.0, QColor(int(28 + 40 * dawn), int(20 + 44 * dawn), int(66 + 50 * dawn), 190))
+        sky.setColorAt(1.0, QColor(int(120 + 125 * dawn), int(58 + 92 * dawn), int(48 + 6 * dawn), 180))
+        p.setOpacity(fade * dusk)
+        p.fillRect(QRectF(0, 0, width, height), sky)
+        # The last stars fade as the day comes.
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#FFF8E1"))
+        for sx, sy, phase, r in self._stars:
+            p.setOpacity(fade * dusk * (1.0 - dawn) * (0.45 + 0.4 * math.sin(ms / 260.0 + phase)))
+            p.drawEllipse(QPointF(sx * width, sy * height), r * 0.7, r * 0.7)
+        # The sun rises behind the pyramid and stops just above its tip, rays turning slowly.
+        rise = _out_cubic(_seg(ms, 2300, 3400))
+        if rise > 0.0:
+            r = self.RA_SUN_RADIUS
+            sun = QPointF(px, ground + r - (self.RA_PYRAMID_HEIGHT + 2.0 * r) * rise)
+            p.setOpacity(fade * rise)
+            glow = QRadialGradient(sun, r * 3.4)
+            glow.setColorAt(0.0, QColor(255, 214, 10, 150))
+            glow.setColorAt(1.0, QColor(255, 159, 10, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(sun, r * 3.4, r * 3.4)
+            p.save()
+            p.translate(sun)
+            p.rotate(ms / 40.0)
+            p.setPen(QPen(QColor(255, 214, 10, 210), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            for i in range(12):
+                p.rotate(30.0)
+                far = r * (1.62 if i % 2 == 0 else 1.38) + 3.0 * math.sin(ms / 130.0 + i)
+                p.drawLine(QPointF(0, -r * 1.2), QPointF(0, -far))
+            p.restore()
+            p.setPen(QPen(QColor("#FFD60A"), 4.0))
+            p.setBrush(QColor("#E5391B"))
+            p.drawEllipse(sun, r, r)
+        p.setOpacity(fade)
+        # Dunes roll in along the bottom.
+        sand = _out_cubic(_seg(ms, 200, 1100))
+        dune = QPainterPath()
+        dune.moveTo(0, height)
+        dune.lineTo(0, ground + 26 - 30 * sand)
+        dune.cubicTo(width * 0.25, ground - 22 * sand, width * 0.55, ground + 18 - 20 * sand, width, ground + 4 - 12 * sand)
+        dune.lineTo(width, height)
+        dune.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#D9A44A"))
+        p.drawPath(dune)
+        # File cards drop in and stack up, three, then two, then one.
+        built = _seg(ms, 2400, 2900)
+        card_w, card_h = 26 * 2.6, 32 * 1.9
+        if built < 1.0:
+            for i, (row, place, color, label) in enumerate(self.RA_CARDS):
+                k = _seg(ms, 900 + i * 230, 1250 + i * 230)
+                if k <= 0.0:
+                    continue
+                in_row = 3 - row
+                tx = px + (place - (in_row - 1) / 2.0) * (card_w + 6.0)
+                ty = ground - card_h / 2.0 - row * (card_h + 2.0)
+                bounce = math.sin(_seg(k, 0.7, 1.0) * math.pi) * -6.0
+                y = -40.0 + (ty + 40.0) * min(1.0, _out_cubic(k / 0.7)) + bounce
+                p.save()
+                p.setOpacity(fade * (1.0 - built))
+                p.translate(tx, y)
+                p.rotate(40.0 * (1.0 - min(1.0, k / 0.7)) * (1 if i % 2 else -1))
+                p.scale(2.6, 1.9)
+                _draw_card(p, color, label)
+                p.restore()
+        # The stack turns to gold: a pyramid with a sunlit side, a shaded side and courses of stone.
+        if built > 0.0:
+            half = self.RA_PYRAMID_HALF
+            apex = QPointF(px, top)
+            ridge = QPointF(px + half * 0.28, ground)
+            p.setOpacity(fade * built)
+            p.setPen(Qt.PenStyle.NoPen)
+            lit = QPainterPath()
+            lit.moveTo(apex)
+            lit.lineTo(px - half, ground)
+            lit.lineTo(ridge)
+            lit.closeSubpath()
+            p.setBrush(QColor("#F5B91C"))
+            p.drawPath(lit)
+            shade = QPainterPath()
+            shade.moveTo(apex)
+            shade.lineTo(ridge)
+            shade.lineTo(px + half, ground)
+            shade.closeSubpath()
+            p.setBrush(QColor("#B97A12"))
+            p.drawPath(shade)
+            p.setPen(QPen(QColor(120, 74, 0, 110), 1.4))
+            for j in range(1, 5):
+                f = j / 5.0
+                y = top + self.RA_PYRAMID_HEIGHT * f
+                p.drawLine(QPointF(px - half * f, y), QPointF(px + half * 0.28 * f, y))
+            # A bright capstone.
+            cap = QPainterPath()
+            cap.moveTo(apex)
+            cap.lineTo(px - half * 0.16, top + self.RA_PYRAMID_HEIGHT * 0.16)
+            cap.lineTo(px + half * 0.16, top + self.RA_PYRAMID_HEIGHT * 0.16)
+            cap.closeSubpath()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#FFF3B0"))
+            p.drawPath(cap)
+        p.setOpacity(fade)
+        # Sorty Ra rises on the left and beams when the sun is up.
+        size = 64 * 1.7
+        cx = min(width / 2.0 - 130.0, px - self.RA_PYRAMID_HALF - size * 0.75)
+        up = _out_back(_seg(ms, 300, 800))
+        base_y = ground - size + 6 + (1.0 - up) * (size + 40)
+        halo = _seg(ms, 2900, 3400)
+        if halo > 0.0:
+            p.setOpacity(fade * halo * (0.75 + 0.25 * math.sin(ms / 160.0)))
+            shine = QRadialGradient(QPointF(cx, base_y + size * 0.12), size * 0.75)
+            shine.setColorAt(0.0, QColor(255, 214, 10, 170))
+            shine.setColorAt(1.0, QColor(255, 214, 10, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(shine)
+            p.drawEllipse(QPointF(cx, base_y + size * 0.12), size * 0.75, size * 0.75)
+            p.setOpacity(fade)
+        p.save()
+        p.translate(cx - size / 2.0, base_y)
+        self._puppet.draw(p, size, happy=ms > 2900, skin="ra")
+        p.restore()
+        k = _seg(ms, 3300, 3600)
+        if k > 0.0:
+            p.setOpacity(fade * k)
+            _draw_sparkles(p, [(px - 26, top - 4), (px + 30, top + 18)], 9.0 * math.sin(k * math.pi * 0.5))
+            colors = ("#F5B91C", "#FFF8E1", "#7A4B00")
+            self._bubble(p, "Praise the sun! Sorted for eternity.", max(12.0, cx - size * 0.85), base_y - 80, colors)
         p.restore()
 
     # ------------------------------------------------------------------
