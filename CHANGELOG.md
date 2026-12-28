@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-28
+
+The version anyone can install and understand without help.
+
 ### Added
 - **A Microsoft Store edition.** The Store signs the app, so Windows' Smart App Control lets it run, and the Store installs its updates.
 - **The welcome shows where your own files would go.** One screen lists the folders, with counts and example names. Move them, leave them and only sort new downloads, or look at every file first. Closing the window moves nothing.

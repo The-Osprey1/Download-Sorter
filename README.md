@@ -72,9 +72,9 @@ If your browser warns that the file "isn't commonly downloaded", choose **Keep**
 
 The installer only takes a few seconds. You don't need an administrator password: it installs just for you.
 
-When Download Sorter opens, Sorty says hello and walks you through two short steps. **Nothing already in your Downloads folder moves until you say so.** After that, Download Sorter keeps running quietly in the corner of your taskbar (near the clock) and sorts new downloads as they arrive.
+When Download Sorter opens, Sorty shows you one screen: where the files already in your Downloads folder would go. **Nothing moves until you say so.** Move them, leave them and only sort new downloads, or look at every file first. After that, Download Sorter keeps running quietly in the corner of your taskbar (near the clock) and sorts new downloads as they arrive.
 
-<img src="docs/images/v4/welcome-hi-im-sorty.png" alt="The first welcome step: Sorty says Hi, I'm Sorty, explains that new downloads go into the right folder, and shows which folder will be kept tidy" width="330">
+<img src="docs/images/v5/welcome.png" alt="The welcome screen: Sorty says Here's where your 18 files would go, and lists eight folders with how many files each would get. Buttons: Move my 18 files, Leave them and only sort new downloads, See or change every file" width="560">
 
 That's it. 🎉
 
@@ -111,6 +111,18 @@ Downloads
 ![The Activity screen: today's change, "Moved 11 files into 6 folders", with the list of files and an "Undo these 11 moves" button](docs/images/v4/activity.png)
 
 ---
+
+## What's new in 5.0
+
+5.0 is about the first five minutes: anyone should be able to install it and see it work without help.
+
+- **The welcome shows your own files.** One screen lists the folders, with counts and example names, before anything moves. Closing it moves nothing.
+- **One button puts everything back.** After the first sort, the app says how many files moved and offers **Put them all back**.
+- **It shows your first download being sorted.** Download anything and the app tells you where it went and why, with **Undo** and **Wrong folder? Pick another** right there.
+
+<img src="docs/images/v5/first-download.png" alt="After the first download: That's it, it's working. new-report.pdf went to Documents because it's a .pdf file, with the buttons Show it, Wrong folder? Pick another, and Undo" width="640">
+
+The full list of changes and fixes is in the [changelog](CHANGELOG.md).
 
 ## What's new in 4.0
 

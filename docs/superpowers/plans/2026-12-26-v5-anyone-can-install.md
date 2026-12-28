@@ -101,3 +101,8 @@
 
 - [ ] A one-page script: install it, open it, download something, find it again, undo it. The owner watches and writes down every pause
 - [ ] Fix only what stopped someone, then release `5.0.0` (the owner pushes the tag)
+
+## Ruling, 2026-12-28
+
+The owner asked for "a full production version fully polished". Ruling: the version goes straight to `5.0.0` (no `5.0.0-rc.1`), with a polish pass over every screen first. The Store submission and the watched try-outs follow the release instead of gating it, because both wait on the owner. Cost if wrong: something a watched newcomer would have caught ships in 5.0.0 and needs a 5.0.1.
+

@@ -1,11 +1,11 @@
-# CLAUDE.md — Download Sorter (v4 on `main`)
+# CLAUDE.md — Download Sorter
 
 Download Sorter is a Windows local-first, single-process PySide6 desktop app (`DownloadSorter.exe`) with a companion CLI (`DownloadSorter-cli.exe`) and Chrome extension (`chrome_extension/`). The application code lives in `src/download_sorter/`; the repo root holds `main.py`, `about.py`, and release tooling.
 
 > **Handoff:** See [`V4_HANDOFF.md`](V4_HANDOFF.md) for where v4 stands, the Qt6/Windows pitfalls, and the four-phase plan to v4.0.
 
 ## Branching & Safety
-- **`main` carries v4** (`4.0.0-beta.3`; `4.0.0-beta.4` and `4.0.0-beta.5` are on stacked pull requests) since PR #92 merged on 2026-11-28. Work on a branch and land it on `main` through a pull request. The last v3 release is the `v3.6.1` tag.
+- **`main` carries the released app** (4.4.0; `5.0.0` is pull request #148). Work on a branch and land it on `main` through a pull request. The last v3 release is the `v3.6.1` tag.
 - **NEVER delete, move, or modify files inside `C:\Users\devyn\Downloads`** during development or testing. Always use `tmp_path` / `app_paths` fixtures or read-only dry-run previews.
 
 ## Layout
