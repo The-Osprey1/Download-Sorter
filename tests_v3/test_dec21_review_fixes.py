@@ -575,6 +575,23 @@ def test_files_recycled_before_a_refusal_are_counted(app_paths: AppPaths, on_win
 # ---------------------------------------------------------------------------
 # 6. Undo keeps waiting while a drive is unplugged
 # ---------------------------------------------------------------------------
+def _rename_folder(src: Path, dst: Path, timeout: float = 10.0) -> None:
+    """Rename a folder that was just written to.
+
+    Windows refuses while any program has a file inside open, and its virus scanner
+    opens new files for a moment. A file the app itself left open still fails here.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def test_undo_waits_for_an_unplugged_drive(make_service, app_paths: AppPaths, tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
     root = app_paths.downloads_dir
     usb = tmp_path / "usb"
@@ -587,12 +604,12 @@ def test_undo_waits_for_an_unplugged_drive(make_service, app_paths: AppPaths, tm
     assert usb.resolve() in dest.parents
 
     monkeypatch.setattr(fs_ops, "drive_is_missing", lambda p: Path(p).is_relative_to(usb.resolve()) and not usb.exists())
-    usb.rename(tmp_path / "unplugged")
+    _rename_folder(usb, tmp_path / "unplugged")
     res = svc.undo_last_batch()
     assert res["restored"] == 0 and res["orphaned"] == 0
     assert res["unreachable"] == [str(dest)] and res["remaining"] == 1
 
-    (tmp_path / "unplugged").rename(usb)
+    _rename_folder(tmp_path / "unplugged", usb)
     assert svc.undo_last_batch()["restored"] == 1
     assert (root / "drill.pdf").read_bytes() == b"drill manual"
 

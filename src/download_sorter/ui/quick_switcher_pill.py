@@ -296,8 +296,12 @@ class QuickSwitcherPill:
         hotkey_select: str = DEFAULT_HOTKEY_SELECT,
         hotkey_all: str = DEFAULT_HOTKEY_ALL,
         hotkey_copy: str = DEFAULT_HOTKEY_COPY,
+        data_dir: Path | str | None = None,
     ) -> None:
         self.dialog_hwnd = dialog_hwnd
+        # Where this app keeps its recent files list, so a copy with its own settings
+        # (a try-out) never changes the installed app's list.
+        self.data_dir = data_dir
         # The keys set in Settings -> Quick Switcher; anything unusable falls back.
         self.hotkey_select = parse_hotkey(hotkey_select) or parse_hotkey(DEFAULT_HOTKEY_SELECT)
         self.hotkey_all = parse_hotkey(hotkey_all) or parse_hotkey(DEFAULT_HOTKEY_ALL)
@@ -814,9 +818,9 @@ class QuickSwitcherPill:
     def _finish_handoff(self, paths: list[str], clear_all: bool = False) -> None:
         try:
             if clear_all:
-                clear_recent_file()
+                clear_recent_file(self.data_dir)
             else:
-                consume_items(paths)
+                consume_items(paths, self.data_dir)
         except Exception:
             pass
 

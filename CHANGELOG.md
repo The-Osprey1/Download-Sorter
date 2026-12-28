@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+## [5.0.0] - 2026-12-28
+
+The version anyone can install and understand without help.
+
+### Added
+- **A Microsoft Store edition.** The Store signs the app, so Windows' Smart App Control lets it run, and the Store installs its updates.
+- **The welcome shows where your own files would go.** One screen lists the folders, with counts and example names. Move them, leave them and only sort new downloads, or look at every file first. Closing the window moves nothing.
+- **A page that shows the app working.** After the welcome it says how many files moved, with one button to put them all back, then shows where your first download went, with Undo and "Wrong folder? Pick another".
+
+### Changed
+- **The first setup uses a folder you already have only when its name says what it is for,** like Pictures for images. Before, a Taxes folder with PDFs in it was given every new PDF.
+
+### Fixed
+- **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.
+
+- **The window always opens on a screen.** On a PC with several screens at different scaling it could open past the edge of all of them, at twice its size, so nothing seemed to happen. It now opens in the middle of the main screen, and comes back when you open it from the icon next to the clock.
+
+- **"Start when I sign in to Windows" and the right-click menu switch work again.** Since at least 4.3.0, both went back to off as soon as you pressed them, and nothing changed in Windows. If Windows refuses the change, the switch goes back and the app tells you. If you turned the app off in Task Manager, the switch shows off and tells you where to turn it on.
+
+- **Claude sees your real settings.** Started from the Claude app, the connection could read an out-of-date copy of the settings that Windows keeps apart, and say "Let Claude connect" was off when it was on, or list last month's folders. It now asks the open app for everything and reads no settings itself. When Download Sorter isn't open, it says so.
+
+- **Each copy keeps its own "recent files" list.** A second copy with its own settings folder (the command-line tool with another folder, a try-out) could rewrite the installed app's list of files offered in Open and Upload windows after an Undo. No file was ever touched.
+
 ## [4.4.0] - 2026-12-21
 
 ### Changed

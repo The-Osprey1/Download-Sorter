@@ -64,10 +64,12 @@ from download_sorter.ui.skin_picker import SkinPicker
 from download_sorter.ui.text_scale import scaled_px
 from download_sorter.ui.uninstall_dialog import UninstallDialog
 from download_sorter.ui.workers import run_async
+from download_sorter.store_edition import is_store_install
 from download_sorter.uninstall import find_uninstaller, start_uninstaller
 from download_sorter.windows_integration import (
     is_context_menu_enabled,
     is_startup_enabled,
+    is_startup_turned_off_in_windows,
     set_context_menu_enabled,
     set_startup_enabled,
 )
@@ -141,6 +143,9 @@ def _make_scroll_page(title: str, subtitle: str) -> tuple[QScrollArea, QVBoxLayo
 
 class SettingsTab(QWidget):
     """Settings, with a sidebar of sections on the left and the open one on the right."""
+
+    # Said instead of the usual warning when this copy may not change Windows (a try-out).
+    startup_problem = ""
 
     # Older names for sections, still used by links elsewhere in the app.
     _PREFS_SECTION_ALIASES = {
@@ -342,6 +347,11 @@ class SettingsTab(QWidget):
         btn_add_extra.setToolTip("Choose another folder to keep tidy, like your Desktop or Screenshots")
         btn_add_extra.clicked.connect(self._browse_extra_folder)
         btn_remove_extra = InteractiveRibbonBtn("Remove")
+        # Nothing to remove until a folder in the list is picked.
+        btn_remove_extra.setEnabled(False)
+        self.list_extra_folders.itemSelectionChanged.connect(
+            lambda: btn_remove_extra.setEnabled(bool(self.list_extra_folders.selectedItems()))
+        )
         btn_remove_extra.setToolTip("Stop tidying the selected folder (files already sorted stay where they are)")
         btn_remove_extra.clicked.connect(self._remove_extra_folder_and_save)
         card_folders.add_row(
@@ -604,7 +614,7 @@ class SettingsTab(QWidget):
         self.spin_ribbon_timeout.setSingleStep(1.0)
         self.spin_ribbon_timeout.setSuffix(" s")
         self.spin_ribbon_timeout.setFixedWidth(80)
-        self.btn_preview_ribbon = InteractiveRibbonBtn("Show a Sample")
+        self.btn_preview_ribbon = InteractiveRibbonBtn("Show a sample")
         self.btn_preview_ribbon.setToolTip("Display a sample alert in the top-right corner")
         self.btn_preview_ribbon.clicked.connect(self._on_preview_ribbon)
         self.btn_close_ribbons = InteractiveRibbonBtn("Close alerts")
@@ -714,12 +724,8 @@ class SettingsTab(QWidget):
         chrome_row.addStretch(1)
         chrome_col.addLayout(chrome_row)
 
-        self.lbl_chrome_hint = QLabel(
-            '<span style="color: #AEAEB2;">One click gets everything ready and opens Chrome. '
-            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
-            '<a href="guide" style="color: #64D2FF; text-decoration: none;"><b>Show me with pictures →</b></a>  '
-            f'<span style="color: #8E8E93;">(Extension ID: {CHROME_EXTENSION_ID})</span>'
-        )
+        self.lbl_chrome_hint = QLabel()
+        self._write_chrome_hint()
         self.lbl_chrome_hint.setObjectName("MutedText")
         self.lbl_chrome_hint.setWordWrap(True)
         self.lbl_chrome_hint.setOpenExternalLinks(False)
@@ -831,14 +837,27 @@ class SettingsTab(QWidget):
         self.chk_check_updates.setToolTip("Checks GitHub once a day for newer versions. Nothing about your files is sent.")
         self.btn_check_updates = InteractiveRibbonBtn("Check now", make_vector_icon("refresh", "#F5F5F7", 13))
         self.btn_check_updates.clicked.connect(self._on_check_updates_now)
-        card_updates.add_row(
-            SettingRow(
-                "Check for updates once a day",
-                "Asks GitHub for a newer version. Nothing about your files is sent.",
-                controls=[self.btn_check_updates, self.chk_check_updates],
-                search_words="update version github",
+        if is_store_install():
+            # The Store updates this copy. The controls stay built because the form reads them.
+            for control in (self.btn_check_updates, self.chk_check_updates):
+                control.setParent(card_updates)
+                control.hide()
+            card_updates.add_row(
+                SettingRow(
+                    "Updates come from the Microsoft Store",
+                    "Windows installs new versions for you.",
+                    search_words="update version store",
+                )
             )
-        )
+        else:
+            card_updates.add_row(
+                SettingRow(
+                    "Check for updates once a day",
+                    "Asks GitHub for a newer version. Nothing about your files is sent.",
+                    controls=[self.btn_check_updates, self.chk_check_updates],
+                    search_words="update version github",
+                )
+            )
         lay_backup.addWidget(card_updates)
 
         card_setup = SettingCard("Your setup")
@@ -874,7 +893,9 @@ class SettingsTab(QWidget):
         if self._uninstaller is None:
             self.btn_uninstall.setEnabled(False)
             self.btn_uninstall.setToolTip(
-                "Only the installed app can uninstall itself. This copy was not set up with the installer."
+                "This copy came from the Microsoft Store. Remove it from Installed apps in Windows Settings."
+                if is_store_install()
+                else "Only the installed app can uninstall itself. This copy was not set up with the installer."
             )
         else:
             self.btn_uninstall.setToolTip("Remove Download Sorter from this PC. You are asked first.")
@@ -985,9 +1006,20 @@ class SettingsTab(QWidget):
     def _on_skin_hints_toggled(self) -> None:
         self.win._save_sorty_prefs(skin_hints=self.chk_skin_hints.isChecked())
 
+    def _write_chrome_hint(self) -> None:
+        # Colours inside a label's text don't follow light and dark by themselves.
+        grey, link, faint = appearance.c("#AEAEB2"), appearance.c("#4DA3FF"), appearance.c("#8E8E93")
+        self.lbl_chrome_hint.setText(
+            f'<span style="color: {grey};">One click gets everything ready and opens Chrome. '
+            "Chrome then asks you to turn on Developer mode and drop in the folder.</span>  "
+            f'<a href="guide" style="color: {link}; text-decoration: none;"><b>Show me with pictures →</b></a>  '
+            f'<span style="color: {faint};">(Extension ID: {CHROME_EXTENSION_ID})</span>'
+        )
+
     def _on_appearance_changed(self) -> None:
         """Settings > General > Appearance: switch now and save."""
         appearance.set_preference(str(self.combo_appearance.currentData() or "system"))
+        self._write_chrome_hint()
         self._autosave_settings()
         self.win.update()
 
@@ -1102,6 +1134,7 @@ class SettingsTab(QWidget):
         """Show what is saved now, rules and projects included."""
         self.rules_page.refresh()
         self._refresh_settings_fields()
+        self._write_chrome_hint()  # its colours follow light and dark
 
     def _refresh_settings_fields(self) -> None:
         cfg = self.service.config
@@ -1206,6 +1239,9 @@ class SettingsTab(QWidget):
 
     def _save_settings_form(self) -> None:
         cfg, hotkey_note = self._settings_form_config()
+        # Saving redraws this form from what is saved, and Windows keeps these two: read them first.
+        want_startup = self.chk_startup.isChecked()
+        want_ctx = self.chk_context_menu.isChecked()
         self.win._preview_toast_mgr.default_duration_ms = int(cfg.ribbon_timeout_seconds * 1000)
         self.edit_qs_hotkey.setText(cfg.quick_switcher_hotkey)
         self.win._commit_config(cfg)
@@ -1213,17 +1249,31 @@ class SettingsTab(QWidget):
             QTimer.singleShot(150, self.win._on_sort_now)
 
         warnings: list[str] = []
-        want_startup = self.chk_startup.isChecked()
-        if want_startup != is_startup_enabled() and not set_startup_enabled(want_startup):
-            warnings.append("Could not update Windows Startup setting.")
-        want_ctx = self.chk_context_menu.isChecked()
+        if want_startup != is_startup_enabled():
+            if not set_startup_enabled(want_startup):
+                warnings.append(self.startup_problem or "Windows didn't let me change whether I start when you sign in.")
+            elif want_startup and is_startup_turned_off_in_windows():
+                warnings.append(
+                    "Download Sorter is turned off in Windows' own list of startup apps, so Windows won't start it. "
+                    "Open Task Manager, choose Startup apps, and enable Download Sorter there."
+                )
         if want_ctx != is_context_menu_enabled() and not set_context_menu_enabled(want_ctx):
-            warnings.append("Could not update File Explorer right-click menu setting.")
+            warnings.append(self.startup_problem or "Windows didn't let me change the right-click menu.")
 
+        # Show what Windows really has now, also after a refusal: a switch left on would
+        # bring the same warning back with every other setting.
+        for switch, real in (
+            (self.chk_startup, is_startup_enabled()),
+            (self.chk_context_menu, is_context_menu_enabled()),
+        ):
+            switch.blockSignals(True)
+            switch.setChecked(real)
+            switch.blockSignals(False)
         if warnings:
-            QMessageBox.warning(self, "Windows Integration Warning", "\n".join(warnings))
-            self.win.banner.show_message("Saved settings, but Windows integration update failed.", kind="warning")
-            self.win.lbl_footer.setText("Saved settings, but Windows integration update failed.")
+            text = "\n".join(dict.fromkeys(warnings))
+            # It says what to do next, so it stays until the person closes it.
+            self.win.banner.show_message(text, kind="warning", timeout_ms=0)
+            self.win.lbl_footer.setText(text)
         elif hotkey_note:
             self.win.banner.show_message(hotkey_note, kind="warning")
             self.win.lbl_footer.setText(hotkey_note)

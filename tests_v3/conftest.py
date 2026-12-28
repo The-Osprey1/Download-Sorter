@@ -131,6 +131,9 @@ def _no_real_user_folders(tmp_path_factory: pytest.TempPathFactory, monkeypatch:
     from download_sorter import twin_folders
 
     monkeypatch.setattr(twin_folders, "HOME_OVERRIDE", tmp_path_factory.mktemp("home"))
+    # No test may reach the settings of an installed Download Sorter: code that forgets
+    # to say which settings folder it means lands in an empty one.
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path_factory.mktemp("localappdata")))
 
 
 @pytest.fixture

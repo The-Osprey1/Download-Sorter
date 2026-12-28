@@ -2,7 +2,7 @@
 
 Two kinds of top folders:
 
-* **Kinds of files** (a type folder): pick the file types it gets, like Images or CNC.
+* **Kinds of files** (a type folder): pick the file types it gets, like Pictures or Music.
 * **Everything for one project**: closes this sheet and opens the New project sheet
   (``new_project_sheet.py``), which starts from one word and shows every file with it.
 
@@ -178,7 +178,7 @@ class NewFolderSheet(QDialog):
         col = QVBoxLayout(page)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(10)
-        self.choice_type = _Choice("Kinds of files", "Like Images or CNC. Pick the file types it gets.", "#64B5FF", page)
+        self.choice_type = _Choice("Kinds of files", "Like Pictures or Music. Pick the file types it gets.", "#64B5FF", page)
         self.choice_type.clicked.connect(lambda: self._go(1))
         self.choice_project = _Choice(
             "Everything for one project",

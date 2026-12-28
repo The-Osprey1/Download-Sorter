@@ -26,6 +26,7 @@ on:
       - 'verify_release.py'
       - 'pe_signing.py'
       - 'packaging/**'
+      - 'build_store_package.py'
       - 'uninstall.ps1'
       - '.github/workflows/release.yml'
   workflow_dispatch:
@@ -175,6 +176,57 @@ jobs:
         run: |
           Copy-Item dist/signed/DownloadSorter-Setup-v*-windows-x64.exe dist/ -Force
           python -c "import build_release; build_release.write_checksums()"
+
+      # The Microsoft Store package (.msix). The Store signs it for free, so it is
+      # not signed here. Skipped until packaging/store/identity.json is filled in.
+      # Kept as a build artifact for upload to Partner Center, not on the release
+      # page: an unsigned .msix can't be installed straight from a download.
+      - name: Build the Microsoft Store package
+        run: |
+          python build_store_package.py --if-ready
+
+      - name: Keep the Microsoft Store package
+        uses: actions/upload-artifact@v7
+        with:
+          name: DownloadSorter-store-package
+          path: dist/DownloadSorter-v*-store-x64.msix
+          if-no-files-found: ignore
+
+      # Installs the Store copy from its unpacked folder with a made-up identity, the way
+      # Windows runs it, and removes it again. What this can't show is Smart App Control:
+      # only the copy the Store signs is trusted there.
+      - name: Check that the Microsoft Store copy installs and runs
+        shell: powershell  # the commands for Store packages need Windows PowerShell
+        timeout-minutes: 10
+        run: |
+          New-Item -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" -Name AllowDevelopmentWithoutDevLicense -Value 1 -Type DWord
+
+          python build_store_package.py --test-identity
+          if ($LASTEXITCODE -ne 0) { throw "The Store package could not be built and packed" }
+          Add-AppxPackage -Register dist/store-layout/AppxManifest.xml -ErrorAction Stop
+          $pkg = Get-AppxPackage -Name "DownloadSorter.LocalTest"
+          if (-not $pkg) { throw "The Store copy did not register" }
+
+          # Other programs (Chrome, sign-in, Explorer) start it through these shortcuts.
+          $apps = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"
+          $want = python -c "import about; print(about.__version__)"
+          $got = (& (Join-Path $apps "DownloadSorter-cli.exe") --version | Out-String).Trim()
+          if (-not $got.Contains($want)) { throw "The command-line shortcut answered '$got', expected $want" }
+
+          # The settings folder must be the real one, visible outside the package.
+          $data = Join-Path $env:LOCALAPPDATA "download-sorter-v3"
+          if (Test-Path $data) { Rename-Item $data "download-sorter-v3-before-store-check" }
+          Start-Process (Join-Path $apps "DownloadSorter.exe") -ArgumentList "--home"
+          Start-Sleep -Seconds 15
+          $running = @(Get-Process DownloadSorter -ErrorAction SilentlyContinue)
+          if ($running.Count -eq 0) { throw "The Store copy did not stay open" }
+          if (-not (Test-Path $data)) { throw "The Store copy's settings folder is hidden inside its package" }
+          Write-Host "Store copy check passed: packed, registered, answered $want, stayed open, settings folder is the real one."
+
+          $running | Stop-Process -Force
+          Start-Sleep -Seconds 2
+          Remove-AppxPackage $pkg.PackageFullName
 
       # Same gate as a local release: versions agree, every CLI flag exists, the
       # checksums match the files, and both built programs start. The tests ran above.

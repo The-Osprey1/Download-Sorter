@@ -202,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             hotkey_select=cfg.quick_switcher_hotkey,
             hotkey_all=cfg.quick_switcher_hotkey_all,
             hotkey_copy=cfg.quick_switcher_hotkey_copy,
+            data_dir=paths.data_dir,
         )
         pill.run()
         return 0

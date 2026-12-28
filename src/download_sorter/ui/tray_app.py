@@ -43,6 +43,9 @@ def _present_window(window: MainWindow) -> None:
     window.show()
     window.raise_()
     window.activateWindow()
+    window.keep_on_screen()
+    # Moving between screens with different scaling can change the size once more.
+    QTimer.singleShot(600, window, window.keep_on_screen)
 
 
 def make_moves_ribbon_handler(
@@ -230,6 +233,18 @@ def build_ipc_handler(
             else:
                 window.refresh_all()
             return {"ok": True, "move_id": move_id, "batch_id": batch_id}
+        if cmd == "claude_read":
+            # The helper reads nothing itself: this app answers, off the window's thread.
+            from download_sorter.claude_connection import read_in_app
+
+            reply = DeferredReply()
+            run_async(
+                lambda: read_in_app(service, req.get("tool"), req.get("args")),
+                reply.resolve,
+                lambda message: reply.resolve({"ok": False, "error": message}),
+                parent=parent,
+            )
+            return reply
         if cmd in ("claude_submit", "claude_status", "claude_undo"):
             bridge = _claude_bridge()
             if cmd == "claude_submit":
@@ -335,6 +350,7 @@ def run_app(
                 hotkey_select=cfg.quick_switcher_hotkey,
                 hotkey_all=cfg.quick_switcher_hotkey_all,
                 hotkey_copy=cfg.quick_switcher_hotkey_copy,
+                data_dir=service.paths.data_dir,
             )
             active_pill.root.show()
         except Exception as exc:

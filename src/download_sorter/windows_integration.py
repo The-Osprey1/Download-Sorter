@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import ntpath
 from pathlib import Path
 import sys
 
+from download_sorter.store_edition import path_for_other_programs
+
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "DownloadSorter"
+# Where Windows keeps what was turned off in Task Manager › Startup apps.
+APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 SORT_MENU_KEY = r"Software\Classes\Directory\shell\DownloadSorter"
 UNDO_MENU_KEY = r"Software\Classes\Directory\Background\shell\DownloadSorterUndo"
 
@@ -17,7 +22,8 @@ def resolve_executable(exe_path: str | None = None) -> str:
     if exe_path:
         return str(Path(exe_path).resolve())
     if getattr(sys, "frozen", False):
-        return str(Path(sys.executable).resolve())
+        # The Store copy's folder changes with every update; its shortcut does not.
+        return str(path_for_other_programs(Path(sys.executable).resolve()))
     return str(Path(sys.executable).resolve())
 
 
@@ -45,8 +51,30 @@ def _starts_this_app(command: str, exe: str) -> bool:
     return have == want or (not cmd.startswith('"') and have.startswith(want + " "))
 
 
+def is_startup_turned_off_in_windows() -> bool:
+    """True when the entry was turned off in Task Manager or Settings › Startup apps.
+
+    Windows then skips it at sign-in, whatever the app does. The first byte is odd.
+    """
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0, winreg.KEY_READ) as key:
+            state, _ = winreg.QueryValueEx(key, RUN_VALUE)
+    except OSError:
+        return False
+    return isinstance(state, bytes) and bool(state) and bool(state[0] & 1)
+
+
 def is_startup_enabled() -> bool:
-    """True when Windows starts this copy of the app at sign-in.
+    """True when Windows starts this copy of the app at sign-in."""
+    return _has_own_startup_entry() and not is_startup_turned_off_in_windows()
+
+
+def _has_own_startup_entry() -> bool:
+    """True when there is a sign-in entry for this copy.
 
     An entry that starts another copy (an older version in another folder) does not
     count for the installed app, so the switch never says On for the wrong app.
@@ -64,7 +92,7 @@ def point_startup_at_this_app() -> bool:
     the installed app does this, never a copy run from source.
     """
     command = startup_command()
-    if not command or not getattr(sys, "frozen", False) or is_startup_enabled():
+    if not command or not getattr(sys, "frozen", False) or _has_own_startup_entry():
         return False
     return set_startup_enabled(True)
 
@@ -84,8 +112,11 @@ def set_startup_enabled(enabled: bool, exe_path: str | None = None) -> bool:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
             winreg.DeleteValue(key, RUN_VALUE)
         return True
-    except OSError:
-        return not enabled
+    except FileNotFoundError:
+        return not enabled  # there was no entry to remove
+    except OSError as exc:
+        logging.warning("Windows refused to change the sign-in entry: %s", exc)
+        return False
 
 
 def is_context_menu_enabled() -> bool:
@@ -141,6 +172,6 @@ def set_context_menu_enabled(enabled: bool, exe_path: str | None = None) -> bool
 
         _delete_tree(winreg, SORT_MENU_KEY)
         _delete_tree(winreg, UNDO_MENU_KEY)
-        return True
+        return not is_context_menu_enabled()  # a refusal leaves it there
     except OSError:
         return False

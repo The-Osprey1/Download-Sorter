@@ -48,6 +48,18 @@ OFF_MESSAGE = (
     "The Claude connection is turned off in Download Sorter. Ask the person to turn on "
     "Settings › Claude connection › Let Claude connect, then try again."
 )
+NOT_OPEN_MESSAGE = (
+    "Download Sorter isn't open, so its folders and settings can't be read. Ask the person to open "
+    "Download Sorter, then try again."
+)
+SLOW_MESSAGE = (
+    "Download Sorter is open but didn't answer in time. Try again, or ask for a smaller part, "
+    "like one folder."
+)
+OLDER_APP_MESSAGE = (
+    "The open Download Sorter is another version than this connection. Ask the person to quit "
+    "Download Sorter from the icon next to the clock and open it again."
+)
 NOT_RUNNING_MESSAGE = (
     "Download Sorter isn't running, so it can't show the approval card. Ask the person to open "
     "Download Sorter, then try again."
@@ -93,16 +105,27 @@ class Backend:
         sender: Sender | None = None,
         sleep: Callable[[float], None] = time.sleep,
         wait_seconds: float = APPROVAL_WAIT_SECONDS,
+        through_app: bool = False,
+        service: Any = None,
     ) -> None:
         self.paths = paths
+        # The helper Claude starts asks the running app for everything and opens no file
+        # of the app's. Started by a packaged Claude app, Windows can show it a private,
+        # out-of-date copy of the settings folder, and anything it wrote would make one.
+        self.through_app = through_app
+        self._service = service
         self.send = sender or _ipc_sender
         self.sleep = sleep
         self.wait_seconds = wait_seconds
 
     def config(self) -> Config:
+        if self._service is not None:
+            return self._service.config
         return load_config(self.paths)
 
     def service(self):  # noqa: ANN201 - SorterService, imported late (it pulls in watchdog)
+        if self._service is not None:
+            return self._service
         from download_sorter.service import SorterService
 
         return SorterService(self.paths)
@@ -331,7 +354,7 @@ def tool_get_recent_activity(backend: Backend, args: dict[str, Any]) -> dict[str
     cfg = backend.config()
     root = _watch_root(backend, cfg)
     limit = max(1, min(50, int(args.get("limit") or 10)))
-    db = StateDB(backend.paths.db_file)
+    db = backend._service.db if backend._service is not None else StateDB(backend.paths.db_file)
     out = []
     for batch_id, moves in db.recent_batch_moves(limit):
         change = describe_batch(batch_id, moves, root)
@@ -448,7 +471,7 @@ def waiting_moves(backend: Backend, folder: str = "", limit: int = MAX_SORT) -> 
 
     Files on hold, ignored ones and ones the rules leave where they are stay out.
     """
-    listed = tool_list_files(backend, {"folder": folder, "limit": LIST_LIMIT})
+    listed = _read(backend, "list_files", {"folder": folder, "limit": LIST_LIMIT})
     moves: list[dict[str, str]] = []
     left = {"on_hold": 0, "staying": 0, "more": max(0, int(listed["total"]) - int(listed["shown"]))}
     for row in listed["files"]:
@@ -587,6 +610,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": _READ_ONLY,
         "_run": tool_get_overview,
+        "_read": True,
     },
     {
         "name": "get_folders",
@@ -595,6 +619,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": _READ_ONLY,
         "_run": tool_get_folders,
+        "_read": True,
     },
     {
         "name": "get_file_types",
@@ -603,6 +628,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": _READ_ONLY,
         "_run": tool_get_file_types,
+        "_read": True,
     },
     {
         "name": "list_files",
@@ -617,6 +643,7 @@ TOOLS: list[dict[str, Any]] = [
         },
         "annotations": _READ_ONLY,
         "_run": tool_list_files,
+        "_read": True,
     },
     {
         "name": "explain_file",
@@ -632,6 +659,7 @@ TOOLS: list[dict[str, Any]] = [
         },
         "annotations": _READ_ONLY,
         "_run": tool_explain_file,
+        "_read": True,
     },
     {
         "name": "get_recent_activity",
@@ -640,6 +668,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}},
         "annotations": _READ_ONLY,
         "_run": tool_get_recent_activity,
+        "_read": True,
     },
     {
         "name": "get_folder_tree",
@@ -659,6 +688,7 @@ TOOLS: list[dict[str, Any]] = [
         },
         "annotations": _READ_ONLY,
         "_run": tool_get_folder_tree,
+        "_read": True,
     },
     {
         "name": "get_checkup",
@@ -671,6 +701,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": _READ_ONLY,
         "_run": tool_get_checkup,
+        "_read": True,
     },
     {
         "name": "propose_moves",
@@ -760,6 +791,39 @@ TOOLS: list[dict[str, Any]] = [
 _TOOLS_BY_NAME = {t["name"]: t for t in TOOLS}
 
 
+def _read(backend: Backend, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Run a tool that only reads. An empty name only checks that the connection is on."""
+    if backend.through_app:
+        resp = backend.send("claude_read", {"tool": name, "args": args}, 120000)
+        if resp is None:
+            raise ToolError(SLOW_MESSAGE if backend.app_running() else NOT_OPEN_MESSAGE)
+        if not resp.get("ok"):
+            error = str(resp.get("error") or "Download Sorter could not answer.")
+            raise ToolError(OLDER_APP_MESSAGE if error.startswith("Unknown command") else error)
+        result = resp.get("result")
+        return result if isinstance(result, dict) else {}
+    if not backend.config().claude_connection_enabled:
+        raise ToolError(OFF_MESSAGE)
+    tool = _TOOLS_BY_NAME.get(name)
+    if not name:
+        return {}
+    if tool is None or not tool.get("_read"):
+        raise ToolError(OLDER_APP_MESSAGE)
+    return tool["_run"](backend, args)
+
+
+def read_in_app(service: Any, name: str, args: Any) -> dict[str, Any]:
+    """The running app's answer to the helper's ``claude_read``. Never raises."""
+    backend = Backend(service.paths, service=service, sender=lambda *_a: {"ok": True})
+    try:
+        return {"ok": True, "result": _read(backend, str(name or ""), args if isinstance(args, dict) else {})}
+    except ToolError as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - report, never crash the app
+        logging.exception("Claude connection read %s failed", name)
+        return {"ok": False, "error": f"Download Sorter hit a problem: {exc}"}
+
+
 def public_tools() -> list[dict[str, Any]]:
     return [{k: v for k, v in t.items() if not k.startswith("_")} for t in TOOLS]
 
@@ -769,10 +833,13 @@ def call_tool(backend: Backend, name: str, args: dict[str, Any]) -> dict[str, An
     tool = _TOOLS_BY_NAME.get(name)
     if tool is None:
         return _text_result(f"There is no tool called {name}.", error=True)
+    args = args if isinstance(args, dict) else {}
     try:
-        if not backend.config().claude_connection_enabled:
-            raise ToolError(OFF_MESSAGE)
-        result = tool["_run"](backend, args if isinstance(args, dict) else {})
+        if tool.get("_read"):
+            result = _read(backend, name, args)
+        else:
+            _read(backend, "", {})  # is it open, and turned on?
+            result = tool["_run"](backend, args)
     except ToolError as exc:
         return _text_result(str(exc), error=True)
     except Exception as exc:  # noqa: BLE001 - report, never crash the connection
@@ -859,13 +926,14 @@ def serve(backend: Backend, stdin: BinaryIO, stdout: BinaryIO) -> int:
 def run_claude_server(paths: AppPaths | None = None) -> int:
     """Entry point for ``--claude``: serve until standard input closes. Logs go to standard error."""
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(levelname)s %(message)s")
-    backend = Backend(paths or AppPaths.default())
+    backend = Backend(paths or AppPaths.default(), through_app=True)
     return serve(backend, sys.stdin.buffer, sys.stdout.buffer)
 
 
 __all__ = [
     "APPROVAL_WAIT_SECONDS",
     "Backend",
+    "NOT_OPEN_MESSAGE",
     "NOT_RUNNING_MESSAGE",
     "OFF_MESSAGE",
     "PROTOCOL_VERSIONS",
@@ -873,6 +941,7 @@ __all__ = [
     "call_tool",
     "handle_message",
     "public_tools",
+    "read_in_app",
     "run_claude_server",
     "serve",
 ]

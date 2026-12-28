@@ -288,7 +288,7 @@ class _Trip:
         self.backend = cc.Backend(app_paths, sender=self.send, sleep=self.press, wait_seconds=5)
 
     def send(self, cmd: str, payload: dict[str, Any], _timeout: int) -> dict[str, Any] | None:
-        if cmd in ("claude_submit", "claude_status", "claude_undo", "ping"):
+        if cmd in ("claude_submit", "claude_status", "claude_undo", "claude_read", "ping"):
             # The app reloads settings when they change; the test changed them on disk.
             if cmd == "claude_submit":
                 self.svc.reload_config()
@@ -507,6 +507,39 @@ def test_turning_off_in_the_app_refuses_requests(app_paths: AppPaths, v3_qapp, r
         trip.close()
 
 
+def test_the_helper_asks_the_app_and_never_reads_an_old_copy(app_paths: AppPaths, v3_qapp, ready_file: Path, tmp_path: Path) -> None:
+    """Started by a packaged Claude app, Windows can show the helper a private, old settings folder."""
+    old_copy = AppPaths(data_dir=tmp_path / "private copy")
+    trip = _Trip(app_paths, v3_qapp, "approve")
+    try:
+        helper = cc.Backend(old_copy, sender=trip.send, sleep=trip.press, wait_seconds=5, through_app=True)
+        seen = cc.call_tool(helper, "get_overview", {})
+        assert seen["isError"] is False, seen
+        assert seen["structuredContent"]["downloads_folder"] == str(app_paths.downloads_dir.resolve())
+        listed = cc.call_tool(helper, "list_files", {})["structuredContent"]
+        assert [f["file"] for f in listed["files"]] == ["lamp_wiring.pdf"]
+        assert cc.call_tool(helper, "get_recent_activity", {})["isError"] is False
+        done = cc.call_tool(helper, "propose_sort_waiting", {})["structuredContent"]
+        assert done["status"] == "done" and done["moved"] == 1
+
+        trip.svc.config.claude_connection_enabled = False
+        for tool in cc.public_tools():
+            res = cc.call_tool(helper, tool["name"], {})
+            assert res["isError"] is True and "turned off" in res["content"][0]["text"], tool["name"]
+        assert not old_copy.data_dir.exists(), "the helper must not write a settings folder of its own"
+    finally:
+        trip.close()
+
+
+def test_the_helper_says_to_open_the_app_instead_of_guessing(tmp_path: Path) -> None:
+    nowhere = AppPaths(data_dir=tmp_path / "private copy")
+    helper = cc.Backend(nowhere, sender=lambda _c, _p, _t: None, sleep=lambda _s: None, wait_seconds=0, through_app=True)
+    for tool in cc.public_tools():
+        res = cc.call_tool(helper, tool["name"], {})
+        assert res["isError"] is True and "open Download Sorter" in res["content"][0]["text"], tool["name"]
+    assert not nowhere.data_dir.exists()
+
+
 # ---------------------------------------------------------------------------
 # Adding to the Claude app
 # ---------------------------------------------------------------------------
@@ -576,3 +609,58 @@ def test_moving_a_folder_of_ones_own_runs_after_approval_and_undoes(app_paths: A
         assert (mine / "axe.stl").is_file()
     finally:
         trip.close()
+
+
+def test_long_messages_cross_whole_in_both_directions(v3_qapp, tmp_path: Path) -> None:
+    """A big folder list arrives in pieces; cut short, the helper used to say the app wasn't open."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    from download_sorter.ipc import IPCServer
+
+    name = f"ds-test-long-{os.getpid()}"
+    got: list[int] = []
+
+    def handler(req: dict[str, Any]) -> dict[str, Any]:
+        got.append(len(req.get("blob", "")))
+        return {"ok": True, "blob": "é" * 1_500_000}
+
+    server = IPCServer(handler, server_name=name)
+    assert server.start()
+    code = (
+        "import sys; from PySide6.QtCore import QCoreApplication; app = QCoreApplication([]);"
+        "from download_sorter.ipc import send_ipc_command;"
+        f"r = send_ipc_command('x', {{'blob': 'y' * 700000}}, server_name={name!r}, timeout_ms=5000, reply_timeout_ms=20000);"
+        "print(len(r['blob']) if r else 'none')"
+    )
+    src = str(Path(cc.__file__).resolve().parents[1])
+    proc = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": src})
+    try:
+        deadline = time.monotonic() + 40
+        while proc.poll() is None and time.monotonic() < deadline:
+            v3_qapp.processEvents()
+            time.sleep(0.01)
+        assert proc.poll() is not None, "the helper never got its answer"
+        assert proc.stdout is not None and proc.stdout.read().strip() == "1500000"
+        assert got == [700000]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        server.stop()
+
+
+def test_the_helper_tells_slow_and_older_apart_from_closed(tmp_path: Path) -> None:
+    paths = AppPaths(data_dir=tmp_path / "private copy")
+
+    def older(cmd: str, _p: dict[str, Any], _t: int) -> dict[str, Any] | None:
+        return {"ok": True} if cmd == "ping" else {"ok": False, "error": f"Unknown command '{cmd}'"}
+
+    def slow(cmd: str, _p: dict[str, Any], _t: int) -> dict[str, Any] | None:
+        return {"ok": True} if cmd == "ping" else None
+
+    for sender, words in ((older, "another version"), (slow, "didn't answer in time")):
+        helper = cc.Backend(paths, sender=sender, sleep=lambda _s: None, wait_seconds=0, through_app=True)
+        res = cc.call_tool(helper, "get_folders", {})
+        assert res["isError"] is True and words in res["content"][0]["text"]
