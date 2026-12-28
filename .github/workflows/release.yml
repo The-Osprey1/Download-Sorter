@@ -271,6 +271,13 @@ jobs:
           $before = (Get-Item $exe).LastWriteTimeUtc
           Start-Sleep -Seconds 2
 
+          # A program file of an older version, and a file of the person's own beside the app.
+          $leftover = Join-Path $dir "_internal\from-an-older-version\old.dll"
+          New-Item -ItemType Directory -Force (Split-Path $leftover) | Out-Null
+          Set-Content $leftover "old"
+          $own = Join-Path $dir "my-notes.txt"
+          Set-Content $own "mine"
+
           # 3. Update over it, the way the app's own updater does.
           $p = Start-Process $setup.FullName -ArgumentList "/S", "/D=$dir", "/UPDATE" -PassThru
           $code = Wait-Installer $p
@@ -280,6 +287,10 @@ jobs:
           if (-not $running.HasExited) { throw "The installer did not close the running app" }
           $after = (Get-Item $exe).LastWriteTimeUtc
           if ($after -le $before) { throw "DownloadSorter.exe was not replaced" }
+
+          if (Test-Path (Split-Path $leftover)) { throw "The update left an older version's program files behind" }
+          if (-not (Test-Path $own)) { throw "The update removed a file that is not the app's" }
+          if (-not (Test-Path (Join-Path $dir "_internal"))) { throw "The app's own files are gone" }
 
           # 5. The app was opened again.
           Start-Sleep -Seconds 10

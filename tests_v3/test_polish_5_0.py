@@ -74,3 +74,23 @@ def test_undo_only_touches_its_own_recent_files_list(app_paths: AppPaths, tmp_pa
     assert svc.undo_last_batch()["restored"] == 1
     assert touched and all(d == app_paths.data_dir for d in touched), touched
     assert not elsewhere.exists()
+
+
+def test_activity_never_shows_a_sideways_scrollbar(v3_qapp, app_paths: AppPaths) -> None:  # noqa: ANN001
+    from PySide6.QtCore import Qt
+
+    win = MainWindow(SorterService(app_paths))
+    try:
+        table = win.findChild(type(win.folders_tab.tree).__mro__[1], "RestoreTable")
+        assert table is not None
+        assert table.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        assert table.textElideMode() == Qt.TextElideMode.ElideMiddle
+    finally:
+        win.close()
+
+
+def test_scrollbar_tracks_are_plain() -> None:
+    from download_sorter.ui import theme
+
+    css = "".join(v for v in vars(theme).values() if isinstance(v, str))
+    assert "QScrollBar::add-page, QScrollBar::sub-page" in css and "QScrollBar:horizontal" in css

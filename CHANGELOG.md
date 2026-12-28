@@ -32,6 +32,9 @@ The version anyone can install and understand without help.
 
 - **Each copy keeps its own "recent files" list.** A second copy with its own settings folder (the command-line tool with another folder, a try-out) could rewrite the installed app's list of files offered in Open and Upload windows after an Undo. No file was ever touched.
 
+- **An update clears out the older version's program files.** They stayed in the app's folder, about 50 MB after moving up from 4.3.0, so the smaller download never became a smaller install. Only the app's own program folder is cleaned; your settings and files are not part of it.
+- **Plain scrollbars.** The track beside a scrollbar was drawn with a dotted pattern on Windows, and in Activity a sideways scrollbar lay over the last row. Long folder names there are now shortened in the middle and shown whole when you point at them.
+
 ## [4.4.0] - 2026-12-21
 
 ### Changed

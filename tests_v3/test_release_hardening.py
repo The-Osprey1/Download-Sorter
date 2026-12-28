@@ -1033,6 +1033,9 @@ def test_p1_2_installer_source_waits_retries_and_renames_aside() -> None:
     assert "delayMs = Math.Min(delayMs * 2" in source, "retry wait must back off exponentially"
     assert '".old_" + Guid.NewGuid().ToString("N")' in source
     assert "CleanupRenamedAside(targetDir);" in source
+    # An update clears an older version's program files, and only from the app's own folder.
+    assert "RemoveLeftovers(targetDir, written);" in source
+    assert 'Path.Combine(targetDir, "_internal")' in source
     assert "IOException" in source and "UnauthorizedAccessException" in source
     assert "3.0.0" in source and "__APP_VERSION__" not in source
     assert source.count("{") == source.count("}")

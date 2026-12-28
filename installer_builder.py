@@ -431,6 +431,52 @@ namespace DownloadSorterInstaller
             catch { }
         }
 
+        // Program files of an older version that this version no longer has. Only the
+        // app's own "_internal" folder is cleaned, and only when this install has just
+        // filled it: everything in there is put by a Download Sorter setup. Files beside
+        // the app, and the person's settings and downloads, are never looked at.
+        private static void RemoveLeftovers(string targetDir, HashSet<string> written)
+        {
+            try
+            {
+                string own = Path.GetFullPath(Path.Combine(targetDir, "_internal"));
+                string prefix = own + Path.DirectorySeparatorChar;
+                bool filled = false;
+                foreach (string path in written)
+                {
+                    if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) { filled = true; break; }
+                }
+                if (!filled || !Directory.Exists(own))
+                {
+                    return;
+                }
+                foreach (string file in Directory.GetFiles(own, "*", SearchOption.AllDirectories))
+                {
+                    if (written.Contains(Path.GetFullPath(file)))
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        File.SetAttributes(file, FileAttributes.Normal);
+                        File.Delete(file);
+                    }
+                    catch { }  // in use: the next install takes it
+                }
+                string[] dirs = Directory.GetDirectories(own, "*", SearchOption.AllDirectories);
+                Array.Sort(dirs, (a, b) => b.Length.CompareTo(a.Length));  // deepest first
+                foreach (string dir in dirs)
+                {
+                    try
+                    {
+                        if (Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
         private static void CleanupRenamedAside(string targetDir)
         {
             // Leftovers of an earlier update. Any that are still in use stay until
@@ -502,6 +548,7 @@ namespace DownloadSorterInstaller
                     }
                 }
 
+                var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 using (var zip = ZipFile.OpenRead(tempZip))
                 {
                     foreach (var entry in zip.Entries)
@@ -512,6 +559,7 @@ namespace DownloadSorterInstaller
                         }
                         string relPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
                         string destPath = Path.Combine(targetDir, relPath);
+                        written.Add(Path.GetFullPath(destPath));
                         string destDir = Path.GetDirectoryName(destPath);
                         if (!string.IsNullOrEmpty(destDir) && !Directory.Exists(destDir))
                         {
@@ -529,6 +577,7 @@ namespace DownloadSorterInstaller
                         }
                     }
                 }
+                RemoveLeftovers(targetDir, written);
             }
             finally
             {

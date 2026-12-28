@@ -7,7 +7,7 @@ button undoes exactly that change.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -74,9 +74,15 @@ class RecentChangesPanel(QWidget):
         self.table.setHeaderLabels(["File", "Moved to", "Undo puts it back in"])
         self.table.setRootIsDecorated(False)
         self.table.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
+        # The columns are fitted to the width (_fit_columns), long names are shortened in
+        # the middle and shown whole on hover: a sideways scrollbar would lie over the last row.
+        self.table.header().setStretchLastSection(False)
         self.table.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.table.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2):
+            self.table.header().setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.table.viewport().installEventFilter(self)
         col.addWidget(self.table, 1)
         self.note = QLabel("", detail)
         self.note.setObjectName("MutedText")
@@ -161,7 +167,11 @@ class RecentChangesPanel(QWidget):
         self.headline.setText(headline(ch))
         self.table.clear()
         for r in ch.rows:
-            self.table.addTopLevelItem(QTreeWidgetItem([r.filename, r.moved_to or "—", r.restore_to]))
+            item = QTreeWidgetItem([r.filename, r.moved_to or "—", r.restore_to])
+            for column in range(3):
+                item.setToolTip(column, item.text(column))
+            self.table.addTopLevelItem(item)
+        self._fit_columns()
         self.table.setVisible(bool(ch.rows))
         self.section.setVisible(bool(ch.rows))
         self.undo_btn.setText(ch.undo_label)
@@ -174,6 +184,21 @@ class RecentChangesPanel(QWidget):
             self.note.setText("This change moved no files. Undo puts the folder settings back as they were.")
         else:
             self.note.setText("")
+
+    def _fit_columns(self) -> None:
+        """Give "Moved to" and "Undo puts it back in" what they need, up to a share of the width."""
+        width = self.table.viewport().width()
+        if width <= 0:
+            return
+        header = self.table.header()
+        for column, share in ((1, 0.40), (2, 0.30)):
+            need = max(self.table.sizeHintForColumn(column), header.sectionSizeHint(column)) + 12
+            header.resizeSection(column, min(need, int(width * share)))
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.Resize and watched is self.table.viewport():
+            self._fit_columns()
+        return super().eventFilter(watched, event)
 
     def _undo(self) -> None:
         ch = self.current()

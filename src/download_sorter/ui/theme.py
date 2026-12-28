@@ -421,6 +421,26 @@ QScrollBar::handle:vertical:hover {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
 }
+QScrollBar:horizontal {
+    background: transparent;
+    height: 7px;
+    margin: 0 4px;
+}
+QScrollBar::handle:horizontal {
+    background: #3A3A3C;
+    border-radius: 3px;
+    min-width: 28px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #48484A;
+}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+/* Left unstyled, Windows fills the track beside the handle with a dotted pattern. */
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: none;
+}
 
 /* === WALKTHROUGH MODAL === */
 QFrame#ModalContainer {
