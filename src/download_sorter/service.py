@@ -813,6 +813,7 @@ class SorterService:
             watch_root=watch_dir,
             confine_dir=watch_dir,
             use_recycle_bin=use_recycle_bin,
+            data_dir=self.paths.data_dir,
         )
         if res["deleted"]:
             self.db.mark_orphaned_by_dest(res["deleted"])
@@ -838,6 +839,7 @@ class SorterService:
             watch_root=watch_dir,
             confine_dir=dup_root,
             use_recycle_bin=use_recycle_bin,
+            data_dir=self.paths.data_dir,
             on_progress=on_progress,
         )
         if res["deleted"]:
@@ -871,6 +873,7 @@ class SorterService:
             watch_root=watch_dir,
             confine_dir=watch_dir,
             use_recycle_bin=use_recycle_bin,
+            data_dir=self.paths.data_dir,
             on_progress=on_progress,
         )
         if res["deleted"]:

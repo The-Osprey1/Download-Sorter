@@ -30,6 +30,8 @@ The version anyone can install and understand without help.
 
 - **Claude sees your real settings.** Started from the Claude app, the connection could read an out-of-date copy of the settings that Windows keeps apart, and say "Let Claude connect" was off when it was on, or list last month's folders. It now asks the open app for everything and reads no settings itself. When Download Sorter isn't open, it says so.
 
+- **Each copy keeps its own "recent files" list.** A second copy with its own settings folder (the command-line tool with another folder, a try-out) could rewrite the installed app's list of files offered in Open and Upload windows after an Undo. No file was ever touched.
+
 ## [4.4.0] - 2026-12-21
 
 ### Changed

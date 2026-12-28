@@ -1203,13 +1203,23 @@ def _restore_folder(record: dict[str, Any], db: StateDB) -> tuple[str, Path | No
     return _RESTORED, src
 
 
-def _invalidate_recent(paths: list[str]) -> None:
-    if not paths:
+def _data_dir_of(db: Any) -> Path | None:
+    """The settings folder a history database lives in (None when there is no database)."""
+    return Path(db.db_path).parent if db is not None and getattr(db, "db_path", None) else None
+
+
+def _invalidate_recent(paths: list[str], data_dir: Path | None) -> None:
+    """Take ``paths`` off the recent files list kept in ``data_dir``.
+
+    The folder is always named: left out, the list of the installed app would be
+    changed by a copy that keeps its settings somewhere else (a try-out, a test).
+    """
+    if not paths or data_dir is None:
         return
     try:
         from download_sorter.quick_switcher import consume_items
 
-        consume_items(paths)
+        consume_items(paths, data_dir)
     except Exception:
         pass
 
@@ -1267,7 +1277,7 @@ def _undo_records(
             stale_paths.append(str(rec["dest_path"]))
     db.mark_undone(restored_ids)
     db.mark_orphaned(orphaned_ids)
-    _invalidate_recent(stale_paths)
+    _invalidate_recent(stale_paths, _data_dir_of(db))
     # Folders the sort had to make go too, once they are empty again.
     try:
         removed_folders = remove_made_folders(db, emptied)
@@ -1543,6 +1553,7 @@ def resolve_duplicate_replace_old(
         watch_root=root,
         confine_dir=root,
         use_recycle_bin=use_recycle_bin,
+        data_dir=_data_dir_of(db),
     )
     if existing.exists() or not del_res.get("deleted"):
         return {
@@ -1557,7 +1568,7 @@ def resolve_duplicate_replace_old(
     sync_slicer_recent_projects(dup, existing)
     if db is not None:
         db.mark_orphaned_by_dest([str(dup)])
-    _invalidate_recent([str(dup)])
+    _invalidate_recent([str(dup)], _data_dir_of(db))
     _cleanup_empty_dup_dirs(dup_root)
     return {
         "ok": True,
@@ -1592,6 +1603,7 @@ def resolve_duplicate_delete_new_locate_old(
         watch_root=root,
         confine_dir=dup_root,
         use_recycle_bin=use_recycle_bin,
+        data_dir=_data_dir_of(db),
     )
     if not del_res.get("deleted"):
         return {
@@ -1602,7 +1614,7 @@ def resolve_duplicate_delete_new_locate_old(
         }
     if db is not None:
         db.mark_orphaned_by_dest([str(dup)])
-    _invalidate_recent([str(dup)])
+    _invalidate_recent([str(dup)], _data_dir_of(db))
     _cleanup_empty_dup_dirs(dup_root)
 
     valid_existing = (
@@ -1651,7 +1663,7 @@ def resolve_duplicate_keep_both(
     sync_slicer_recent_projects(dup, target_dest)
     if db is not None:
         db.mark_orphaned_by_dest([str(dup)])
-    _invalidate_recent([str(dup)])
+    _invalidate_recent([str(dup)], _data_dir_of(db))
     _cleanup_empty_dup_dirs(dup_root)
     return {
         "ok": True,
@@ -1672,6 +1684,7 @@ def delete_files_safely(
     confine_dir: Path | None = None,
     use_recycle_bin: bool = True,
     on_progress: ProgressCallback | None = None,
+    data_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Send unlocked files under ``confine_dir`` (default ``watch_root``) to the Recycle Bin.
 
@@ -1771,7 +1784,7 @@ def delete_files_safely(
                 failed.append({"path": str(fpath), "error": str(exc)})
 
     if deleted:
-        _invalidate_recent(deleted)
+        _invalidate_recent(deleted, data_dir)
     if on_progress is not None and total > 0:
         on_progress(total, total, "Complete")
 

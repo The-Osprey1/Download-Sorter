@@ -350,6 +350,7 @@ def run_app(
                 hotkey_select=cfg.quick_switcher_hotkey,
                 hotkey_all=cfg.quick_switcher_hotkey_all,
                 hotkey_copy=cfg.quick_switcher_hotkey_copy,
+                data_dir=service.paths.data_dir,
             )
             active_pill.root.show()
         except Exception as exc:

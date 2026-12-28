@@ -56,3 +56,21 @@ def test_remove_waits_for_a_folder_to_be_picked(v3_qapp, app_paths: AppPaths, tm
         assert remove.isEnabled()
     finally:
         win.close()
+
+
+def test_undo_only_touches_its_own_recent_files_list(app_paths: AppPaths, tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    """A try-out's Undo rewrote the installed app's list: the folder was never named."""
+    from download_sorter import quick_switcher as qs
+
+    elsewhere = tmp_path / "installed app"
+    monkeypatch.setenv("LOCALAPPDATA", str(elsewhere))
+    touched: list[object] = []
+    real = qs.consume_items
+    monkeypatch.setattr(qs, "consume_items", lambda paths, data_dir=None: (touched.append(data_dir), real(paths, data_dir))[1])
+    svc = SorterService(app_paths)
+    src = app_paths.downloads_dir / "report.pdf"
+    src.write_bytes(b"%PDF report")
+    assert len(svc.scan_top_level_now(settle_seconds=0.0)["moved"]) == 1
+    assert svc.undo_last_batch()["restored"] == 1
+    assert touched and all(d == app_paths.data_dir for d in touched), touched
+    assert not elsewhere.exists()
