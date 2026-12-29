@@ -1738,7 +1738,7 @@ def resolve_duplicate_keep_both(
     target_dest = _move_with_retries(dup, target_dest, on_collision=_next_available_name)
     sync_slicer_recent_projects(dup, target_dest)
     if db is not None:
-        db.mark_orphaned_by_dest([str(dup)])
+        db.rewrite_dest_paths({str(dup): str(target_dest)})  # Undo finds it in its new place
     _invalidate_recent([str(dup)], _data_dir_of(db))
     _cleanup_empty_dup_dirs(dup_root)
     return {

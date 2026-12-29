@@ -64,6 +64,7 @@ class ClaudeRequest:
     plan: move_plan.MovePlan | None = None
     change: fd.Change | None = None
     skipped: list[str] = field(default_factory=list)  # parts that were left out, and why
+    raw: dict[str, Any] = field(default_factory=dict)  # folder changes as Claude sent them (see ``refreshed``)
 
     @property
     def headline(self) -> str:
@@ -213,7 +214,8 @@ def build_move_request(service: SorterService, request_id: str, raw: dict[str, A
             held.append((src.name, planned.hold))
             continue
         plan.moves.append(planned)
-        by_folder.setdefault(to_rel, []).append((src.name, why))
+        shown = f"{src.name} (from {move_plan.crumb(from_rel)})" if from_rel else src.name
+        by_folder.setdefault(to_rel, []).append((shown, why))
         if to_rel not in plan.folders:
             plan.folders.append(to_rel)
     if not plan.moves and not held:
@@ -221,12 +223,14 @@ def build_move_request(service: SorterService, request_id: str, raw: dict[str, A
         raise RequestError(f"Nothing in this request can move: {detail}.")
     for folder, files in by_folder.items():
         whys = list(dict.fromkeys(w for _n, w in files if w))
-        names = ", ".join(n for n, _w in files[:6]) + (f" and {len(files) - 6} more" if len(files) > 6 else "")
+        # Every file is listed: what the person approves is what they can read here.
+        one_reason = len(whys) == 1 and all(w for _n, w in files)
+        names = "\n".join(n if one_reason or not w else f"{n}: {w}" for n, w in files)
         req.lines.append(
             CardLine(
                 title=move_plan.crumb(folder),
                 detail=names,
-                why=("Why: " + " ".join(whys[:2])) if whys else "",
+                why=f"Why: {whys[0]}" if one_reason else "",
                 note=f"{len(files)} file{'s' if len(files) != 1 else ''}",
             )
         )
@@ -484,7 +488,7 @@ def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any], root
         raise RequestError("Send at least one change, like {\"action\": \"set_folder\", …}.")
     if len(items) > MAX_FOLDER_CHANGES:
         raise RequestError(f"One request can hold at most {MAX_FOLDER_CHANGES} folder changes.")
-    req = ClaudeRequest(request_id, KIND_FOLDERS, _text(raw.get("note")))
+    req = ClaudeRequest(request_id, KIND_FOLDERS, _text(raw.get("note")), raw=copy.deepcopy(raw))
     work = copy.deepcopy(cfg)
     disk_moves: list[tuple[str, str]] = []
     removals: list[tuple[str, str | None]] = []
@@ -534,6 +538,30 @@ def build_folder_request(cfg: Config, request_id: str, raw: dict[str, Any], root
     return req
 
 
+def refreshed(req: ClaudeRequest, cfg: Config, root: Path | None = None) -> fd.Change | None:
+    """The approved folder change made again from the settings as they are now.
+
+    The card can wait for hours while the person pauses sorting or edits their folders;
+    the change worked out back then would put the old settings back. None when it would
+    no longer do exactly what the card said.
+    """
+    old = req.change
+    if old is None:
+        return None
+    try:
+        new = build_folder_request(cfg, req.request_id, req.raw, root=root)
+    except RequestError:
+        return None
+    if new.change is None or new.lines != req.lines[: len(new.lines)]:
+        return None
+    if (new.change.disk_moves, new.change.disk_removals, new.change.project_move) != (
+        old.disk_moves, old.disk_removals, old.project_move
+    ):
+        return None
+    new.change.uses_agreed = list(old.uses_agreed)
+    return new.change
+
+
 __all__ = [
     "CLAUDE_BATCH_PREFIX",
     "CLAUDE_MATCH_TYPE",
@@ -546,4 +574,5 @@ __all__ = [
     "build_folder_request",
     "build_move_request",
     "clean_rel",
+    "refreshed",
 ]

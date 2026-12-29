@@ -543,6 +543,17 @@ body {
   color: var(--text-primary);
 }
 
+.move-note {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.move-note p {
+  margin: 0 0 6px;
+}
+
 .site-test-card {
   padding: 8px 10px;
   display: flex;

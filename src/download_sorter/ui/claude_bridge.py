@@ -35,6 +35,7 @@ from download_sorter.claude_requests import (
     RequestError,
     build_folder_request,
     build_move_request,
+    refreshed,
 )
 from download_sorter.folder_designer import folders_moved_by
 from download_sorter.ipc import DeferredReply
@@ -245,6 +246,7 @@ class ClaudeBridge(QObject):
         if req.change is None:
             return
         uses = self.window.service.project_uses_in(folders_moved_by(req.change))
+        req.change.uses_agreed = [use.project for use in uses]
         if uses:
             req.lines.append(CardLine(title="Adobe projects use files in there", why=uses_sentence(uses)))
 
@@ -264,10 +266,17 @@ class ClaudeBridge(QObject):
         entry.dialog = None
         req = entry.request
         if req.kind == KIND_FOLDERS and req.change is not None:
-            change = req.change
             tab = getattr(self.window, "folders_tab", None)
             if tab is None:
                 self._fail(entry, "The Folders screen is not ready.")
+                return
+            change = refreshed(req, self.window.service.config, self.window.service.watch_root)
+            if change is None:
+                self._fail(entry, "The folders changed while this request waited, so nothing was changed. Look at them again and ask once more.")
+                self.window.banner.show_message(
+                    "Your folders changed while Claude's request was waiting, so nothing was changed. Ask Claude again.",
+                    kind="warning",
+                )
                 return
             tab.commit(change.config, change.message, change=change)
             entry.op_id = change.op_id

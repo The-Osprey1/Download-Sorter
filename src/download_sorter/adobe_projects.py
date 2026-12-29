@@ -12,7 +12,8 @@ as offline (Premiere Pro) or missing (After Effects). So a file a project uses s
   own lists of recent projects. Each search is limited in time and size.
 * **Remembering.** What was found is saved next to the sorter's settings. A project on a
   drive that isn't connected still counts, and one that disappears counts for another day,
-  because apps replace the file while they save it.
+  because apps replace the file while they save it. For the same reason a clip is let go only
+  when a project that finished saving no longer names it.
 
 ``refresh`` reads the disk: call it off the main thread. Lookups only read memory.
 Nothing here ever raises into sorting. Qt-free.
@@ -46,6 +47,7 @@ _STATE_VERSION = 1
 
 DISCOVERY_SECONDS = 600.0  # how often automatic sorting looks for new projects
 FORGET_AFTER_SECONDS = 24 * 3600.0
+_SETTLE_SECONDS = 60.0  # a project saved this lately may not be whole yet
 _WALK_SECONDS = 6.0
 _WALK_FOLDERS = 20_000
 _WALK_DEPTH = 7
@@ -183,6 +185,17 @@ def read_used_paths(path: Path) -> list[str]:
     for start, end in _paths_in(tail):
         found.setdefault(_clean(tail[start:end]), None)
     return [p for p in found if p]
+
+
+def _is_cut_short(path: Path) -> bool:
+    """True when an After Effects project is smaller than its own first bytes say it should be."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(8)
+            size = fh.seek(0, os.SEEK_END)
+    except OSError:
+        return True
+    return head[:4] == b"RIFX" and size < int.from_bytes(head[4:8], "big") + 8
 
 
 # --------------------------------------------------------------------------- finding projects
@@ -332,7 +345,8 @@ def uses_sentence(uses: list[FolderUse]) -> str:
 class AdobeProjects:
     """Which files the known Premiere Pro and After Effects projects use."""
 
-    def __init__(self, data_dir: Path | None = None) -> None:
+    def __init__(self, data_dir: Path | None = None, *, remember: bool = True) -> None:
+        self._remember = remember  # False: read what the app saved, never write it
         self._refresh_lock = threading.Lock()  # one refresh at a time; lookups never wait for it
         self._state_file = Path(data_dir) / _STATE_FILE_NAME if data_dir else None
         self._projects: dict[str, _Project] = {}
@@ -367,6 +381,15 @@ class AdobeProjects:
                 continue
             counts[project] = counts.get(project, 0) + 1
         return [FolderUse(p, n) for p, n in sorted(counts.items(), key=lambda t: (-t[1], t[0].lower()))]
+
+    def in_use(self) -> bool:
+        """True when this person seems to work with the two apps: a project is known, or their settings are here."""
+        if self._projects:
+            return True
+        roaming = _roaming()
+        spots = [roaming / "Adobe" / app for app in (PREMIERE, AFTER_EFFECTS)] if roaming is not None else []
+        spots += [f / "Adobe" / PREMIERE for f in _personal_folders() if f.name == "Documents"]
+        return any(spot.is_dir() for spot in spots)
 
     # -- keeping it up to date (reads the disk) ---------------------------------
 
@@ -431,9 +454,21 @@ class AdobeProjects:
             return came_back  # online only: reading it would download it
         try:
             files = read_used_paths(path)
+            after = path.stat()
         except (OSError, ValueError, zlib.error) as exc:
             logging.info("Could not read %s, will try again: %s", path.name, exc)
             return came_back
+        age = time.time() - st.st_mtime
+        same = (after.st_mtime_ns, after.st_size) == (st.st_mtime_ns, st.st_size)
+        saving = not same or -5.0 < age < _SETTLE_SECONDS
+        # An empty or cut short project may be one that never finished saving: it gets a day.
+        doubtful = age < FORGET_AFTER_SECONDS and ((bool(project.files) and not files) or _is_cut_short(path))
+        if saving or doubtful:
+            # Take in the new names but let none go yet, and read the project again next time.
+            known = list(dict.fromkeys([*project.files, *files]))
+            changed = came_back or known != project.files or project.size < 0
+            project.files, project.mtime_ns, project.size = known, 0, int(st.st_size)
+            return changed
         project.files = files
         project.mtime_ns, project.size = int(st.st_mtime_ns), int(st.st_size)
         return True
@@ -492,7 +527,7 @@ class AdobeProjects:
         self._rebuild()
 
     def _save(self) -> None:
-        if self._state_file is None:
+        if self._state_file is None or not self._remember:
             return
         rows: list[dict[str, Any]] = [
             {"path": p.path, "mtime_ns": p.mtime_ns, "size": p.size, "files": p.files, "missing_since": p.missing_since}

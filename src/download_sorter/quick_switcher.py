@@ -1057,11 +1057,16 @@ def copy_files_to_clipboard(paths: Iterable[str | Path]) -> bool:
         return False
 
     try:
-        u32.EmptyClipboard()
-        u32.SetClipboardData(CF_HDROP, h_global)
+        # Windows owns the memory only once it has taken it; until then it is ours to free.
+        if not u32.EmptyClipboard() or not u32.SetClipboardData(CF_HDROP, h_global):
+            k32.GlobalFree(h_global)
+            if h_effect:
+                k32.GlobalFree(h_effect)
+            return False
         if h_effect:
             fmt = u32.RegisterClipboardFormatW("Preferred DropEffect")
-            u32.SetClipboardData(fmt, h_effect)
+            if not u32.SetClipboardData(fmt, h_effect):
+                k32.GlobalFree(h_effect)
         return True
     finally:
         u32.CloseClipboard()

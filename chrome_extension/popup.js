@@ -39,6 +39,35 @@ function sendNative(msg) {
   });
 }
 
+// Why a file did not move, under its row. With onMoveAnyway the person can still choose to move it.
+function showMoveNote(row, text, onMoveAnyway) {
+  const old = row.querySelector(".move-note");
+  if (old) old.remove();
+  const note = document.createElement("div");
+  note.className = "move-note";
+  note.setAttribute("role", "status");
+  const words = document.createElement("p");
+  words.textContent = text;
+  note.appendChild(words);
+  if (onMoveAnyway) {
+    const buttons = document.createElement("div");
+    buttons.className = "item-actions";
+    for (const [label, action] of [["Leave it there", null], ["Move anyway", onMoveAnyway]]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-item";
+      btn.textContent = label;
+      btn.addEventListener("click", () => {
+        note.remove();
+        if (action) action();
+      });
+      buttons.appendChild(btn);
+    }
+    note.appendChild(buttons);
+  }
+  row.appendChild(note);
+}
+
 function getExt(filename) {
   const idx = String(filename || "").lastIndexOf(".");
   if (idx <= 0 || idx === filename.length - 1) return "file";
@@ -200,16 +229,15 @@ async function refreshRecent() {
           opt.textContent = f;
           moveSelect.appendChild(opt);
         }
-        moveSelect.addEventListener("change", async () => {
-          const target = moveSelect.value;
-          if (!target) return;
+        const moveTo = async (target, confirmed) => {
           moveSelect.disabled = true;
           const res = await sendNative({
             action: "reroute_file",
             full_path: item.full_path || "",
             relative_dest: item.relative_dest || "",
             new_folder: target,
-            source_url: item.source_url || ""
+            source_url: item.source_url || "",
+            confirmed
           });
           if (res && res.ok) {
             item.folder = res.folder_display;
@@ -222,7 +250,15 @@ async function refreshRecent() {
           } else {
             moveSelect.value = "";
             moveSelect.disabled = false;
+            showMoveNote(
+              li,
+              (res && res.error) || "That file could not be moved.",
+              res && res.needs_confirm ? () => moveTo(target, true) : null
+            );
           }
+        };
+        moveSelect.addEventListener("change", () => {
+          if (moveSelect.value) moveTo(moveSelect.value, false);
         });
         actions.appendChild(moveSelect);
       }
@@ -286,7 +322,7 @@ btnSortNow.addEventListener("click", async () => {
     await refreshRecent();
     await refreshStatus();
   } else {
-    sortNowLabel.textContent = "Failed";
+    sortNowLabel.textContent = res && res.working ? "Still working" : "Failed";
   }
   setTimeout(() => {
     sortNowLabel.textContent = "Sort Now";
@@ -304,7 +340,7 @@ btnUndo.addEventListener("click", async () => {
   btnUndo.disabled = true;
   undoLabel.textContent = "Undoing...";
   const res = await sendNative({ action: "undo_last" });
-  undoLabel.textContent = res && res.ok ? "Undone ✓" : "Undo Last";
+  undoLabel.textContent = res && res.ok ? "Undone ✓" : res && res.working ? "Still working" : "Undo Last";
   setTimeout(() => {
     undoLabel.textContent = "Undo Last";
     btnUndo.disabled = false;

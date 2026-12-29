@@ -7,6 +7,7 @@ person's is lost, changed or moved behind their back.
 from __future__ import annotations
 
 import errno
+import gzip
 import os
 from pathlib import Path
 import shutil
@@ -16,8 +17,11 @@ import time
 
 import pytest
 
-from download_sorter import fs_ops
+from download_sorter import adobe_projects as ap
+from download_sorter import chrome_bridge, fs_ops, update_check
+from download_sorter import folder_designer as fd
 from download_sorter import quick_switcher as qs
+from download_sorter.claude_requests import build_move_request
 from download_sorter.config import Config, save_config
 from download_sorter.db import StateDB
 from download_sorter.paths import AppPaths
@@ -350,3 +354,325 @@ def test_07_uninstall_never_clears_a_whole_folder() -> None:
     text = (ROOT / "uninstall.ps1").read_text(encoding="utf-8")
     assert "rmdir /s" not in text
     assert text.count("-Recurse") == 2, "only the settings folder (when asked) and the registry entry"
+
+
+# ------------------------------------------------- 8, 9, 10: files Adobe projects use
+
+
+def _project(path: Path, *used: Path, age: float = 3600.0) -> Path:
+    media = "".join(f"<Media><ActualMediaFilePath>{u}</ActualMediaFilePath></Media>" for u in used)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(gzip.compress(f"<PremiereData>{media}</PremiereData>".encode()))
+    then = time.time() - age
+    os.utime(path, (then, then))
+    return path
+
+
+@pytest.mark.parametrize("how", ["automatic", "tidy", "plan", "refile folders"])
+def test_08_a_project_made_a_moment_ago_counts(svc, root: Path, how: str) -> None:
+    clip = _write(root / "clip.mp4")
+    _project(root / "Old edit" / "Old.prproj")  # this person works with Premiere Pro
+    svc.refresh_project_uses()
+    plan = svc.plan_fill("Videos")
+    assert len(plan.moves) == 1
+    shift = svc.preview_architecture_shift(svc.config)
+    _project(root / "New edit" / "New.prproj", clip, age=1)
+
+    if how == "automatic":
+        svc.scan_top_level_now(automatic=True)
+    elif how == "tidy":
+        svc.tidy_planned({str(clip): "Videos"})
+    elif how == "plan":
+        assert "New" in svc.execute_move_plan(plan)["skipped"][0]["why"]
+    else:
+        svc.apply_architecture_and_shift(svc.config, precomputed_plan=shift)
+    assert clip.is_file()
+
+
+def test_08_the_apps_settings_folder_is_enough_to_look_every_time(svc, root: Path, tmp_path: Path, monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.setattr(ap, "_roaming", lambda: tmp_path / "roaming")
+    assert not svc.adobe.in_use()
+    (tmp_path / "roaming" / "Adobe" / "After Effects").mkdir(parents=True)
+    assert svc.adobe.in_use()
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_08_a_folder_edit_looks_again_before_it_moves(app_paths: AppPaths, root: Path, v3_qapp, monkeypatch, answer: bool) -> None:  # noqa: ANN001
+    from download_sorter.ui.main_window import MainWindow
+
+    cfg = Config.new_install()
+    cfg.tutorial_completed = True
+    save_config(cfg, app_paths)
+    clip = _write(root / "Videos" / "clip.mp4")
+    _project(root / "Old edit" / "Old.prproj")
+    service = SorterService(app_paths)
+    win = MainWindow(service)
+    try:
+        service.refresh_project_uses()
+        _project(root / "New edit" / "New.prproj", clip, age=1)
+        asked: list[str] = []
+        monkeypatch.setattr(win.folders_tab, "confirm", lambda _t, text: asked.append(text) or answer)
+        assert win.folders_tab.apply(lambda c: fd.rename_folder(c, "Videos", "Clips"))
+        for _ in range(100):
+            v3_qapp.processEvents()
+            if asked and (clip.exists() is not answer) and not win._action_running:
+                break
+            time.sleep(0.02)
+        for _ in range(10):
+            v3_qapp.processEvents()
+        names = {n.name for n in fd.working_architecture(service.config).nodes}
+        assert len(asked) == 1 and "New" in asked[0]
+        assert clip.is_file() is not answer
+        assert (root / "Clips" / "clip.mp4").is_file() is answer
+        assert ("Clips" in names) is answer and ("Videos" in names) is not answer
+    finally:
+        win.close()
+        service.stop(timeout=1.0)
+
+
+def test_09_a_half_saved_project_frees_nothing(svc, root: Path) -> None:
+    one, two = _write(root / "one.mp4"), _write(root / "two.mp4")
+    project = _project(root / "Edit" / "Wedding.prproj", one, two)
+    svc.refresh_project_uses()
+
+    _project(project, age=1)  # nothing in it: the save has only started
+    svc.refresh_project_uses()
+    assert svc.project_using(one) and svc.project_using(two)
+
+    _project(project, two, age=1)  # part of it
+    svc.refresh_project_uses()
+    assert svc.project_using(one) and svc.project_using(two)
+
+    _project(project, two, age=120)  # saved a while ago, and one.mp4 really is gone from it
+    svc.refresh_project_uses()
+    assert not svc.project_using(one) and svc.project_using(two)
+
+
+def test_09_an_empty_or_cut_short_project_gets_a_day(svc, root: Path) -> None:
+    clip = _write(root / "clip.mp4")
+    project = _project(root / "Edit" / "Wedding.prproj", clip)
+    comp = root / "Edit" / "Titles.aep"
+    logo = _write(root / "logo.png")
+    body = b"Egg!" + b'{"fullpath":"' + str(logo).encode() + b'"}\x00'
+    comp.write_bytes(b"RIFX" + len(body).to_bytes(4, "big") + body)
+    os.utime(comp, (time.time() - 3600,) * 2)
+    svc.refresh_project_uses()
+    assert svc.project_using(logo) and svc.project_using(clip)
+
+    comp.write_bytes(b"RIFX" + len(body).to_bytes(4, "big") + b"Egg!")
+    os.utime(comp, (time.time() - 1800,) * 2)
+    _project(project, age=1800)
+    svc.refresh_project_uses()
+    assert svc.project_using(logo) and svc.project_using(clip)
+
+    for path in (project, comp):
+        os.utime(path, (time.time() - 2 * DAY,) * 2)
+    svc.refresh_project_uses()
+    assert not svc.project_using(logo) and not svc.project_using(clip)
+
+
+def test_10_chrome_asks_before_moving_a_file_a_project_uses(app_paths: AppPaths, svc, root: Path) -> None:
+    clip = _write(root / "Videos" / "clip.mp4")
+    project = _project(root / "Edit" / "Wedding.prproj", clip)
+    ask = {"full_path": str(clip), "new_folder": "Images"}
+
+    res = chrome_bridge.reroute_chrome_file(ask, app_paths, try_ipc=False)
+    assert res["ok"] is False and res["needs_confirm"] is True and "Wedding" in res["error"]
+    assert clip.is_file()
+    assert not (app_paths.data_dir / "adobe_projects.json").exists(), "only the app writes what it remembers"
+
+    project.with_suffix(".prlock").write_text("")
+    res = chrome_bridge.reroute_chrome_file(
+        {"full_path": str(project), "new_folder": "Images", "confirmed": True}, app_paths, try_ipc=False
+    )
+    assert not res["ok"] and not res.get("needs_confirm") and project.is_file()
+
+    assert chrome_bridge.reroute_chrome_file({**ask, "confirmed": True}, app_paths, try_ipc=False)["ok"]
+    assert (root / "Images" / "clip.mp4").is_file()
+
+
+# ------------------------------------------------- 11, 12: requests from Claude
+
+
+def _claude_window(app_paths: AppPaths):  # noqa: ANN202
+    from download_sorter.ui.claude_bridge import ClaudeBridge
+    from download_sorter.ui.main_window import MainWindow
+
+    cfg = Config.new_install()
+    cfg.tutorial_completed = True
+    cfg.claude_connection_enabled = True
+    save_config(cfg, app_paths)
+    service = SorterService(app_paths)
+    win = MainWindow(service)
+    win.claude_bridge = ClaudeBridge(win)
+    return service, win, win.claude_bridge
+
+
+def test_11_approving_later_keeps_what_changed_meanwhile(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    service, win, bridge = _claude_window(app_paths)
+    try:
+        ask = {"kind": "folders", "changes": [{"action": "set_folder", "path": "Documents", "add_words": ["lamp"]}]}
+        first = bridge.submit(ask)["request_id"]
+        service.set_paused(True)
+        own = fd.add_folder(service.config, "Mine")
+        service.update_config(own.config)
+        bridge._approved(first)
+        assert service.config.paused is True
+        arch = fd.working_architecture(service.config)
+        assert fd.find_node(arch, "Mine") is not None
+        assert "lamp" in fd.folder_cues(service.config, "Documents", arch).keywords
+
+        second = bridge.submit({"kind": "folders", "changes": [{"action": "rename_folder", "path": "Mine", "new_name": "Ours"}]})
+        service.update_config(fd.remove_folder(service.config, "Mine").config)
+        before = service.config.to_dict()
+        bridge._approved(second["request_id"])
+        assert bridge.status(second["request_id"])["status"] == "failed"
+        assert service.config.to_dict() == before
+    finally:
+        win.close()
+        service.stop(timeout=1.0)
+
+
+def test_11_undo_of_a_folder_edit_leaves_sorting_paused(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+    service, win, _bridge = _claude_window(app_paths)
+    try:
+        assert win.folders_tab.apply(lambda c: fd.set_cues(c, "Documents", fd.FolderCues([".pdf"], ["lamp"], [])))
+        for _ in range(20):
+            v3_qapp.processEvents()  # the edit's look at the disk finishes
+        service.set_paused(True)
+        win.folders_tab.last_undo()
+        assert "lamp" not in fd.folder_cues(service.config, "Documents", fd.working_architecture(service.config)).keywords
+        assert service.config.paused is True
+    finally:
+        win.close()
+        service.stop(timeout=1.0)
+
+
+def test_12_the_card_names_every_file(svc, root: Path) -> None:
+    (root / "Docs").mkdir()
+    names = [f"file {n}.pdf" for n in range(9)]
+    for name in names:
+        _write(root / name)
+    _write(root / "Old" / "file 0.pdf", "other")
+    moves = [{"file": n, "to": "Docs", "why": f"reason {i}"} for i, n in enumerate(names)]
+    req = build_move_request(svc, "r", {"moves": [*moves, {"file": "Old/file 0.pdf", "to": "Docs"}]})
+    assert req.plan is not None and len(req.plan.moves) == 10
+    lines = req.lines[0].detail.split("\n")
+    assert lines == [*(f"file {n}.pdf: reason {n}" for n in range(9)), "file 0.pdf (from Old)"]
+
+
+# ------------------------------------------------- 13, 14, 16, 17
+
+
+def test_13_a_slow_app_is_not_the_same_as_no_app(v3_qapp) -> None:  # noqa: ANN001
+    from PySide6.QtNetwork import QLocalServer
+
+    from download_sorter.ipc import send_ipc_command
+
+    name = f"audit13-{os.getpid()}"
+    silent = {"ok": False, "working": True}
+    assert send_ipc_command("undo", server_name=name, timeout_ms=100, if_silent=silent) is None
+    server = QLocalServer()
+    assert server.listen(name)
+    try:
+        assert send_ipc_command("undo", server_name=name, timeout_ms=100, reply_timeout_ms=100, if_silent=silent) == silent
+        assert send_ipc_command("undo", server_name=name, timeout_ms=100, reply_timeout_ms=100) is None
+    finally:
+        server.close()
+
+
+def test_13_nothing_is_done_twice_when_the_app_is_slow(app_paths: AppPaths, svc, root: Path, monkeypatch) -> None:  # noqa: ANN001
+    from download_sorter import cli
+
+    for name in ("a", "b"):
+        fs_ops.execute_move(_write(root / f"{name}.txt", name), _to(f"Docs/{name}.txt"), batch_id=name, db=svc.db, watch_root=root)
+        time.sleep(0.02)
+
+    def slow(cmd: str, *_a, if_silent=None, **_k):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if cmd == "undo":
+            svc.undo_last_batch()  # the app did it; its answer came too late
+        return if_silent
+
+    monkeypatch.setattr(chrome_bridge, "send_ipc_command", slow)
+    res = chrome_bridge.undo_last_from_chrome(app_paths)
+    assert res["ok"] is False and res["working"] is True
+    assert [p.name for p in root.glob("*.txt")] == ["b.txt"]
+
+    loose = _write(root / "loose.pdf")
+    assert chrome_bridge.sort_now_from_chrome(app_paths)["working"] is True
+    assert loose.is_file()
+
+    done = _write(root / "Docs" / "c.txt")
+    assert chrome_bridge.record_chrome_completed({"full_path": str(done)}, app_paths)["ok"] is True
+    assert not [m for m in svc.db.list_active_moves() if m["filename"] == "c.txt"], "the app records it"
+
+    monkeypatch.setattr(cli, "send_ipc_command", lambda *_a, if_silent=None, **_k: if_silent)
+    with pytest.raises(SystemExit) as stop:
+        cli._ask_running_app("undo")
+    assert stop.value.code == 0
+
+
+def test_14_a_kept_duplicate_can_still_be_undone(svc, root: Path) -> None:
+    first = _write(root / "Docs" / "x.pdf", "same")
+    rec = fs_ops.execute_move(_write(root / "x.pdf", "same"), _to("Docs/x.pdf"), batch_id="d", db=svc.db, watch_root=root)
+    assert rec is not None and rec["is_duplicate"]
+    kept = Path(svc.keep_both_duplicate(rec["dest_path"], first)["final_path"])
+    assert kept.is_file() and first.is_file()
+    assert svc.undo_last_batch()["restored"] == 1
+    assert (root / "x.pdf").is_file() and first.is_file() and not kept.exists()
+
+
+@pytest.mark.windows_only("uses the Windows clipboard")
+def test_16_a_refused_clipboard_is_not_called_copied(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _write(root / "a.txt")
+    freed: list[int] = []
+
+    class _Call:
+        def __init__(self, real, answer=None) -> None:  # noqa: ANN001
+            self.real, self.answer = real, answer
+
+        def __call__(self, *args):  # noqa: ANN002, ANN204
+            return self.answer(*args) if self.answer else self.real(*args)
+
+    class _Lib:
+        def __init__(self, real, **answers) -> None:  # noqa: ANN001, ANN003
+            self.calls = {name: _Call(None, fn) for name, fn in answers.items()}
+            self.real = real
+
+        def __getattr__(self, name: str):  # noqa: ANN204
+            return self.calls.get(name) or getattr(self.real, name)
+
+    class _Dll:
+        user32 = _Lib(
+            qs.ctypes.windll.user32,
+            OpenClipboard=lambda *_a: 1, EmptyClipboard=lambda *_a: 1, CloseClipboard=lambda *_a: 1,
+            SetClipboardData=lambda *_a: 0,
+        )
+        kernel32 = _Lib(qs.ctypes.windll.kernel32, GlobalFree=lambda handle: freed.append(handle))
+
+    monkeypatch.setattr(qs.ctypes, "windll", _Dll)
+    assert qs.copy_files_to_clipboard([path]) is False
+    assert len(freed) == 2
+
+
+def test_17_a_failed_check_never_says_latest_version(tmp_path: Path, app_paths: AppPaths, v3_qapp, monkeypatch) -> None:  # noqa: ANN001
+    monkeypatch.delenv(update_check.DISABLE_ENV, raising=False)
+    with pytest.raises(update_check.CheckFailed):
+        update_check.check(tmp_path, force=True, fetch=lambda: None, say_when_it_fails=True)
+    newer = {"version": "v99.0.0", "url": update_check.RELEASES_PAGE}
+    assert update_check.check(tmp_path, force=True, fetch=lambda: newer) == newer
+    assert update_check.check(tmp_path, force=True, fetch=lambda: None, say_when_it_fails=True) == newer
+
+    service, win, _bridge = _claude_window(app_paths)
+    try:
+        monkeypatch.setattr(update_check, "fetch_latest", lambda *_a, **_k: None)
+        win.settings.btn_check_updates.click()
+        for _ in range(100):
+            v3_qapp.processEvents()
+            if win.settings.btn_check_updates.isEnabled():
+                break
+            time.sleep(0.02)
+        assert "Could not check for a new version" in win.banner._text.text()
+    finally:
+        win.close()
+        service.stop(timeout=1.0)

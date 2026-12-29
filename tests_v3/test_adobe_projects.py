@@ -191,7 +191,8 @@ def test_a_new_save_is_noticed_and_a_removed_clip_is_let_go(svc, root: Path) -> 
     project = premiere(root / "My edit" / "Wedding.prproj", one)
     svc.refresh_project_uses()
     premiere(project, two)
-    os.utime(project)
+    later = time.time() - 600
+    os.utime(project, (later, later))
     svc.refresh_project_uses()
     assert not svc.project_using(one) and svc.project_using(two) == str(project)
 
