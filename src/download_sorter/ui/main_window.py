@@ -2685,10 +2685,10 @@ class MainWindow(QMainWindow):
             return
 
         def _after(res: dict[str, Any]) -> None:
-            from download_sorter.activity import slicer_wait_sentence
+            from download_sorter.activity import stayed_sentence
 
             moved, stayed = len(res["moved"]), len(plan) - len(res["moved"])
-            note = slicer_wait_sentence(res.get("waiting_for_slicer"))
+            note = stayed_sentence(res)
             if not note and stayed > 0:
                 note = (
                     "1 file is still in Downloads: it's open in another app or still downloading. Tidy moves it later."
@@ -2742,10 +2742,10 @@ class MainWindow(QMainWindow):
         )
 
     def _after_sort_now(self, res: dict[str, Any]) -> None:
-        from download_sorter.activity import slicer_wait_sentence
+        from download_sorter.activity import stayed_sentence
 
         moved_n = len(res["moved"])
-        waiting = slicer_wait_sentence(res.get("waiting_for_slicer"))
+        waiting = stayed_sentence(res)
         if moved_n:
             self.header_mascot.celebrate()
             flash_rows(
@@ -2767,9 +2767,12 @@ class MainWindow(QMainWindow):
             )
             self.lbl_footer.setText(msg)
         elif waiting:
-            # Nothing moved because an open slicer lists the files: say so, never
+            # Nothing moved because an open slicer lists the files or a project uses them: say so, never
             # "already tidy", or the files look stuck for no reason.
-            self.progress_hud.finish("Waiting for your slicer", detail=waiting, kind="info")
+            slicer = bool(res.get("waiting_for_slicer"))
+            self.progress_hud.finish(
+                "Waiting for your slicer" if slicer else "Your projects are using them", detail=waiting, kind="info"
+            )
             self.banner.show_message(waiting, kind="info")
             self.lbl_footer.setText(waiting)
         else:
@@ -3420,6 +3423,8 @@ class MainWindow(QMainWindow):
         """
         files = [Path(p) for p in paths if p]
         if not files or not dest:
+            return
+        if not self.folders_tab.ok_to_move_used(self.service.project_uses_of(files)):
             return
         leaf = dest.replace("/", "\\").strip("\\").split("\\")[-1]
         url = ""

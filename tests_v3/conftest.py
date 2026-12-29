@@ -184,6 +184,15 @@ def _isolate_slicer_settings(monkeypatch: pytest.MonkeyPatch):
     slicer_sync.reset()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_adobe_projects(monkeypatch: pytest.MonkeyPatch):
+    """Never look for Adobe projects in the real Documents, Desktop, Videos or recent files."""
+    from download_sorter import adobe_projects
+
+    monkeypatch.setattr(adobe_projects, "_home", lambda: None)
+    monkeypatch.setattr(adobe_projects, "_roaming", lambda: None)
+
+
 _TEST_REGISTRY_ROOT = r"Software\DownloadSorterTests"
 
 

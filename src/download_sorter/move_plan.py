@@ -23,6 +23,10 @@ def hold_waiting_for(app: str) -> str:
     return f"Waiting for {app} to close"
 
 
+def hold_used_by(project: str) -> str:
+    return f"Used by {project}"
+
+
 def hold_kept_days(days: int) -> str:
     return f"Kept in Downloads for {days} day{'s' if days != 1 else ''} for your slicer"
 
@@ -131,5 +135,6 @@ __all__ = [
     "PlannedMove",
     "crumb",
     "hold_kept_days",
+    "hold_used_by",
     "hold_waiting_for",
 ]

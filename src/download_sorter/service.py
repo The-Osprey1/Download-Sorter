@@ -53,7 +53,7 @@ from download_sorter.fs_ops import (
     undo_batch,
     undo_move,
 )
-from download_sorter import move_plan, other_places, slicer_sync
+from download_sorter import adobe_projects, move_plan, other_places, slicer_sync
 from download_sorter.paths import AppPaths
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, read_zone_url
 
@@ -205,6 +205,7 @@ class SorterService:
         self._lock = threading.RLock()
         self.config: Config = load_config(self.paths)
         self.db = StateDB(self.paths.db_file)
+        self.adobe = adobe_projects.AdobeProjects(self.paths.data_dir)
         self.on_moves_completed = on_moves_completed
         self.on_dialog_detected: Callable[[int, dict[str, Any]], None] | None = None
         self.quick_switcher_monitor: Any | None = None
@@ -286,6 +287,57 @@ class SorterService:
         with self._lock:
             cfg = self.config
             return evaluate(cand, cfg)
+
+    # ------------------------------------------------------------------
+    # Files a Premiere Pro or After Effects project uses (adobe_projects)
+    # ------------------------------------------------------------------
+    def refresh_project_uses(self, *, max_age: float = adobe_projects.DISCOVERY_SECONDS) -> None:
+        """Look again at which files Adobe projects use. Reads the disk: call it off the main thread."""
+        if self.config.protect_adobe_projects:
+            self.adobe.refresh(self.watch_roots(), max_age=max_age)
+
+    def project_using(self, path: Path, cfg: Config | None = None) -> str:
+        """The Adobe project that uses ``path``, or "". Answered from memory."""
+        return self.adobe.user_of(path) if (cfg or self.config).protect_adobe_projects else ""
+
+    def project_hold(self, path: Path, decision: RouteDecision, cfg: Config | None = None) -> str:
+        """Why sorting must leave ``path`` alone for the sake of an Adobe project, or "".
+
+        A project file itself stays unless a rule, project or folder of the person's asks for it.
+        """
+        cfg = cfg or self.config
+        if not cfg.protect_adobe_projects:
+            return ""
+        if path.suffix.lower() == adobe_projects.LOCK_EXT:
+            return "Premiere Pro keeps this file here while a project is open"
+        if adobe_projects.is_project_file(path):
+            if adobe_projects.is_open_in_premiere(path):
+                return move_plan.HOLD_OPEN
+            if decision.match_type == "fallback":
+                app = adobe_projects.app_of(path)
+                return f"{'An' if app[0] in 'AEIOU' else 'A'} {app} project, left where you keep it"
+        user = self.project_using(path, cfg)
+        return move_plan.hold_used_by(adobe_projects.describe(user)) if user else ""
+
+    def project_uses_of(self, files: list[Path]) -> list[adobe_projects.FolderUse]:
+        """Adobe projects that use any of these files."""
+        counts: dict[str, int] = {}
+        for path in files:
+            user = self.project_using(path)
+            if user:
+                counts[user] = counts.get(user, 0) + 1
+        return [adobe_projects.FolderUse(p, n) for p, n in counts.items()]
+
+    def project_uses_in(self, rels: list[str]) -> list[adobe_projects.FolderUse]:
+        """Adobe projects that use files in these folders of Downloads, most files first."""
+        if not self.config.protect_adobe_projects:
+            return []
+        counts: dict[str, int] = {}
+        for rel in rels:
+            parts = [x for x in str(rel).replace("/", "\\").split("\\") if x]
+            for use in self.adobe.uses_in_folder(self.watch_root.joinpath(*parts)) if parts else []:
+                counts[use.project] = counts.get(use.project, 0) + use.count
+        return [adobe_projects.FolderUse(p, n) for p, n in sorted(counts.items(), key=lambda t: (-t[1], t[0].lower()))]
 
     @staticmethod
     def _is_3mf_held(path: Path, cfg: Config, now: float | None = None) -> bool:
@@ -611,7 +663,7 @@ class SorterService:
                     from_folder="\\".join(parts[:-1]),
                     decision=decision,
                     stamp=move_plan.FileStamp.of(entry),
-                    hold=self.hold_reason(entry, cfg, now=now),
+                    hold=self.project_hold(entry, decision, cfg) or self.hold_reason(entry, cfg, now=now),
                 )
                 (plan.held if item.hold else plan.moves).append(item)
         return plan
@@ -1055,6 +1107,7 @@ class SorterService:
         if on_progress is not None:
             on_progress(0, 0, f"Listing files in {watch_dir.name}...")
 
+        self.refresh_project_uses()
         candidates: list[tuple[Path, bool]] = []
         with os.scandir(watch_dir) as it:
             top_entries = sorted(list(it), key=lambda e: e.name.lower())
@@ -1106,6 +1159,8 @@ class SorterService:
                 if dec.action != "move" or dec.relative_dest is None:
                     continue
                 if is_top_level and self._is_3mf_held(fpath, target_config):
+                    continue
+                if self.project_hold(fpath, dec, target_config):
                     continue
 
                 dest_candidate = watch_dir.joinpath(
@@ -1366,9 +1421,13 @@ class SorterService:
         """Why ``path`` should stay where it is for now, or "" when it can move.
 
         The same checks the watcher makes: a file still being written, a 3D print
-        file inside its hold, a file a running slicer lists, a file open elsewhere.
+        file inside its hold, a file a running slicer lists, a file open elsewhere,
+        and a file an Adobe project uses.
         """
         cfg = cfg or self.config
+        user = self.project_using(path, cfg)
+        if user:
+            return move_plan.hold_used_by(adobe_projects.describe(user))
         ref = time.time() if now is None else now
         try:
             if ref - path.stat().st_mtime < 5.0:
@@ -1491,7 +1550,7 @@ class SorterService:
                 decision=decision,
                 stamp=move_plan.FileStamp.of(entry),
                 source_url=cand.source_url,
-                hold=self.hold_reason(entry, cfg, now=now),
+                hold=self.project_hold(entry, decision, cfg) or self.hold_reason(entry, cfg, now=now),
             )
             (plan.held if item.hold else plan.moves).append(item)
         return plan
@@ -1583,9 +1642,11 @@ class SorterService:
         """Files in Downloads ready to move on to one of the person's other places. Reads only."""
         with self._lock:
             cfg = self.config
-        return other_places.find_ready(
+        self.refresh_project_uses()
+        ready = other_places.find_ready(
             cfg, self.watch_root, now=now, skip_dir=self._is_project_or_bundle_dir, read_url=read_zone_url
         )
+        return [item for item in ready if not self.project_using(Path(item.src), cfg)]
 
     def move_on_to_places(
         self,
@@ -1703,6 +1764,7 @@ class SorterService:
         if bad:
             out["ok"] = False
             return out
+        self.refresh_project_uses()
         plan = twin_folders.plan_combine(kr, orr)
         out["conflicts"] = list(plan.conflicts)
         out["online_only"] = list(plan.online_only)
@@ -1718,8 +1780,10 @@ class SorterService:
         for idx, (src, rel, is_copy) in enumerate(jobs, start=1):
             if on_progress is not None:
                 on_progress(idx - 1, total, src.name)
-            if is_file_locked(src):
-                out["skipped"].append({"src": str(src), "why": move_plan.HOLD_OPEN})
+            user = self.project_using(src)
+            if user or is_file_locked(src):
+                why = move_plan.hold_used_by(adobe_projects.describe(user)) if user else move_plan.HOLD_OPEN
+                out["skipped"].append({"src": str(src), "why": why})
                 continue
             parts = [p for p in rel.split("/") if p]
             target_root = kept_dir if is_copy else kr
@@ -2370,6 +2434,10 @@ class SorterService:
         held = 0
         skipped_busy = 0
         waiting_for_slicer: dict[str, int] = {}
+        kept_for_projects: dict[str, int] = {}
+        if paths_list:
+            # What Tidy moves was just agreed to, so it looks for new projects sooner.
+            self.refresh_project_uses(max_age=adobe_projects.DISCOVERY_SECONDS if automatic else 60.0)
         recent: dict[Path, list[str]] = {}  # moved files by watched folder, for the recent list
 
         total = len(paths_list)
@@ -2439,6 +2507,16 @@ class SorterService:
                     continue
                 if decision.action == "leave":
                     left += 1
+                    continue
+                for_project = self.project_hold(path, decision, cfg)
+                if for_project:
+                    # Adobe projects find a file by where it is: moving it would break the project.
+                    left += 1
+                    user = self.project_using(path, cfg)
+                    if user:
+                        kept_for_projects[user] = kept_for_projects.get(user, 0) + 1
+                    if requeue_unsettled:
+                        self._look_again_in(path, adobe_projects.DISCOVERY_SECONDS, for_project)
                     continue
                 if not bypass_3mf_hold and self._is_3mf_held(path, cfg):
                     held += 1
@@ -2561,4 +2639,5 @@ class SorterService:
             "held": held,
             "skipped_busy": skipped_busy,
             "waiting_for_slicer": waiting_for_slicer,
+            "kept_for_projects": kept_for_projects,
         }

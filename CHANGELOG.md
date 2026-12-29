@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 The version anyone can install and understand without help.
 
 ### Added
+- **Premiere Pro and After Effects projects keep working.** Both apps remember each clip by where it is, so a clip that sorting moved showed up as offline or missing. Files your projects use now stay where they are, in automatic sorting, Tidy, the welcome and "ready to move on", and the app says which project uses them. Project files themselves stay put too, unless one of your rules or folders asks for them. Before you rename, move or combine a folder with files a project uses, the app asks first. Projects are looked for in Downloads, Documents, Desktop, Videos and your recently opened files, and are only read, never changed. Turn it off in Settings › Sorting. If an earlier version already moved your clips, Undo in Activity puts them back.
 - **A Microsoft Store edition.** The Store signs the app, so Windows' Smart App Control lets it run, and the Store installs its updates.
 - **The welcome shows where your own files would go.** One screen lists the folders, with counts and example names. Move them, leave them and only sort new downloads, or look at every file first. Closing the window moves nothing.
 - **A page that shows the app working.** After the welcome it says how many files moved, with one button to put them all back, then shows where your first download went, with Undo and "Wrong folder? Pick another".
