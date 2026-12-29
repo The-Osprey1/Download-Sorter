@@ -119,6 +119,7 @@ Downloads
 - **The welcome shows your own files.** One screen lists the folders, with counts and example names, before anything moves. Closing it moves nothing.
 - **One button puts everything back.** After the first sort, the app says how many files moved and offers **Put them all back**.
 - **It shows your first download being sorted.** Download anything and the app tells you where it went and why, with **Undo** and **Wrong folder? Pick another** right there.
+- **Your Premiere Pro and After Effects projects keep working.** Clips a project uses stay where the project looks for them, and the app asks before you move a folder that holds some.
 
 <img src="docs/images/v5/first-download.png" alt="After the first download: That's it, it's working. new-report.pdf went to Documents because it's a .pdf file, with the buttons Show it, Wrong folder? Pick another, and Undo" width="640">
 

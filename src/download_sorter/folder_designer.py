@@ -91,6 +91,12 @@ class Change:
         return out
 
 
+def folders_moved_by(change: Change) -> list[str]:
+    """Folders whose files get a new location when ``change`` runs."""
+    out = [old for old, _new in change.disk_moves] + [old for old, _target in change.disk_removals]
+    return [*out, change.project_move[0]] if change.project_move else out
+
+
 # ---------------------------------------------------------------------------
 # Reading
 # ---------------------------------------------------------------------------

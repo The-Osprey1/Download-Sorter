@@ -270,6 +270,7 @@ class SettingsTab(QWidget):
             self.chk_type_subfolders,
             self.chk_zip_peek,
             self.chk_hold_3mf,
+            self.chk_adobe,
             self.chk_auto_unzip_all,
             self.chk_zip_keep_original,
             self.chk_notifications,
@@ -501,6 +502,18 @@ class SettingsTab(QWidget):
         )
         card_inbox.add_row(inbox_sub, with_divider=False)
         lay_sort.addWidget(card_inbox)
+
+        card_adobe = SettingCard("Adobe projects")
+        self.chk_adobe = MacToggle()
+        card_adobe.add_row(
+            SettingRow(
+                "Leave files your projects use where they are",
+                "Premiere Pro and After Effects lose a clip when it moves. Your projects are only read, never changed.",
+                controls=self.chk_adobe,
+                search_words="adobe premiere pro after effects video media offline missing project prproj aep",
+            )
+        )
+        lay_sort.addWidget(card_adobe)
         lay_sort.addStretch(1)
         return page_sorting
 
@@ -1169,6 +1182,7 @@ class SettingsTab(QWidget):
         self.edit_qs_hotkey.setEnabled(cfg.quick_switcher_enabled)
         self.chk_zip_peek.setChecked(bool(cfg.zip_peek_enabled))
         self.chk_hold_3mf.setChecked(cfg.hold_3mf_enabled)
+        self.chk_adobe.setChecked(cfg.protect_adobe_projects)
         self.spin_hold_days.setValue(max(1, int(cfg.hold_3mf_days)))
         self.spin_hold_days.setEnabled(cfg.hold_3mf_enabled)
         self.chk_auto_unzip_all.setChecked(bool(cfg.auto_unzip_all))
@@ -1232,6 +1246,7 @@ class SettingsTab(QWidget):
             cfg.quick_switcher_hotkey = normalize_hotkey(typed_hotkey, "Ctrl+G")
         cfg.zip_peek_enabled = self.chk_zip_peek.isChecked()
         cfg.hold_3mf_enabled = self.chk_hold_3mf.isChecked()
+        cfg.protect_adobe_projects = self.chk_adobe.isChecked()
         cfg.hold_3mf_days = int(self.spin_hold_days.value())
         cfg.auto_unzip_all = self.chk_auto_unzip_all.isChecked()
         cfg.zip_keep_original = self.chk_zip_keep_original.isChecked()

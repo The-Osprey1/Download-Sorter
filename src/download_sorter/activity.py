@@ -169,6 +169,25 @@ def slicer_wait_sentence(waiting: dict[str, int] | None) -> str:
     return f"{noun} stayed in Downloads because {apps} {verb} open with {them} in {lists}. Close {apps} and tidy again."
 
 
+def project_files_sentence(kept: dict[str, int] | None) -> str:
+    """Why files stayed put because Premiere Pro or After Effects projects use them, or ""."""
+    from download_sorter.adobe_projects import describe
+
+    kept = {project: n for project, n in (kept or {}).items() if n > 0}
+    if not kept:
+        return ""
+    n = sum(kept.values())
+    who = describe(next(iter(kept))) if len(kept) == 1 else f"{len(kept)} Adobe projects"
+    them = "them" if n != 1 else "it"
+    return f"{n} file{'s' if n != 1 else ''} stayed because {who} use{'s' if len(kept) == 1 else ''} {them}."
+
+
+def stayed_sentence(res: dict[str, Any]) -> str:
+    """Why a sort left files where they are: an open slicer, or Adobe projects that use them."""
+    notes = (slicer_wait_sentence(res.get("waiting_for_slicer")), project_files_sentence(res.get("kept_for_projects")))
+    return " ".join(note for note in notes if note)
+
+
 def unplugged_sentence(paths: list[str]) -> str:
     """Why an Undo is waiting: the drives (or shares) these files are on, and what to do, or ""."""
     if not paths:
