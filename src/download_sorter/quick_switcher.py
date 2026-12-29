@@ -728,41 +728,106 @@ def plan_injection(
     return InjectionPlan("drag_only", resolved, message=TOO_MANY_WARNING)
 
 
+def _stage_name(name: str, taken: set[str]) -> str:
+    """``name``, or ``name (2)`` and so on when another file in this batch already has it."""
+    path, n, out = Path(name), 1, name
+    while out.lower() in taken:
+        n += 1
+        out = f"{path.stem} ({n}){path.suffix}"
+    taken.add(out.lower())
+    return out
+
+
+def _copy_to_new(src: Path, dest: Path) -> None:
+    """Copy ``src`` to ``dest``, which must not exist yet.
+
+    ``shutil.copy2`` writes over whatever is at ``dest``. In a stage folder that can be a
+    second name (hard link) of one of the person's own files, and writing to it would
+    change that file.
+    """
+    with open(src, "rb") as fin, open(dest, "xb") as fout:
+        shutil.copyfileobj(fin, fout, 1024 * 1024)
+    shutil.copystat(src, dest)
+
+
+def _stamps_file(stage: Path) -> Path:
+    return stage.with_name(stage.name + ".json")
+
+
 def stage_batch(
     paths: Iterable[str | Path],
     batch_id: str,
     downloads_root: str | Path | None = None,
     settings: dict[str, Any] | None = None,
 ) -> tuple[Path, list[Path]]:
-    """Hardlink (or copy under size limit) files into one hidden folder."""
+    """Hardlink (or copy under size limit) files into one new hidden folder.
+
+    The folder is never used twice and files with the same name get a number, so
+    nothing here ever lands on a file that is already there.
+    """
     cfg = settings or {}
     root = Path(downloads_root).resolve() if downloads_root else default_downloads_dir()
-    stage = root / STAGE_DIR_NAME / (batch_id or uuid.uuid4().hex[:8])
-    stage.mkdir(parents=True, exist_ok=True)
+    stage = root / STAGE_DIR_NAME / f"{batch_id or 'batch'}-{uuid.uuid4().hex[:8]}"
+    stage.mkdir(parents=True)
     make_hidden(stage.parent)
 
     staged: list[Path] = []
+    taken: set[str] = set()
     copy_limit_mb = float(cfg.get("stage_copy_limit_mb", 200.0))
 
     for src in (Path(p).resolve() for p in paths):
-        dest = stage / src.name
+        dest = stage / _stage_name(src.name, taken)
         try:
             if sys.platform == "win32":
                 os.link(src, dest)
             else:
                 dest.symlink_to(src)
-            staged.append(dest)
         except OSError:
-            if total_size_mb([src]) < copy_limit_mb:
-                shutil.copy2(src, dest)
-                staged.append(dest)
-            else:
+            if total_size_mb([src]) >= copy_limit_mb:
                 raise
+            _copy_to_new(src, dest)
+        staged.append(dest)
+    # What was put here, so clearing it out later can tell a file saved here since.
+    stamps = {p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in staged}
+    try:
+        _stamps_file(stage).write_text(json.dumps(stamps), encoding="utf-8")
+    except OSError:
+        logging.debug("Could not note what is in %s", stage, exc_info=True)
     return stage, staged
 
 
+def _clear_stage(stage: Path) -> bool:
+    """Take an old stage folder away. Returns False when something in it has to stay.
+
+    Programs remember the last folder they opened from, so a person can save work here
+    without knowing. Only second names of files that also exist elsewhere, and copies
+    nobody changed since they were put here, are removed.
+    """
+    try:
+        stamps = json.loads(_stamps_file(stage).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stamps = {}
+    if not isinstance(stamps, dict):
+        stamps = {}
+    for entry in list(stage.iterdir()):
+        if entry.is_symlink():
+            entry.unlink()
+            continue
+        if not entry.is_file():
+            continue
+        st = entry.stat()
+        if st.st_nlink > 1 or stamps.get(entry.name) == [st.st_size, st.st_mtime_ns]:
+            entry.unlink()
+    if any(stage.iterdir()):
+        logging.info("Kept %s: files in it were saved or changed there", stage)
+        return False
+    stage.rmdir()
+    _stamps_file(stage).unlink(missing_ok=True)
+    return True
+
+
 def prune_stages(downloads_root: str | Path | None = None, max_age_hours: float = 24.0) -> int:
-    """Delete stage folders older than max_age_hours."""
+    """Clear stage folders older than max_age_hours. Never deletes a file saved in one."""
     root = (Path(downloads_root).resolve() if downloads_root else default_downloads_dir()) / STAGE_DIR_NAME
     removed = 0
     if not root.is_dir():
@@ -770,8 +835,7 @@ def prune_stages(downloads_root: str | Path | None = None, max_age_hours: float 
     cutoff = time.time() - max_age_hours * 3600.0
     for child in root.iterdir():
         try:
-            if child.is_dir() and child.stat().st_mtime < cutoff:
-                shutil.rmtree(child, ignore_errors=True)
+            if child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff and _clear_stage(child):
                 removed += 1
         except OSError:
             continue

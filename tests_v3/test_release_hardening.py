@@ -281,7 +281,8 @@ def test_p0_3_reconcile_incomplete_moves_all_cases(tmp_path: Path) -> None:
     never_src.write_bytes(b"still here")
     never = _intent(db, never_src, sorted_dir / "never.pdf")
 
-    # 3. Crash mid cross-volume copy: both present, destination is a partial copy
+    # 3. Both present and the destination is only the start of the source. Copies to another
+    # drive are finished in .staging first, so this is someone else's file: never delete it
     partial_src = inbox / "big.iso"
     partial_src.write_bytes(b"0123456789" * 1000)
     partial_dest = sorted_dir / "big.iso"
@@ -300,11 +301,11 @@ def test_p0_3_reconcile_incomplete_moves_all_cases(tmp_path: Path) -> None:
 
     summary = db.reconcile_incomplete_moves()
 
-    assert summary == {"completed": 1, "rolled_back": 4, "partials_removed": 1}
+    assert summary == {"completed": 1, "rolled_back": 4, "partials_removed": 0}
     assert _status(db, finished) == "COMPLETED"
     assert _status(db, never) == "ROLLED_BACK" and never_src.read_bytes() == b"still here"
     assert _status(db, partial) == "ROLLED_BACK"
-    assert not partial_dest.exists() and partial_src.stat().st_size == 10000
+    assert partial_dest.stat().st_size == 4000 and partial_src.stat().st_size == 10000
     assert _status(db, other) == "ROLLED_BACK"
     assert other_dest.read_bytes() == b"somebody else's file"
     assert _status(db, vanished) == "ROLLED_BACK"
@@ -1034,7 +1035,7 @@ def test_p1_2_installer_source_waits_retries_and_renames_aside() -> None:
     assert '".old_" + Guid.NewGuid().ToString("N")' in source
     assert "CleanupRenamedAside(targetDir);" in source
     # An update clears an older version's program files, and only from the app's own folder.
-    assert "RemoveLeftovers(targetDir, written);" in source
+    assert "RemoveLeftovers(targetDir, written, listed)" in source
     assert 'Path.Combine(targetDir, "_internal")' in source
     assert "IOException" in source and "UnauthorizedAccessException" in source
     assert "3.0.0" in source and "__APP_VERSION__" not in source
