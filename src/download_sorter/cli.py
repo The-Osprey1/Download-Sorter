@@ -6,6 +6,7 @@ import argparse
 from dataclasses import replace
 from pathlib import Path
 import sys
+from typing import Any
 
 from download_sorter import __version__
 from download_sorter.config import load_config
@@ -18,6 +19,18 @@ from download_sorter.service import SorterService
 
 # The running app answers these once the files have actually been moved.
 _WORK_REPLY_TIMEOUT_MS = 120_000
+
+
+def _ask_running_app(cmd: str) -> dict[str, Any] | None:
+    """The running app's answer, or None when it isn't running and the work should be done here.
+
+    An app that has the command but stays silent is still doing it, so nothing is done twice.
+    """
+    resp = send_ipc_command(cmd, reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS, if_silent={"ok": False, "working": True})
+    if resp is not None and resp.get("working"):
+        print("Download Sorter is still working on it. Activity in the app shows when it is done.")
+        raise SystemExit(0)
+    return resp
 
 
 def _explain_candidate(filename: str, url: str) -> FileCandidate:
@@ -211,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Stopped." if resp else "Not running.")
         return 0
     if args.file_held:
-        resp = send_ipc_command("file_held", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS) if use_running_app else None
+        resp = _ask_running_app("file_held") if use_running_app else None
         if resp is not None:
             print(f"Filed {resp.get('moved', 0)} held .3MF file(s).")
             return 0
@@ -219,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Filed {len(res['moved'])} held .3MF file(s).")
         return 0
     if args.sort_now:
-        resp = send_ipc_command("sort_now", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS) if use_running_app else None
+        resp = _ask_running_app("sort_now") if use_running_app else None
         if resp is not None:
             print(f"Moved {resp.get('moved', 0)} file(s).")
             return 0
@@ -228,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.undo:
         # Undo works from the history, so only another data folder needs doing here.
-        resp = send_ipc_command("undo", reply_timeout_ms=_WORK_REPLY_TIMEOUT_MS) if args.data_dir is None else None
+        resp = _ask_running_app("undo") if args.data_dir is None else None
         if resp is not None:
             print(f"Restored {resp.get('restored', 0)} file(s).")
             return 0

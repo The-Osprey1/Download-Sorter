@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import logging
 import os
 from pathlib import Path
+import re
 import sqlite3
 import threading
 import time
@@ -82,20 +83,29 @@ def _birth_ns(st: os.stat_result) -> int:
 # Hidden folder that holds partial copies while a cross-volume move or a ZIP
 # extraction is in progress (``<folder>\\.staging\\<id>\\``).
 STAGING_DIR_NAME = ".staging"
+# Names the app gives the folders in there: "xvol-1a2b3c4d" for a copy to another drive,
+# "<batch>-1a2b3c4d" or "unzip-1a2b3c4d" for an unzip. Other tools use a ".staging" folder
+# too, so anything with another name belongs to someone else and is never touched.
+_OWN_STAGING_RE = re.compile(r"(?:xvol|unzip|[a-z]+-[0-9a-f]{8})-[0-9a-f]{8}")
+
+
+def is_own_staging_dir(path: Path) -> bool:
+    """True for a folder in ``.staging`` that Download Sorter made itself."""
+    return _OWN_STAGING_RE.fullmatch(path.name) is not None and path.is_dir() and not path.is_symlink()
 
 
 def _remove_staged_copies(dest: Path) -> int:
     """Delete partial copies of ``dest`` left in ``dest.parent/.staging`` by a crash.
 
-    Everything under ``.staging`` is written by Download Sorter itself, never by
-    the user, and the move it belonged to never finished.
+    Only folders the app made itself are looked in (``is_own_staging_dir``), and the
+    move the copy belonged to never finished.
     """
     staging_root = dest.parent / STAGING_DIR_NAME
     if not staging_root.is_dir():
         return 0
     removed = 0
     try:
-        batch_dirs = [d for d in staging_root.iterdir() if d.is_dir()]
+        batch_dirs = [d for d in staging_root.iterdir() if is_own_staging_dir(d)]
     except OSError:
         return 0
     for batch_dir in batch_dirs:
@@ -132,30 +142,28 @@ FOLDER_MOVE_TYPE = "folder"
 # Written only once the file is at that new name and the row is COMPLETED.
 NOTE_KEPT_BOTH = "kept_both"
 
-_PREFIX_CHUNK = 1024 * 1024
+_COMPARE_CHUNK = 1024 * 1024
 
 
 def _is_leftover_copy(src: Path, dest: Path) -> bool:
-    """True when ``dest`` is a partial or complete copy of ``src`` (safe to remove).
+    """True when ``dest`` is the whole copy an interrupted move made of ``src``.
 
-    An interrupted cross-volume move leaves the first N bytes of the source at the
-    destination. Anything else found there is a different file and is left alone.
+    A copy to another drive is finished in ``.staging`` and only then put at ``dest``
+    in one step, so a shorter or empty file found there is never ours: it is someone
+    else's and stays. Our copy also has the original's date (FAT drives keep it to
+    2 seconds).
     """
     try:
-        src_size = src.stat().st_size
-        dest_size = dest.stat().st_size
-        if dest_size > src_size:
+        a_st, b_st = src.stat(), dest.stat()
+        if a_st.st_size != b_st.st_size or abs(a_st.st_mtime - b_st.st_mtime) > 2.0:
             return False
-        remaining = dest_size
         with open(src, "rb") as fs, open(dest, "rb") as fd:
-            while remaining > 0:
-                want = min(_PREFIX_CHUNK, remaining)
-                a = fs.read(want)
-                b = fd.read(want)
-                if a != b or not a:
+            while True:
+                a, b = fs.read(_COMPARE_CHUNK), fd.read(_COMPARE_CHUNK)
+                if a != b:
                     return False
-                remaining -= len(a)
-        return True
+                if not a:
+                    return True
     except OSError:
         return False
 
@@ -364,8 +372,8 @@ class StateDB:
 
         - source gone, destination present: the move finished -> COMPLETED
         - source present, destination absent: it never started -> ROLLED_BACK
-        - both present: an interrupted copy; the leftover is removed, but only when
-          it really is a copy of the source -> ROLLED_BACK
+        - both present: the copy arrived but the original was not removed yet; the copy
+          goes, but only when it is the same file down to its date -> ROLLED_BACK
         - neither present: nothing left to restore -> ROLLED_BACK
         """
         summary = {"completed": 0, "rolled_back": 0, "partials_removed": 0}
@@ -397,7 +405,7 @@ class StateDB:
                         dest.unlink()
                         summary["partials_removed"] += 1
                     except OSError as exc:
-                        logging.warning("Could not remove partial copy %s: %s", dest, exc)
+                        logging.warning("Could not remove the copy %s: %s", dest, exc)
                 else:
                     logging.warning(
                         "Interrupted move of %s: %s holds a different file, left untouched", src, dest
@@ -539,6 +547,21 @@ class StateDB:
         with self._lock, self._connection() as conn:
             row = conn.execute("SELECT * FROM moves WHERE id = ?", (int(move_id),)).fetchone()
             return dict(row) if row else None
+
+    def rewrite_dest_paths(self, moved: dict[str, str]) -> int:
+        """Point history rows at the new place of exactly these files (old path -> new path)."""
+        new_by_key = {os.path.normcase(old): new for old, new in moved.items()}
+        changed = 0
+        with self._lock, self._connection() as conn:
+            for table, column, key in (("moves", "dest_path", "id"), ("file_hashes", "path", "path")):
+                for row in conn.execute(f"SELECT {key} AS k, {column} AS p FROM {table}").fetchall():
+                    new = new_by_key.get(os.path.normcase(str(row["p"])))
+                    if new is None:
+                        continue
+                    conn.execute(f"UPDATE OR REPLACE {table} SET {column} = ? WHERE {key} = ?", (new, row["k"]))
+                    changed += table == "moves"
+            conn.commit()
+        return changed
 
     def rewrite_dest_prefix(self, old_prefix: str, new_prefix: str, *, exclude_id: int | None = None) -> int:
         """Point history rows whose destination is under ``old_prefix`` at ``new_prefix``.

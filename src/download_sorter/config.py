@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -1285,3 +1285,24 @@ def export_setup_file(config: Config, dest_path: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return target
+
+
+# What an edit on the Folders screen may change. These belong together, so they are
+# always put back or saved as one.
+_FOLDER_SETTINGS = frozenset(
+    {"rules", "projects", "category_map", "type_subfolders", "use_type_subfolders", "architecture", "default_folder",
+     "kept_name_folders"}
+)
+
+
+def keep_newer_settings(target: Config, before: Config, after: Config, current: Config) -> Config:
+    """``target`` with every other setting as it is now.
+
+    For a folder edit saved (or undone) some time after it was made from ``before``
+    into ``after``: pausing, or anything else changed in Settings since, stays changed.
+    """
+    out = copy.deepcopy(target)
+    for f in fields(Config):
+        if f.name not in _FOLDER_SETTINGS and getattr(before, f.name) == getattr(after, f.name):
+            setattr(out, f.name, copy.deepcopy(getattr(current, f.name)))
+    return out

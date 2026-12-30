@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [5.0.0] - 2026-12-28
+## [5.0.0] - 2026-12-29
 
 The version anyone can install and understand without help.
 
@@ -23,6 +23,22 @@ The version anyone can install and understand without help.
 - **The first setup uses a folder you already have only when its name says what it is for,** like Pictures for images. Before, a Taxes folder with PDFs in it was given every new PDF.
 
 ### Fixed
+- **Sixteen fixes from an independent audit, seven of them about never losing a file.** Two could happen in everyday use, also in 4.4.0:
+  - Picking two files with the same name from different folders in the Open window pop-up could write one over the other. Each now gets its own name there, and work a program saves in that hidden folder is never cleared away.
+  - When a drive filled up during a move to it, a cut-off copy could take the original's place. Now the partial copy is removed and the original stays.
+  - A file saved again while it was moving to another drive keeps its newest version.
+  - A `.staging` folder of your own is never touched, only the ones the app made.
+  - After a crash, a file is only cleaned up when it is a complete copy the app itself had made.
+  - Moving the old `_Duplicates` folder never replaces a file, and Undo gives back the right one.
+  - Setup, updates and uninstall remove only files that setup put there. A folder with other things in it gets its own DownloadSorter folder inside.
+  - Adobe projects: one saved a minute ago already counts, one that is only half saved doesn't free its clips, and "Move to..." in the Chrome extension asks first.
+  - Approving a request from Claude, or undoing a folder edit, keeps settings you changed in the meantime, such as pausing. If your folders changed so that the request no longer fits, nothing happens and the app says so.
+  - The card for a request from Claude lists every file, not only the first six.
+  - Undo from Chrome or the command line never undoes two changes when the app is slow to answer.
+  - After Keep Both on a duplicate, Undo still works.
+  - The pop-up says so when Windows refuses the clipboard, instead of "Copied".
+  - "Check now" says when it could not reach GitHub, instead of "You're on the latest version".
+
 - **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.
 
 - **The window always opens on a screen.** On a PC with several screens at different scaling it could open past the edge of all of them, at twice its size, so nothing seemed to happen. It now opens in the middle of the main screen, and comes back when you open it from the icon next to the clock.

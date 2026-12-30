@@ -291,9 +291,17 @@ class SorterService:
     # ------------------------------------------------------------------
     # Files a Premiere Pro or After Effects project uses (adobe_projects)
     # ------------------------------------------------------------------
-    def refresh_project_uses(self, *, max_age: float = adobe_projects.DISCOVERY_SECONDS) -> None:
-        """Look again at which files Adobe projects use. Reads the disk: call it off the main thread."""
+    def refresh_project_uses(
+        self, *, max_age: float = adobe_projects.DISCOVERY_SECONDS, before_move: bool = False
+    ) -> None:
+        """Look again at which files Adobe projects use. Reads the disk: call it off the main thread.
+
+        ``before_move``: files are about to move, so for a person who works with these apps
+        an earlier look is never good enough: a project made a minute ago counts too.
+        """
         if self.config.protect_adobe_projects:
+            if before_move and self.adobe.in_use():
+                max_age = 0.0
             self.adobe.refresh(self.watch_roots(), max_age=max_age)
 
     def project_using(self, path: Path, cfg: Config | None = None) -> str:
@@ -338,6 +346,13 @@ class SorterService:
             for use in self.adobe.uses_in_folder(self.watch_root.joinpath(*parts)) if parts else []:
                 counts[use.project] = counts.get(use.project, 0) + use.count
         return [adobe_projects.FolderUse(p, n) for p, n in sorted(counts.items(), key=lambda t: (-t[1], t[0].lower()))]
+
+    def uses_not_agreed(self, rels: list[str], agreed: list[str]) -> list[adobe_projects.FolderUse]:
+        """Projects using files in these folders that the person wasn't asked about. Looks at the disk again first."""
+        if not rels:
+            return []
+        self.refresh_project_uses(before_move=True)
+        return [use for use in self.project_uses_in(rels) if use.project not in agreed]
 
     @staticmethod
     def _is_3mf_held(path: Path, cfg: Config, now: float | None = None) -> bool:
@@ -729,6 +744,7 @@ class SorterService:
         if not watch_dir.is_dir():
             return {"batch_id": "", "moved": []}
 
+        self.refresh_project_uses(max_age=60.0, before_move=True)
         plan = self.preview_architecture_shift(cfg, root=watch_dir)
         planned = plan["moves_planned"]
         total = len(planned)
@@ -1254,7 +1270,11 @@ class SorterService:
 
         moved: list[dict[str, Any]] = []
         if shift_files:
-            planned = plan["moves_planned"]
+            self.refresh_project_uses(max_age=60.0, before_move=True)
+            planned = [
+                item for item in plan["moves_planned"]
+                if not self.project_hold(Path(item["src"]), item["decision"], target_config)
+            ]
             total = len(planned)
             for idx, item in enumerate(planned, start=1):
                 if on_progress is not None:
@@ -1590,6 +1610,7 @@ class SorterService:
                         logging.warning("Could not create folder %s: %s", d, exc)
         with self._lock:
             cfg = self.config
+        self.refresh_project_uses(max_age=60.0, before_move=True)
         batch_id = f"{batch_prefix}-{uuid.uuid4().hex[:8]}"
         moved: list[dict[str, Any]] = []
         total = len(plan.moves)
@@ -1665,6 +1686,7 @@ class SorterService:
             cfg = self.config
         known = {p.path: p for p in cfg.other_places}
         out: dict[str, Any] = {"ok": True, "batch_id": "", "moved": [], "moved_count": 0, "skipped": []}
+        self.refresh_project_uses(max_age=60.0, before_move=True)
         batch_id = f"inbox-{uuid.uuid4().hex[:8]}"
         moved: list[dict[str, Any]] = []
         total = len(items)
@@ -1764,7 +1786,7 @@ class SorterService:
         if bad:
             out["ok"] = False
             return out
-        self.refresh_project_uses()
+        self.refresh_project_uses(max_age=60.0, before_move=True)
         plan = twin_folders.plan_combine(kr, orr)
         out["conflicts"] = list(plan.conflicts)
         out["online_only"] = list(plan.online_only)
@@ -2436,8 +2458,7 @@ class SorterService:
         waiting_for_slicer: dict[str, int] = {}
         kept_for_projects: dict[str, int] = {}
         if paths_list:
-            # What Tidy moves was just agreed to, so it looks for new projects sooner.
-            self.refresh_project_uses(max_age=adobe_projects.DISCOVERY_SECONDS if automatic else 60.0)
+            self.refresh_project_uses(max_age=adobe_projects.DISCOVERY_SECONDS if automatic else 60.0, before_move=True)
         recent: dict[Path, list[str]] = {}  # moved files by watched folder, for the recent list
 
         total = len(paths_list)

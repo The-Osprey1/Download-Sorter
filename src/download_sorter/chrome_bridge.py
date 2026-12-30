@@ -15,7 +15,7 @@ from typing import Any
 import uuid
 
 from download_sorter.about import __version__
-from download_sorter.config import Rule, load_config, save_config
+from download_sorter.config import Config, Rule, load_config, save_config
 from download_sorter.db import STATUS_COMPLETED, StateDB
 from download_sorter.dest import _clean_parts, is_under_watch_root, to_relative_dest
 from download_sorter.fs_ops import execute_move
@@ -320,7 +320,9 @@ def record_chrome_completed(
     }
 
     if try_ipc:
-        resp = send_ipc_command("chrome_routed", payload=payload, timeout_ms=450, reply_timeout_ms=1200)
+        resp = send_ipc_command(
+            "chrome_routed", payload=payload, timeout_ms=450, reply_timeout_ms=1200, if_silent={"ok": True, "via": "ipc"}
+        )
         if resp is not None:
             return resp
 
@@ -501,6 +503,10 @@ def create_chrome_rule(
     }
 
 
+# The app has the command but hasn't answered yet: it is doing the work, so nothing else may.
+_STILL_WORKING = {"ok": False, "working": True, "error": "Download Sorter is still working on it.", "via": "ipc"}
+
+
 def undo_last_from_chrome(
     paths: AppPaths | None = None,
     *,
@@ -509,7 +515,8 @@ def undo_last_from_chrome(
     """Undo the most recent sort/Chrome-routed batch via IPC or offline SorterService."""
     app_paths = paths or AppPaths.default()
     if try_ipc:
-        resp = send_ipc_command("undo", timeout_ms=450, reply_timeout_ms=4000)
+        # Never undone here as well when the app is only slow: that would take back an older batch too.
+        resp = send_ipc_command("undo", timeout_ms=450, reply_timeout_ms=20000, if_silent=_STILL_WORKING)
         if resp is not None:
             return resp
     from download_sorter.service import SorterService
@@ -558,6 +565,30 @@ def check_chrome_duplicate(req: dict[str, Any], paths: AppPaths | None = None) -
     return {"ok": True, "duplicate": False, "existing_path": "", "reason": ""}
 
 
+def _held_for_adobe(path: Path, cfg: Config, paths: AppPaths, *, asked: bool) -> dict[str, Any] | None:
+    """The answer that stops a move when Premiere Pro or After Effects needs ``path``, or None to go on."""
+    from download_sorter import adobe_projects
+
+    if not cfg.protect_adobe_projects:
+        return None
+    if path.suffix.lower() == adobe_projects.LOCK_EXT or adobe_projects.is_open_in_premiere(path):
+        return {"ok": False, "error": "This project is open in Premiere Pro. Close it there first."}
+    if asked:
+        return None
+    # This runs beside the app, so it reads what the app remembers and never writes it.
+    known = adobe_projects.AdobeProjects(paths.data_dir, remember=False)
+    known.refresh([cfg.resolved_watch_folder(paths), *cfg.resolved_extra_folders()])
+    user = known.user_of(path)
+    if not user:
+        return None
+    who, app = adobe_projects.describe(user), adobe_projects.app_of(user)
+    return {
+        "ok": False,
+        "needs_confirm": True,
+        "error": f"{who[0].upper()}{who[1:]} uses this file. After the move, {app} may say it is missing.",
+    }
+
+
 def reroute_chrome_file(
     req: dict[str, Any],
     paths: AppPaths | None = None,
@@ -583,6 +614,10 @@ def reroute_chrome_file(
     new_folder = to_relative_dest(str(req.get("new_folder") or ""), fallback="")
     if not new_folder:
         return {"ok": False, "error": "Invalid destination folder"}
+
+    held = _held_for_adobe(src_path, cfg, app_paths, asked=bool(req.get("confirmed")))
+    if held:
+        return held
 
     rel_dest = Path(new_folder) / src_path.name
     decision = RouteDecision(
@@ -645,7 +680,9 @@ def sort_now_from_chrome(
     """Sort top-level Downloads now via IPC or offline SorterService."""
     app_paths = paths or AppPaths.default()
     if try_ipc:
-        resp = send_ipc_command("sort_now", timeout_ms=400, reply_timeout_ms=10000)
+        resp = send_ipc_command("sort_now", timeout_ms=400, reply_timeout_ms=10000, if_silent=_STILL_WORKING)
+        if resp is not None and resp.get("working"):
+            return dict(resp)
         if resp is not None:
             return {
                 "ok": bool(resp.get("ok", True)),

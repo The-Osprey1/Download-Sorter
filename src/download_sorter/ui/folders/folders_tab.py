@@ -66,7 +66,7 @@ from download_sorter.ui.appearance import c as live_color, qcolor
 from download_sorter import adobe_projects, fixes
 from download_sorter import folder_designer as fd
 from download_sorter.activity import unplugged_sentence
-from download_sorter.config import Config
+from download_sorter.config import Config, keep_newer_settings
 from download_sorter.fs_ops import DUPLICATES_DIR
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
 from download_sorter.sorty_skins import tester_egg
@@ -2413,6 +2413,7 @@ class FolderOperation:
     recreate: list[str] = field(default_factory=list)
     # False for an edit that changed no settings: Undo then leaves the settings alone.
     settings: bool = True
+    after: Config | None = None  # the settings this edit made
 
 
 class FoldersTab(QWidget):
@@ -2754,7 +2755,9 @@ class FoldersTab(QWidget):
         batches, known once its disk work finished), never another edit's moves. A
         project folder move saves the settings only after the folder has moved.
         """
-        op = FolderOperation(op_id=uuid.uuid4().hex[:12], message=message, before=copy.deepcopy(self.service.config))
+        op = FolderOperation(
+            op_id=uuid.uuid4().hex[:12], message=message, before=copy.deepcopy(self.service.config), after=copy.deepcopy(cfg)
+        )
         self._ops[op.op_id] = op
         has_disk = bool(change and (change.disk_moves or change.disk_removals or change.all_fill_paths() or change.project_move))
         if change is not None:
@@ -2822,7 +2825,7 @@ class FoldersTab(QWidget):
         op.undone = True
         self._just_made |= op.restores
         if op.settings:
-            self.config_committed.emit(op.before)
+            self.config_committed.emit(keep_newer_settings(op.before, op.after or op.before, op.before, self.service.config))
         if op.batches:
             self.action_requested.emit("folders:undo_op", op_id)
         if op.recreate:
@@ -2876,7 +2879,7 @@ class FoldersTab(QWidget):
             return False
         if change.message == "No change":
             return False
-        if not self.ok_to_move_used(self.service.project_uses_in(fd.folders_moved_by(change))):
+        if not self._ok_to_move_folders(change):
             self.refresh()
             return False
         if change.selected_path:
@@ -3141,6 +3144,12 @@ class FoldersTab(QWidget):
             return True
         return self.confirm("An Adobe project uses these files", f"{adobe_projects.uses_sentence(uses)}\n\nMove anyway?")
 
+    def _ok_to_move_folders(self, change: fd.Change) -> bool:
+        """Ask about the Adobe projects known now. The window looks again just before anything moves."""
+        uses = self.service.project_uses_in(fd.folders_moved_by(change))
+        change.uses_agreed = [use.project for use in uses]
+        return self.ok_to_move_used(uses)
+
     def make_project_from(self, path: str) -> bool:
         """Turn a folder into a project, after saying what will happen. Undo puts it back."""
         rel = fd.norm_path(path)
@@ -3197,11 +3206,11 @@ class FoldersTab(QWidget):
             f"into {_crumb(target)}? Nothing is replaced, and you can undo it.",
         ):
             return
-        if not self.ok_to_move_used(self.service.project_uses_in([rel])):
-            return
         cfg = copy.deepcopy(self.service.config)
         message = f"Moved “{leaf}” into {target.split(chr(92))[-1]}"
         change = fd.Change(cfg, message, disk_moves=[(rel, target)], selected_path=target)
+        if not self._ok_to_move_folders(change):
+            return
         self._selected = target
         self._page = PAGE_FOLDER
         self.commit(cfg, message, change=change)
@@ -4083,7 +4092,7 @@ class FoldersTab(QWidget):
             self.notice.emit(str(exc), None)
             return
         if change is not None:
-            if not self.ok_to_move_used(self.service.project_uses_in(fd.folders_moved_by(change))):
+            if not self._ok_to_move_folders(change):
                 return
             self.commit(change.config, change.message, change=change)
         for folder in done:

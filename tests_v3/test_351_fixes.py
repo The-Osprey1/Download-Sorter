@@ -195,10 +195,11 @@ def test_failed_extraction_never_deletes_a_folder_it_did_not_create(
 
 def test_startup_cleanup_removes_an_empty_staging_folder(app_paths: AppPaths) -> None:
     root = app_paths.downloads_dir
-    old = root / STAGING_DIR_NAME / "batch-old"
+    old = root / STAGING_DIR_NAME / "xvol-1234abcd"
     old.mkdir(parents=True)
     (old / "partial.bin").write_bytes(b"x")
     past = os.stat(old).st_mtime - 3600
+    os.utime(old / "partial.bin", (past, past))
     os.utime(old, (past, past))
     fs_ops.cleanup_orphaned_staging(root)
     assert not (root / STAGING_DIR_NAME).exists()

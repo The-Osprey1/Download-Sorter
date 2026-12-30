@@ -197,6 +197,10 @@ def _installer_assets(assets: Any, version: str) -> dict[str, Any]:
     return found
 
 
+class CheckFailed(Exception):
+    """GitHub could not be asked, so nobody knows whether this version is the newest."""
+
+
 def check(
     data_dir: Path,
     *,
@@ -204,9 +208,13 @@ def check(
     now: float | None = None,
     fetch: Callable[[], Release | None] | None = None,
     force: bool = False,
+    say_when_it_fails: bool = False,
 ) -> Release | None:
     """The newer release, if there is one. Asks GitHub at most once a day;
-    in between it answers from what the last check saw."""
+    in between it answers from what the last check saw.
+
+    ``say_when_it_fails`` (someone pressed Check now): raises CheckFailed when GitHub gave
+    no answer, unless an earlier check already found a newer version."""
     if is_store_install():
         return None  # the Microsoft Store updates this copy, also when someone asks by hand
     if not force and not is_enabled(enabled):
@@ -215,8 +223,10 @@ def check(
     state = load_state(data_dir)
     latest = state.get("latest") if isinstance(state.get("latest"), dict) else None
     last = float(state.get("checked_at", 0) or 0)
+    failed = False
     if force or now - last >= CHECK_EVERY_SECONDS or now < last:
         fetched = (fetch or fetch_latest)()
+        failed = not fetched
         if fetched:
             latest = fetched
         state["checked_at"] = now
@@ -224,4 +234,6 @@ def check(
         _save_state(data_dir, state)
     if latest and is_newer(latest.get("version")):
         return latest
+    if failed and say_when_it_fails:
+        raise CheckFailed("GitHub did not answer")
     return None

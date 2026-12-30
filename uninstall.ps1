@@ -107,11 +107,57 @@ if ($isInstalledCopy) {
     Remove-Item -Path $desktopLink, $startLink -Force -ErrorAction SilentlyContinue
     Remove-Item -Path $uninstallKey -Recurse -Force -ErrorAction SilentlyContinue
 
-    # This script lives inside the folder being removed, so delete it from a
-    # short-lived background command once this script has exited.
+    # Only the files the setup put here are removed, from the list it keeps beside the
+    # app. Anything else in this folder is the person's own and stays, with the folder.
+    $rootFull = [System.IO.Path]::GetFullPath($root).TrimEnd('\', '/')
+    $inside = $rootFull + [System.IO.Path]::DirectorySeparatorChar
+    $listPath = Join-Path $rootFull "installed-files.txt"
+    if (Test-Path -LiteralPath $listPath) {
+        $names = @(Get-Content -LiteralPath $listPath -Encoding UTF8)
+    } else {
+        $names = @("DownloadSorter.exe", "DownloadSorter-cli.exe", "uninstall.ps1", "uninstall.bat", "uninstall_startup.ps1", "uninstall_context_menu.ps1")
+    }
+    $files = @()
+    foreach ($name in $names) {
+        if (-not "$name".Trim()) { continue }
+        $full = [System.IO.Path]::GetFullPath((Join-Path $rootFull "$name".Trim()))
+        if ($full.StartsWith($inside, [System.StringComparison]::OrdinalIgnoreCase)) { $files += $full }
+    }
+    # Program files an update renamed because they were in use.
+    foreach ($folder in @($files | ForEach-Object { Split-Path -Parent $_ } | Sort-Object -Unique)) {
+        Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '\.old_[0-9a-fA-F]{32}$' } | ForEach-Object { $files += $_.FullName }
+    }
+
+    # This script lives inside the folder being removed, so a short-lived background
+    # script in the temp folder does it once this one has exited.
     Write-Host "[*] Removing program files from $root..." -ForegroundColor Yellow
-    $cleanup = "ping 127.0.0.1 -n 4 >nul & rmdir /s /q `"$root`""
-    Start-Process -FilePath "cmd.exe" -ArgumentList "/c", $cleanup -WindowStyle Hidden -WorkingDirectory $env:TEMP
+    $temp = [System.IO.Path]::GetTempPath()
+    $mark = [System.Guid]::NewGuid().ToString("N")
+    $todo = Join-Path $temp "DownloadSorter-uninstall-$mark.txt"
+    $worker = Join-Path $temp "DownloadSorter-uninstall-$mark.ps1"
+    [System.IO.File]::WriteAllLines($todo, [string[]](@($rootFull) + $files))
+    $steps = @'
+param([string]$Todo)
+$ErrorActionPreference = "SilentlyContinue"
+Start-Sleep -Seconds 3
+$lines = [System.IO.File]::ReadAllLines($Todo)
+$root = $lines[0]
+$dirs = @{ $root = $true }
+foreach ($file in ($lines | Select-Object -Skip 1)) {
+    Remove-Item -LiteralPath $file -Force
+    $dir = [System.IO.Path]::GetDirectoryName($file)
+    while ($dir -and $dir.Length -gt $root.Length) { $dirs[$dir] = $true; $dir = [System.IO.Path]::GetDirectoryName($dir) }
+}
+# Deepest first, and only when nothing is left inside.
+foreach ($dir in ($dirs.Keys | Sort-Object -Property Length -Descending)) {
+    try { [System.IO.Directory]::Delete($dir, $false) } catch { }
+}
+Remove-Item -LiteralPath $Todo, $MyInvocation.MyCommand.Path -Force
+'@
+    [System.IO.File]::WriteAllText($worker, $steps)
+    $psArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$worker`" -Todo `"$todo`""
+    Start-Process -FilePath "powershell.exe" -ArgumentList $psArgs -WindowStyle Hidden -WorkingDirectory $temp
 }
 
 Write-Host ""

@@ -182,8 +182,13 @@ def send_ipc_command(
     server_name: str = DEFAULT_IPC_NAME,
     timeout_ms: int = 1200,
     reply_timeout_ms: int | None = None,
+    if_silent: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Send a JSON command to a running Download Sorter v3 instance, or None if not running.
+
+    ``if_silent`` is returned instead of None when the app is running and got the command
+    but gave no answer in time. It may still be doing the work, so a caller that would do
+    the same thing itself after None must pass this and leave it to the app.
 
     ``timeout_ms`` covers connecting and sending; ``reply_timeout_ms`` (default: the
     same) is how long to wait for the answer. Commands that move files are answered
@@ -213,9 +218,9 @@ def send_ipc_command(
     sock.abort()
     raw = bytes(data).decode("utf-8", errors="ignore").strip()
     if not raw:
-        return None
+        return if_silent
     try:
         data = json.loads(raw.splitlines()[0])
-        return data if isinstance(data, dict) else None
+        return data if isinstance(data, dict) else if_silent
     except ValueError:
-        return None
+        return if_silent
