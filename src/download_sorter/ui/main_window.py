@@ -62,6 +62,7 @@ from download_sorter.config import (
     carry_over_setup,
     export_setup_file,
     display_watch_folder,
+    keep_newer_settings,
     stored_watch_folder,
 )
 from download_sorter.learning import (
@@ -2231,29 +2232,38 @@ class MainWindow(QMainWindow):
         if announce_up_to_date:
             _let_check_again(False)
 
-        def _work() -> dict[str, Any] | None:
+        def _work() -> dict[str, Any] | bool | None:
             try:
                 updater.clean_old_downloads(data_dir)
             except Exception:
                 logging.debug("Could not tidy old update downloads", exc_info=True)
-            return update_check.check(data_dir, enabled=enabled, force=force)
+            try:
+                return update_check.check(data_dir, enabled=enabled, force=force, say_when_it_fails=announce_up_to_date)
+            except update_check.CheckFailed:
+                return False
 
-        def _done(release: dict[str, Any] | None) -> None:
+        def _done(release: dict[str, Any] | bool | None) -> None:
             _let_check_again(True)
-            self._on_update_checked(release, announce_up_to_date=announce_up_to_date)
+            found = release if isinstance(release, dict) else None
+            self._on_update_checked(found, announce_up_to_date=announce_up_to_date, failed=release is False)
 
         def _failed(_message: str) -> None:
             _let_check_again(True)
-            self._on_update_checked(None, announce_up_to_date=announce_up_to_date)
+            self._on_update_checked(None, announce_up_to_date=announce_up_to_date, failed=True)
 
         run_async(_work, _done, _failed, parent=self)
 
     def _on_update_checked(
-        self, release: dict[str, Any] | None, *, announce_up_to_date: bool = False
+        self, release: dict[str, Any] | None, *, announce_up_to_date: bool = False, failed: bool = False
     ) -> None:
         if release and not self._update_downloading:
             self._update_release = dict(release)
             self._offer_update()
+            return
+        if failed and announce_up_to_date:
+            msg = "Could not check for a new version. Check your internet connection and try again."
+            self.banner.show_message(msg, kind="warning")
+            self.lbl_footer.setText(msg)
             return
         if not release and announce_up_to_date:
             msg = f"You're on the latest version (v{update_check.__version__})."
@@ -2685,10 +2695,10 @@ class MainWindow(QMainWindow):
             return
 
         def _after(res: dict[str, Any]) -> None:
-            from download_sorter.activity import slicer_wait_sentence
+            from download_sorter.activity import stayed_sentence
 
             moved, stayed = len(res["moved"]), len(plan) - len(res["moved"])
-            note = slicer_wait_sentence(res.get("waiting_for_slicer"))
+            note = stayed_sentence(res)
             if not note and stayed > 0:
                 note = (
                     "1 file is still in Downloads: it's open in another app or still downloading. Tidy moves it later."
@@ -2742,10 +2752,10 @@ class MainWindow(QMainWindow):
         )
 
     def _after_sort_now(self, res: dict[str, Any]) -> None:
-        from download_sorter.activity import slicer_wait_sentence
+        from download_sorter.activity import stayed_sentence
 
         moved_n = len(res["moved"])
-        waiting = slicer_wait_sentence(res.get("waiting_for_slicer"))
+        waiting = stayed_sentence(res)
         if moved_n:
             self.header_mascot.celebrate()
             flash_rows(
@@ -2767,9 +2777,12 @@ class MainWindow(QMainWindow):
             )
             self.lbl_footer.setText(msg)
         elif waiting:
-            # Nothing moved because an open slicer lists the files: say so, never
+            # Nothing moved because an open slicer lists the files or a project uses them: say so, never
             # "already tidy", or the files look stuck for no reason.
-            self.progress_hud.finish("Waiting for your slicer", detail=waiting, kind="info")
+            slicer = bool(res.get("waiting_for_slicer"))
+            self.progress_hud.finish(
+                "Waiting for your slicer" if slicer else "Your projects are using them", detail=waiting, kind="info"
+            )
             self.banner.show_message(waiting, kind="info")
             self.lbl_footer.setText(waiting)
         else:
@@ -3422,6 +3435,8 @@ class MainWindow(QMainWindow):
         files = [Path(p) for p in paths if p]
         if not files or not dest:
             return
+        if not self.folders_tab.ok_to_move_used(self.service.project_uses_of(files)):
+            return
         leaf = dest.replace("/", "\\").strip("\\").split("\\")[-1]
         url = ""
         if len(files) == 1:
@@ -3538,6 +3553,8 @@ class MainWindow(QMainWindow):
                 self._settle_folder_op(change, [], committed=not getattr(change, "project_move", None))
                 self.banner.show_message("Those files were not moved: another action kept running.", kind="warning")
             return
+        from download_sorter.folder_designer import folders_moved_by
+
         moves = list(getattr(change, "disk_moves", []) or [])
         removals = list(getattr(change, "disk_removals", []) or [])
         project_move = getattr(change, "project_move", None)
@@ -3550,8 +3567,11 @@ class MainWindow(QMainWindow):
         svc = self.service
 
         def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
-            out: dict[str, Any] = {"batches": [], "moved": 0, "project": None, "plan": None, "error": ""}
+            out: dict[str, Any] = {"batches": [], "moved": 0, "project": None, "plan": None, "error": "", "uses": []}
             try:
+                out["uses"] = svc.uses_not_agreed(folders_moved_by(change), list(getattr(change, "uses_agreed", [])))
+                if out["uses"]:
+                    return out  # a project saved since the person was asked: ask again before anything moves
                 if project_move:
                     old, new = project_move
                     res = svc.relocate_project_folder(old, new)
@@ -3593,6 +3613,9 @@ class MainWindow(QMainWindow):
             return out
 
         def _done(res: dict[str, Any]) -> None:
+            if res.get("uses"):
+                QTimer.singleShot(0, lambda: self._ask_about_new_uses(change, res["uses"]))
+                return
             proj = res.get("project")
             if proj is not None:
                 status = str(proj.get("status") or "")
@@ -3603,7 +3626,9 @@ class MainWindow(QMainWindow):
                     return
                 # The folder moved (or there was none yet): now the settings may change.
                 op_id = getattr(change, "op_id", "")
-                self._commit_config(change.config)
+                op = self.folders_tab.operation(op_id) if hasattr(self, "folders_tab") else None
+                before = op.before if op is not None else change.config
+                self._commit_config(keep_newer_settings(change.config, before, change.config, svc.config))
                 message = getattr(change, "message", "") or "Done"
                 if hasattr(self, "folders_tab"):
                     self.folders_tab.refresh()
@@ -3623,6 +3648,18 @@ class MainWindow(QMainWindow):
 
         busy = "Finding files that belong here…" if fills and not (moves or removals or project_move) else "Moving files…"
         self._run_service_action(_work, _done, busy_text=busy, pass_progress=True, finish_text="Done")
+
+    def _ask_about_new_uses(self, change: Any, uses: list[Any]) -> None:
+        """An Adobe project saved a moment ago uses files in a folder that is about to move. Nothing has moved yet."""
+        if self.folders_tab.ok_to_move_used(uses):
+            change.uses_agreed = [*change.uses_agreed, *(use.project for use in uses)]
+            self._run_folder_disk_change(change)
+            return
+        settings_saved = not change.project_move
+        self._settle_folder_op(change, [], committed=settings_saved)
+        if settings_saved and change.op_id:
+            self.folders_tab.undo_operation(change.op_id)
+        self.refresh_all()
 
     def _settle_folder_op(self, change: object, batches: list[str], *, committed: bool, still_pending: bool = False) -> None:
         op_id = getattr(change, "op_id", "")

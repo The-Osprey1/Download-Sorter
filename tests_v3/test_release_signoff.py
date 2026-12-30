@@ -630,6 +630,7 @@ def test_installer_replaces_a_locked_file_by_renaming_it_aside(tiny_installer: P
     assert sorted(p.name for p in target.rglob("*") if p.is_file()) == [
         "DownloadSorter-cli.exe",
         "DownloadSorter.exe",
+        "installed-files.txt",
         "library.dll",
     ]
 

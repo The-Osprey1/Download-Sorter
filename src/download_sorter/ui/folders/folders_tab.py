@@ -63,10 +63,10 @@ from PySide6.QtWidgets import (
 )
 
 from download_sorter.ui.appearance import c as live_color, qcolor
-from download_sorter import fixes
+from download_sorter import adobe_projects, fixes
 from download_sorter import folder_designer as fd
 from download_sorter.activity import unplugged_sentence
-from download_sorter.config import Config
+from download_sorter.config import Config, keep_newer_settings
 from download_sorter.fs_ops import DUPLICATES_DIR
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
 from download_sorter.sorty_skins import tester_egg
@@ -2208,16 +2208,28 @@ class _WaitingPage(_ListPage):
         )
 
 
+# ``match_type`` of a file that stays because of an Adobe project.
+PROJECT_HOLD = "project-hold"
+
+
 def _route_files(
-    files: list[FileCandidate], waiting: list[Path], cfg: Config
+    files: list[FileCandidate],
+    waiting: list[Path],
+    cfg: Config,
+    project_hold: Callable[[Path, RouteDecision, Config], str],
 ) -> list[tuple[FileCandidate, RouteDecision]]:
-    """Work out where each loose file goes. ``waiting`` files stay put for the slicer."""
+    """Work out where each loose file goes. ``waiting`` files stay put for the slicer, and
+    ``project_hold`` says why a file has to stay for an Adobe project."""
     held = {str(p) for p in waiting}
     out: list[tuple[FileCandidate, RouteDecision]] = []
     for cand in files:
         dec = evaluate(cand, cfg, include_trace=False)
         if str(cand.path) in held:
             dec = RouteDecision("leave", dec.relative_dest, "Waiting a few days for your slicer", "3MF Hold", "hold")
+        elif dec.action == "move" and cand.path is not None:
+            why = project_hold(cand.path, dec, cfg)
+            if why:
+                dec = RouteDecision("leave", dec.relative_dest, why, "Adobe project", PROJECT_HOLD)
         out.append((cand, dec))
     return out
 
@@ -2401,6 +2413,7 @@ class FolderOperation:
     recreate: list[str] = field(default_factory=list)
     # False for an edit that changed no settings: Undo then leaves the settings alone.
     settings: bool = True
+    after: Config | None = None  # the settings this edit made
 
 
 class FoldersTab(QWidget):
@@ -2742,7 +2755,9 @@ class FoldersTab(QWidget):
         batches, known once its disk work finished), never another edit's moves. A
         project folder move saves the settings only after the folder has moved.
         """
-        op = FolderOperation(op_id=uuid.uuid4().hex[:12], message=message, before=copy.deepcopy(self.service.config))
+        op = FolderOperation(
+            op_id=uuid.uuid4().hex[:12], message=message, before=copy.deepcopy(self.service.config), after=copy.deepcopy(cfg)
+        )
         self._ops[op.op_id] = op
         has_disk = bool(change and (change.disk_moves or change.disk_removals or change.all_fill_paths() or change.project_move))
         if change is not None:
@@ -2810,7 +2825,7 @@ class FoldersTab(QWidget):
         op.undone = True
         self._just_made |= op.restores
         if op.settings:
-            self.config_committed.emit(op.before)
+            self.config_committed.emit(keep_newer_settings(op.before, op.after or op.before, op.before, self.service.config))
         if op.batches:
             self.action_requested.emit("folders:undo_op", op_id)
         if op.recreate:
@@ -2863,6 +2878,9 @@ class FoldersTab(QWidget):
             self.refresh()
             return False
         if change.message == "No change":
+            return False
+        if not self._ok_to_move_folders(change):
+            self.refresh()
             return False
         if change.selected_path:
             self._selected = change.selected_path
@@ -2977,7 +2995,8 @@ class FoldersTab(QWidget):
             except Exception:  # noqa: BLE001 - history is a nice-to-have here
                 recent = {}
             try:
-                decisions = _route_files(loose, waiting, cfg)
+                svc.refresh_project_uses()
+                decisions = _route_files(loose, waiting, cfg, svc.project_hold)
             except Exception:  # noqa: BLE001 - worked out again when the screen asks
                 decisions = None
             return {
@@ -3119,6 +3138,18 @@ class FoldersTab(QWidget):
         ans = QMessageBox.question(self, title, text)
         return ans == QMessageBox.StandardButton.Yes
 
+    def ok_to_move_used(self, uses: list[adobe_projects.FolderUse]) -> bool:
+        """Ask before moving files Adobe projects use. True when there are none, or the person agrees."""
+        if not uses:
+            return True
+        return self.confirm("An Adobe project uses these files", f"{adobe_projects.uses_sentence(uses)}\n\nMove anyway?")
+
+    def _ok_to_move_folders(self, change: fd.Change) -> bool:
+        """Ask about the Adobe projects known now. The window looks again just before anything moves."""
+        uses = self.service.project_uses_in(fd.folders_moved_by(change))
+        change.uses_agreed = [use.project for use in uses]
+        return self.ok_to_move_used(uses)
+
     def make_project_from(self, path: str) -> bool:
         """Turn a folder into a project, after saying what will happen. Undo puts it back."""
         rel = fd.norm_path(path)
@@ -3178,6 +3209,8 @@ class FoldersTab(QWidget):
         cfg = copy.deepcopy(self.service.config)
         message = f"Moved “{leaf}” into {target.split(chr(92))[-1]}"
         change = fd.Change(cfg, message, disk_moves=[(rel, target)], selected_path=target)
+        if not self._ok_to_move_folders(change):
+            return
         self._selected = target
         self._page = PAGE_FOLDER
         self.commit(cfg, message, change=change)
@@ -3190,7 +3223,7 @@ class FoldersTab(QWidget):
         """Every loose file and where it goes. The look at Downloads usually worked it out already."""
         cfg = self.service.config
         if self._decisions is None or self._decisions_for != cfg:
-            self._decisions = _route_files(self._loose, self._waiting, cfg)
+            self._decisions = _route_files(self._loose, self._waiting, cfg, self.service.project_hold)
             self._decisions_for = copy.deepcopy(cfg)
         return self._decisions
 
@@ -4059,6 +4092,8 @@ class FoldersTab(QWidget):
             self.notice.emit(str(exc), None)
             return
         if change is not None:
+            if not self._ok_to_move_folders(change):
+                return
             self.commit(change.config, change.message, change=change)
         for folder in done:
             self.apply(lambda c, f=folder: fd.set_project_done(c, f, True))
@@ -4390,7 +4425,8 @@ class FoldersTab(QWidget):
             for p in sorted(root.iterdir(), key=lambda p: p.name.lower())
             if p.is_file() and not p.name.startswith(".")
         ]
-        decisions = _route_files(loose, self.service.list_held_3mf(), cfg)
+        self.service.refresh_project_uses(max_age=60.0)
+        decisions = _route_files(loose, self.service.list_held_3mf(), cfg, self.service.project_hold)
         return {
             "root": str(root),
             "there": {str(cand.path.resolve()) for cand in loose if cand.path is not None},
@@ -4730,6 +4766,8 @@ class FoldersTab(QWidget):
                 text = f"{cand.filename}    →  {dest.replace(chr(92), ' › ')}"
             elif dec.match_type == "hold":
                 text = f"{cand.filename}    ·  waiting"
+            elif dec.match_type == PROJECT_HOLD:
+                text = f"{cand.filename}    ·  {dec.reason[0].lower()}{dec.reason[1:]}"
             else:
                 text = f"{cand.filename}    ·  stays here"
             item = QListWidgetItem(text)

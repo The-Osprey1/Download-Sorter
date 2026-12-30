@@ -25,15 +25,19 @@ import uuid
 from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QScrollArea, QVBoxLayout, QWidget
 
+from download_sorter.adobe_projects import uses_sentence
 from download_sorter.claude_requests import (
     CLAUDE_BATCH_PREFIX,
     KIND_FOLDERS,
     KIND_MOVES,
+    CardLine,
     ClaudeRequest,
     RequestError,
     build_folder_request,
     build_move_request,
+    refreshed,
 )
+from download_sorter.folder_designer import folders_moved_by
 from download_sorter.ipc import DeferredReply
 from download_sorter.ui.workers import run_async
 
@@ -196,6 +200,7 @@ class ClaudeBridge(QObject):
                 req = build_folder_request(self.window.service.config, request_id, raw, root=self.window.service.watch_root)
             except RequestError as exc:
                 return {"ok": False, "error": str(exc)}
+            self._warn_about_projects(req)
             self._show(req)
             return {"ok": True, "request_id": request_id}
         if kind != KIND_MOVES:
@@ -236,6 +241,15 @@ class ClaudeBridge(QObject):
         dlg.raise_()
         dlg.activateWindow()
 
+    def _warn_about_projects(self, req: ClaudeRequest) -> None:
+        """Say on the card when a folder change moves files an Adobe project uses."""
+        if req.change is None:
+            return
+        uses = self.window.service.project_uses_in(folders_moved_by(req.change))
+        req.change.uses_agreed = [use.project for use in uses]
+        if uses:
+            req.lines.append(CardLine(title="Adobe projects use files in there", why=uses_sentence(uses)))
+
     def _declined(self, request_id: str) -> None:
         entry = self.entries.get(request_id)
         if entry is None or entry.status != "waiting":
@@ -252,10 +266,17 @@ class ClaudeBridge(QObject):
         entry.dialog = None
         req = entry.request
         if req.kind == KIND_FOLDERS and req.change is not None:
-            change = req.change
             tab = getattr(self.window, "folders_tab", None)
             if tab is None:
                 self._fail(entry, "The Folders screen is not ready.")
+                return
+            change = refreshed(req, self.window.service.config, self.window.service.watch_root)
+            if change is None:
+                self._fail(entry, "The folders changed while this request waited, so nothing was changed. Look at them again and ask once more.")
+                self.window.banner.show_message(
+                    "Your folders changed while Claude's request was waiting, so nothing was changed. Ask Claude again.",
+                    kind="warning",
+                )
                 return
             tab.commit(change.config, change.message, change=change)
             entry.op_id = change.op_id

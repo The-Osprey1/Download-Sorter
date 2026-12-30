@@ -12,11 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **A new Easter egg and a tenth look for Sorty.** Type "praise the sun" in the Folders search box and Sorty Ra, the sun god of Egypt, raises the sun over a pyramid built from file cards. The look has a red sun disk with a gold cobra, a striped headcloth and a wide gold collar. It touches no files.
 
-## [5.0.0] - 2026-12-28
+## [5.0.0] - 2026-12-29
 
 The version anyone can install and understand without help.
 
 ### Added
+- **Premiere Pro and After Effects projects keep working.** Both apps remember each clip by where it is, so a clip that sorting moved showed up as offline or missing. Files your projects use now stay where they are, in automatic sorting, Tidy, the welcome and "ready to move on", and the app says which project uses them. Project files themselves stay put too, unless one of your rules or folders asks for them. Before you rename, move or combine a folder with files a project uses, the app asks first. Projects are looked for in Downloads, Documents, Desktop, Videos and your recently opened files, and are only read, never changed. Turn it off in Settings › Sorting. If an earlier version already moved your clips, Undo in Activity puts them back.
 - **A Microsoft Store edition.** The Store signs the app, so Windows' Smart App Control lets it run, and the Store installs its updates.
 - **The welcome shows where your own files would go.** One screen lists the folders, with counts and example names. Move them, leave them and only sort new downloads, or look at every file first. Closing the window moves nothing.
 - **A page that shows the app working.** After the welcome it says how many files moved, with one button to put them all back, then shows where your first download went, with Undo and "Wrong folder? Pick another".
@@ -25,6 +26,22 @@ The version anyone can install and understand without help.
 - **The first setup uses a folder you already have only when its name says what it is for,** like Pictures for images. Before, a Taxes folder with PDFs in it was given every new PDF.
 
 ### Fixed
+- **Sixteen fixes from an independent audit, seven of them about never losing a file.** Two could happen in everyday use, also in 4.4.0:
+  - Picking two files with the same name from different folders in the Open window pop-up could write one over the other. Each now gets its own name there, and work a program saves in that hidden folder is never cleared away.
+  - When a drive filled up during a move to it, a cut-off copy could take the original's place. Now the partial copy is removed and the original stays.
+  - A file saved again while it was moving to another drive keeps its newest version.
+  - A `.staging` folder of your own is never touched, only the ones the app made.
+  - After a crash, a file is only cleaned up when it is a complete copy the app itself had made.
+  - Moving the old `_Duplicates` folder never replaces a file, and Undo gives back the right one.
+  - Setup, updates and uninstall remove only files that setup put there. A folder with other things in it gets its own DownloadSorter folder inside.
+  - Adobe projects: one saved a minute ago already counts, one that is only half saved doesn't free its clips, and "Move to..." in the Chrome extension asks first.
+  - Approving a request from Claude, or undoing a folder edit, keeps settings you changed in the meantime, such as pausing. If your folders changed so that the request no longer fits, nothing happens and the app says so.
+  - The card for a request from Claude lists every file, not only the first six.
+  - Undo from Chrome or the command line never undoes two changes when the app is slow to answer.
+  - After Keep Both on a duplicate, Undo still works.
+  - The pop-up says so when Windows refuses the clipboard, instead of "Copied".
+  - "Check now" says when it could not reach GitHub, instead of "You're on the latest version".
+
 - **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.
 
 - **The window always opens on a screen.** On a PC with several screens at different scaling it could open past the edge of all of them, at twice its size, so nothing seemed to happen. It now opens in the middle of the main screen, and comes back when you open it from the icon next to the clock.
@@ -34,6 +51,9 @@ The version anyone can install and understand without help.
 - **Claude sees your real settings.** Started from the Claude app, the connection could read an out-of-date copy of the settings that Windows keeps apart, and say "Let Claude connect" was off when it was on, or list last month's folders. It now asks the open app for everything and reads no settings itself. When Download Sorter isn't open, it says so.
 
 - **Each copy keeps its own "recent files" list.** A second copy with its own settings folder (the command-line tool with another folder, a try-out) could rewrite the installed app's list of files offered in Open and Upload windows after an Undo. No file was ever touched.
+
+- **An update clears out the older version's program files.** They stayed in the app's folder, about 50 MB after moving up from 4.3.0, so the smaller download never became a smaller install. Only the app's own program folder is cleaned; your settings and files are not part of it.
+- **Plain scrollbars.** The track beside a scrollbar was drawn with a dotted pattern on Windows, and in Activity a sideways scrollbar lay over the last row. Long folder names there are now shortened in the middle and shown whole when you point at them.
 
 ## [4.4.0] - 2026-12-21
 

@@ -84,11 +84,19 @@ class Change:
     approved_plan: object | None = None
     # Set by the Folders screen: which edit this is, so its Undo touches only its own moves.
     op_id: str = ""
+    # Adobe projects that use files in the folders that move, which the person was told about.
+    uses_agreed: list[str] = field(default_factory=list)
 
     def all_fill_paths(self) -> list[str]:
         out = [self.fill_path] if self.fill_path else []
         out += [p for p in self.fill_paths if p and p not in out]
         return out
+
+
+def folders_moved_by(change: Change) -> list[str]:
+    """Folders whose files get a new location when ``change`` runs."""
+    out = [old for old, _new in change.disk_moves] + [old for old, _target in change.disk_removals]
+    return [*out, change.project_move[0]] if change.project_move else out
 
 
 # ---------------------------------------------------------------------------

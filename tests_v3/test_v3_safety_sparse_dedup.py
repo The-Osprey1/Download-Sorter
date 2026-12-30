@@ -132,12 +132,13 @@ def test_extract_zip_safely_blocks_symlinks(app_paths: AppPaths) -> None:
 def test_service_start_cleans_orphaned_staging(
     app_paths: AppPaths, service_instance
 ) -> None:
-    old_stage = fs_ops.staging_dir_for(app_paths.downloads_dir, "abandoned_batch")
+    old_stage = fs_ops.staging_dir_for(app_paths.downloads_dir, "unzip-1234abcd")
     (old_stage / "partial.tmp").write_bytes(b"123")
     old_ts = time.time() - 600.0
+    os.utime(old_stage / "partial.tmp", (old_ts, old_ts))
     os.utime(old_stage, (old_ts, old_ts))
 
-    fresh_stage = fs_ops.staging_dir_for(app_paths.downloads_dir, "active_batch")
+    fresh_stage = fs_ops.staging_dir_for(app_paths.downloads_dir, "b-1234abcd-5678cdef")
     (fresh_stage / "active.tmp").write_bytes(b"456")
 
     service_instance.start()

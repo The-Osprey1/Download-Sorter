@@ -19,7 +19,7 @@ import time
 from typing import Any
 import uuid
 
-from download_sorter.db import FOLDER_MOVE_TYPE, NOTE_KEPT_BOTH, STAGING_DIR_NAME, StateDB
+from download_sorter.db import FOLDER_MOVE_TYPE, NOTE_KEPT_BOTH, STAGING_DIR_NAME, StateDB, is_own_staging_dir
 from download_sorter.dest import is_under_watch_root, steady_resolve
 from download_sorter.router import RouteDecision
 
@@ -33,27 +33,33 @@ def migrate_duplicates_folder(watch_root: Path, db: StateDB | None = None) -> in
     """Move ``_Duplicates`` to ``Duplicates`` inside ``watch_root``. Returns files moved.
 
     Nothing is deleted. When both folders exist, files are moved across one by one
-    and a file whose name is already taken is left where it is. History rows that
-    point into the old folder are updated so Undo keeps working.
+    and a file whose name is already taken is left where it is. The history follows
+    exactly the files that moved, so Undo never picks up another file with that name.
     """
     old = watch_root / LEGACY_DUPLICATES_DIR
     new = watch_root / DUPLICATES_DIR
+    moved_files: dict[str, str] = {}
+    whole = False
     try:
         if not old.is_dir():
             return 0
         moved = 0
         if not new.exists():
             old.rename(new)
+            whole = True
             moved = sum(1 for p in new.rglob("*") if p.is_file())
         else:
             for fp in sorted(old.rglob("*")):
                 if not fp.is_file():
                     continue
                 target = new / fp.relative_to(old)
-                if target.exists():
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    _commit_no_clobber(fp, target)
+                except OSError as exc:  # the name is taken, or the file is open: it stays
+                    logging.info("Left %s in the old duplicates folder: %s", fp.name, exc)
                     continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(fp, target)
+                moved_files[str(fp)] = str(target)
                 moved += 1
             for d in sorted((p for p in old.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
                 try:
@@ -66,10 +72,13 @@ def migrate_duplicates_folder(watch_root: Path, db: StateDB | None = None) -> in
                 pass
     except OSError as exc:
         logging.warning("Could not rename %s to %s: %s", old, new, exc)
-        return 0
+        moved = len(moved_files)
     if db is not None:
         try:
-            db.rewrite_dest_prefix(str(old), str(new))
+            if whole:
+                db.rewrite_dest_prefix(str(old), str(new))
+            elif moved_files:
+                db.rewrite_dest_paths(moved_files)
         except Exception:  # noqa: BLE001 - history repair must never stop the app starting
             logging.exception("Could not update move history after renaming the duplicates folder")
     return moved
@@ -388,17 +397,22 @@ def staging_dir_for(base_dir: Path, batch_id: str) -> Path:
 
 
 def cleanup_orphaned_staging(watch_root: Path, max_age_seconds: float = 300.0) -> list[Path]:
-    """Remove abandoned ``.staging\\<batch_id>`` directories older than ``max_age_seconds``."""
+    """Remove folders the app left in ``.staging`` once they are older than ``max_age_seconds``.
+
+    They hold only unfinished copies: the originals are still where they were. A folder
+    someone else keeps in a ``.staging`` folder is never touched (``is_own_staging_dir``).
+    """
     root = Path(watch_root) / STAGING_DIR_NAME
     if not root.is_dir():
         return []
     now = time.time()
     removed: list[Path] = []
     for entry in root.iterdir():
-        if not entry.is_dir():
+        if not is_own_staging_dir(entry):
             continue
         try:
-            age = now - entry.stat().st_mtime
+            # A big copy can take longer than this: the file being written says it is alive.
+            age = now - max(p.stat().st_mtime for p in (entry, *entry.iterdir()))
         except OSError:
             continue
         if age >= max_age_seconds:
@@ -693,8 +707,64 @@ def _unlink_even_read_only(path: Path) -> None:
             raise
 
 
-def _remove_moved_original(src: Path, copy: Path) -> None:
+# ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL: trying again won't make room.
+_DISK_FULL_WINERRORS = (39, 112)
+
+_Stamp = tuple[int, int, int]
+
+
+def _stamp(path: Path) -> _Stamp:
+    """What tells one version of a file from the next: which file it is, its size and its date."""
+    st = os.stat(path)
+    return st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _is_disk_full(exc: OSError) -> bool:
+    return exc.errno == errno.ENOSPC or getattr(exc, "winerror", None) in _DISK_FULL_WINERRORS
+
+
+def _flush_to_disk(path: Path) -> None:
+    """Wait until the file is really on the drive, so a power cut can't take it."""
+    try:
+        fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    except PermissionError:
+        return  # read-only, like its original: Windows only flushes a file opened for writing
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT):
+            raise  # the drive could not take it
+        logging.debug("Could not flush %s: %s", path, exc)  # some network drives don't offer this
+    finally:
+        os.close(fd)
+
+
+def _copy_whole(src: Path, staged: Path) -> _Stamp:
+    """Copy ``src`` to ``staged`` and return what ``src`` was when it was copied.
+
+    Raises, leaving nothing at ``staged``, unless the copy is whole and ``src`` stayed
+    the same all along.
+    """
+    try:
+        before = _stamp(src)
+        shutil.copy2(str(src), str(staged))
+        if staged.stat().st_size != before[1]:
+            raise OSError(errno.EIO, "The copy on the other drive came out a different size", str(src))
+        _flush_to_disk(staged)
+        if _stamp(src) != before:
+            raise OSError(errno.EBUSY, "The file was saved again while it was being copied", str(src))
+        return before
+    except BaseException:
+        if os.path.lexists(staged):
+            _unlink_even_read_only(staged)
+        raise
+
+
+def _remove_moved_original(src: Path, copy: Path, copied: _Stamp) -> None:
     """Finish a move between drives: the copy is in place, so the original goes.
+
+    ``copied`` is what the original was when it was copied. If someone saved it again
+    since, the original is the newer one and stays.
 
     A virus scanner or a preview may hold the original for a moment. Only its removal
     is tried again, never the copying. When it will not go, the new copy is taken away
@@ -703,6 +773,9 @@ def _remove_moved_original(src: Path, copy: Path) -> None:
     last_err: OSError | None = None
     for attempt in range(1, 5):
         try:
+            if _stamp(src) != copied:
+                last_err = OSError(errno.EBUSY, "The file was saved again while it was being moved", str(src))
+                break
             _unlink_even_read_only(src)
             return
         except FileNotFoundError:
@@ -713,7 +786,7 @@ def _remove_moved_original(src: Path, copy: Path) -> None:
                 time.sleep(0.1 * attempt)
     assert last_err is not None
     try:
-        if src.stat().st_size == copy.stat().st_size:
+        if copied[1] == copy.stat().st_size:
             _unlink_even_read_only(copy)
     except OSError as exc:
         logging.warning("A copy of %s is still at %s: %s", src, copy, exc)
@@ -727,13 +800,15 @@ def _move_with_retries(src: Path, dest: Path, *, on_collision: CollisionHandler 
     the next place to try (and may update the journal first). Without a handler a
     taken name raises ``FileExistsError``. Other errors (a file open in another
     program, say) are retried a few times. A cross-drive move is copied into
-    ``.staging`` on the destination drive and that copy is committed the same way.
+    ``.staging`` on the destination drive and that copy is committed the same way,
+    but only once it is whole. A copy that failed is thrown away, never used.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     last_err: OSError | None = None
     collisions = 0
     staged_file: Path | None = None
     stage_dir: Path | None = None
+    copied: _Stamp | None = None
     attempt = 0
     try:
         while attempt < 4:
@@ -749,13 +824,8 @@ def _move_with_retries(src: Path, dest: Path, *, on_collision: CollisionHandler 
                             raise
                         # Cross-volume: copy into .staging on the destination drive first.
                         stage_dir = staging_dir_for(dest.parent, f"xvol-{uuid.uuid4().hex[:8]}")
+                        copied = _copy_whole(src, stage_dir / dest.name)
                         staged_file = stage_dir / dest.name
-                        shutil.copy2(str(src), str(staged_file))
-                        # Check the copy before the original goes: same size, or no move.
-                        if staged_file.stat().st_size != src.stat().st_size:
-                            bad, staged_file = staged_file, None
-                            bad.unlink(missing_ok=True)
-                            raise OSError(errno.EIO, "The copy on the other drive came out a different size", str(src))
                 _commit_no_clobber(staged_file, dest)
                 staged_file = None
                 break
@@ -775,13 +845,19 @@ def _move_with_retries(src: Path, dest: Path, *, on_collision: CollisionHandler 
                 continue
             except OSError as exc:
                 last_err = exc
+                if stage_dir is not None and staged_file is None:
+                    _remove_dir_if_empty(stage_dir)
+                    _remove_dir_if_empty(stage_dir.parent)
+                if _is_disk_full(exc):
+                    raise
                 attempt += 1
                 if attempt < 4:
                     time.sleep(0.05 * attempt)
         else:
             assert last_err is not None
             raise last_err
-        _remove_moved_original(src, dest)
+        assert copied is not None  # only a move between drives gets here
+        _remove_moved_original(src, dest, copied)
         return dest
     finally:
         if staged_file is not None:
@@ -1662,7 +1738,7 @@ def resolve_duplicate_keep_both(
     target_dest = _move_with_retries(dup, target_dest, on_collision=_next_available_name)
     sync_slicer_recent_projects(dup, target_dest)
     if db is not None:
-        db.mark_orphaned_by_dest([str(dup)])
+        db.rewrite_dest_paths({str(dup): str(target_dest)})  # Undo finds it in its new place
     _invalidate_recent([str(dup)], _data_dir_of(db))
     _cleanup_empty_dup_dirs(dup_root)
     return {

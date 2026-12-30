@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -637,6 +637,8 @@ class Config:
     ribbon_timeout_seconds: float = 6.0
     hold_3mf_enabled: bool = True
     hold_3mf_days: int = 7
+    # Files a Premiere Pro or After Effects project uses stay where the project looks for them.
+    protect_adobe_projects: bool = True
     auto_align_existing: bool = False
     # Also sort brand-new files that land in a folder inside Downloads (for example a
     # STEP file Fusion saved into Images). Files you move yourself are never touched.
@@ -707,6 +709,7 @@ class Config:
         self.notifications_enabled = bool(self.notifications_enabled)
         self.ribbon_timeout_seconds = max(1.0, min(60.0, float(self.ribbon_timeout_seconds)))
         self.hold_3mf_enabled = bool(self.hold_3mf_enabled)
+        self.protect_adobe_projects = bool(self.protect_adobe_projects)
         self.hold_3mf_days = max(1, int(self.hold_3mf_days))
         self.zip_peek_enabled = bool(self.zip_peek_enabled)
         self.quick_switcher_enabled = bool(self.quick_switcher_enabled)
@@ -861,6 +864,7 @@ class Config:
             "notifications_enabled": self.notifications_enabled,
             "ribbon_timeout_seconds": self.ribbon_timeout_seconds,
             "hold_3mf_enabled": self.hold_3mf_enabled,
+            "protect_adobe_projects": self.protect_adobe_projects,
             "hold_3mf_days": self.hold_3mf_days,
             "auto_align_existing": self.auto_align_existing,
             "sort_new_files_in_subfolders": self.sort_new_files_in_subfolders,
@@ -915,6 +919,7 @@ class Config:
             notifications_enabled=data.get("notifications_enabled", True),
             ribbon_timeout_seconds=data.get("ribbon_timeout_seconds", 6.0),
             hold_3mf_enabled=data.get("hold_3mf_enabled", True),
+            protect_adobe_projects=bool(data.get("protect_adobe_projects", True)),
             hold_3mf_days=data.get("hold_3mf_days", 7),
             auto_align_existing=bool(data.get("auto_align_existing", False)),
             sort_new_files_in_subfolders=bool(data.get("sort_new_files_in_subfolders", True)),
@@ -1280,3 +1285,24 @@ def export_setup_file(config: Config, dest_path: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return target
+
+
+# What an edit on the Folders screen may change. These belong together, so they are
+# always put back or saved as one.
+_FOLDER_SETTINGS = frozenset(
+    {"rules", "projects", "category_map", "type_subfolders", "use_type_subfolders", "architecture", "default_folder",
+     "kept_name_folders"}
+)
+
+
+def keep_newer_settings(target: Config, before: Config, after: Config, current: Config) -> Config:
+    """``target`` with every other setting as it is now.
+
+    For a folder edit saved (or undone) some time after it was made from ``before``
+    into ``after``: pausing, or anything else changed in Settings since, stays changed.
+    """
+    out = copy.deepcopy(target)
+    for f in fields(Config):
+        if f.name not in _FOLDER_SETTINGS and getattr(before, f.name) == getattr(after, f.name):
+            setattr(out, f.name, copy.deepcopy(getattr(current, f.name)))
+    return out

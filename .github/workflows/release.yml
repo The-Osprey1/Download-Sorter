@@ -271,6 +271,17 @@ jobs:
           $before = (Get-Item $exe).LastWriteTimeUtc
           Start-Sleep -Seconds 2
 
+          # A program file of an older version, which that version's setup put on its list.
+          $list = Join-Path $dir "installed-files.txt"
+          if (-not (Test-Path $list)) { throw "Setup did not write the list of its files" }
+          $leftover = Join-Path $dir "_internal\from-an-older-version\old.dll"
+          New-Item -ItemType Directory -Force (Split-Path $leftover) | Out-Null
+          Set-Content $leftover "old"
+          Add-Content $list "_internal\from-an-older-version\old.dll"
+          # Files no setup listed: they are the person's own, wherever they are.
+          $own = @((Join-Path $dir "my-notes.txt"), (Join-Path $dir "_internal\my-notes.txt"))
+          foreach ($file in $own) { Set-Content $file "mine" }
+
           # 3. Update over it, the way the app's own updater does.
           $p = Start-Process $setup.FullName -ArgumentList "/S", "/D=$dir", "/UPDATE" -PassThru
           $code = Wait-Installer $p
@@ -281,15 +292,31 @@ jobs:
           $after = (Get-Item $exe).LastWriteTimeUtc
           if ($after -le $before) { throw "DownloadSorter.exe was not replaced" }
 
+          if (Test-Path (Split-Path $leftover)) { throw "The update left an older version's program files behind" }
+          foreach ($file in $own) { if (-not (Test-Path $file)) { throw "The update removed a file that is not the app's: $file" } }
+          if (-not (Test-Path (Join-Path $dir "_internal"))) { throw "The app's own files are gone" }
+
           # 5. The app was opened again.
           Start-Sleep -Seconds 10
           $again = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) })
           if ($again.Count -eq 0) { throw "The app was not opened again after the update" }
           Write-Host "Update check passed: running copy closed, files replaced, app reopened ($($again.Count) process(es))."
 
-          # Clean up.
+          # 6. Uninstall it the way Windows does: only the person's own files stay.
           & $exe --quit
           Start-Sleep -Seconds 5
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir "uninstall.ps1") -Silent -KeepUserData
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            Start-Sleep -Seconds 2
+            $left = @(Get-ChildItem $dir -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          } while ($left.Count -gt $own.Count -and (Get-Date) -lt $deadline)
+          if (Compare-Object @($own | Sort-Object) @($left | Sort-Object)) {
+            throw "After uninstalling, these files were left: $($left -join ', ')"
+          }
+          Write-Host "Uninstall check passed: the app's files are gone and the person's own stayed."
+
+          # Clean up.
           Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
 
       # The notes warn that the version is unsigned unless signing ran in this build.

@@ -254,6 +254,7 @@ namespace DownloadSorterInstaller
             string targetDir = !string.IsNullOrEmpty(customDir)
                 ? Path.GetFullPath(customDir)
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "DownloadSorter");
+            targetDir = OwnFolder(targetDir);
 
             if (silent)
             {
@@ -431,6 +432,129 @@ namespace DownloadSorterInstaller
             catch { }
         }
 
+        // The list of files Download Sorter put in its folder, kept beside the app. Updates
+        // and the uninstaller remove only what is on it, never anything else in the folder.
+        private const string ListName = "installed-files.txt";
+
+        // Where to install when the chosen folder is somebody else's: a folder that already
+        // holds other things and no Download Sorter gets a "DownloadSorter" folder inside it.
+        public static string OwnFolder(string targetDir)
+        {
+            string leaf = Path.GetFileName(targetDir.TrimEnd('\\', '/')).Replace(" ", "");
+            if (!Directory.Exists(targetDir) ||
+                Directory.GetFileSystemEntries(targetDir).Length == 0 ||
+                File.Exists(Path.Combine(targetDir, "DownloadSorter.exe")) ||
+                leaf.StartsWith("DownloadSorter", StringComparison.OrdinalIgnoreCase))
+            {
+                return targetDir;
+            }
+            return Path.Combine(targetDir, "DownloadSorter");
+        }
+
+        private static string RootPrefix(string targetDir)
+        {
+            return Path.GetFullPath(targetDir).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+        }
+
+        private static bool IsDefaultFolder(string targetDir)
+        {
+            string standard = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "DownloadSorter");
+            return string.Equals(RootPrefix(targetDir), RootPrefix(standard), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Full paths from the list an earlier setup wrote, or null when there is none.
+        private static HashSet<string> ReadList(string targetDir)
+        {
+            string path = Path.Combine(targetDir, ListName);
+            if (!File.Exists(path))
+            {
+                return null;
+            }
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string root = RootPrefix(targetDir);
+            foreach (string line in File.ReadAllLines(path))
+            {
+                if (line.Trim().Length == 0) continue;
+                try
+                {
+                    string full = Path.GetFullPath(Path.Combine(root, line.Trim()));
+                    if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase)) found.Add(full);
+                }
+                catch { }
+            }
+            return found;
+        }
+
+        private static void WriteList(string targetDir, IEnumerable<string> files)
+        {
+            string root = RootPrefix(targetDir);
+            var lines = new List<string>();
+            foreach (string file in files)
+            {
+                if (file.StartsWith(root, StringComparison.OrdinalIgnoreCase)) lines.Add(file.Substring(root.Length));
+            }
+            lines.Sort(StringComparer.OrdinalIgnoreCase);
+            File.WriteAllLines(Path.Combine(targetDir, ListName), lines.ToArray());
+        }
+
+        // Program files of an older version that this version no longer has. Only files the
+        // older setup listed are removed. Versions before 5.0 kept no list: for those, only
+        // the "_internal" folder of the standard install folder is cleaned, which nobody
+        // else uses. Returns the old files that could not be removed yet.
+        private static List<string> RemoveLeftovers(string targetDir, HashSet<string> written, HashSet<string> listed)
+        {
+            var left = new List<string>();
+            var old = new List<string>();
+            string own = Path.GetFullPath(Path.Combine(targetDir, "_internal"));
+            if (listed != null)
+            {
+                old.AddRange(listed);
+            }
+            else if (IsDefaultFolder(targetDir) && Directory.Exists(own))
+            {
+                old.AddRange(Directory.GetFiles(own, "*", SearchOption.AllDirectories));
+            }
+            var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in old)
+            {
+                if (written.Contains(Path.GetFullPath(file)) || !File.Exists(file) || IsRenamedAside(file))
+                {
+                    continue;  // renamed aside while in use: CleanupRenamedAside takes it next time
+                }
+                try
+                {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                    File.Delete(file);
+                    string dir = Path.GetDirectoryName(file);
+                    while (dir != null && dir.StartsWith(own, StringComparison.OrdinalIgnoreCase))
+                    {
+                        dirs.Add(dir);
+                        dir = Path.GetDirectoryName(dir);
+                    }
+                }
+                catch { left.Add(file); }  // in use: the next install takes it
+            }
+            var deepestFirst = new List<string>(dirs);
+            deepestFirst.Sort((a, b) => b.Length.CompareTo(a.Length));
+            foreach (string dir in deepestFirst)
+            {
+                try { Directory.Delete(dir, false); } catch { }  // only when nothing is inside
+            }
+            return left;
+        }
+
+        // "<name>.old_" and 32 hex digits: a file this setup renamed because it was in use.
+        private static bool IsRenamedAside(string path)
+        {
+            string ext = Path.GetExtension(path);
+            if (ext.Length != 37 || !ext.StartsWith(".old_", StringComparison.OrdinalIgnoreCase)) return false;
+            for (int i = 5; i < ext.Length; i++)
+            {
+                if (!Uri.IsHexDigit(ext[i])) return false;
+            }
+            return true;
+        }
+
         private static void CleanupRenamedAside(string targetDir)
         {
             // Leftovers of an earlier update. Any that are still in use stay until
@@ -439,8 +563,7 @@ namespace DownloadSorterInstaller
             {
                 foreach (string stale in Directory.GetFiles(targetDir, "*.old_*", SearchOption.AllDirectories))
                 {
-                    string ext = Path.GetExtension(stale);
-                    if (ext.Length == 37 && ext.StartsWith(".old_", StringComparison.OrdinalIgnoreCase))
+                    if (IsRenamedAside(stale))
                     {
                         try { File.Delete(stale); } catch { }
                     }
@@ -469,6 +592,7 @@ namespace DownloadSorterInstaller
                 Directory.CreateDirectory(targetDir);
             }
             CleanupRenamedAside(targetDir);
+            HashSet<string> listed = ReadList(targetDir);
 
             var asm = Assembly.GetExecutingAssembly();
             Stream s = null;
@@ -502,8 +626,19 @@ namespace DownloadSorterInstaller
                     }
                 }
 
+                var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 using (var zip = ZipFile.OpenRead(tempZip))
                 {
+                    // The list goes first, so an install that stops halfway can still be removed.
+                    var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    if (listed != null) planned.UnionWith(listed);
+                    planned.Add(Path.GetFullPath(Path.Combine(targetDir, ListName)));
+                    foreach (var entry in zip.Entries)
+                    {
+                        if (string.IsNullOrEmpty(entry.Name)) continue;
+                        planned.Add(Path.GetFullPath(Path.Combine(targetDir, entry.FullName.Replace('/', Path.DirectorySeparatorChar))));
+                    }
+                    WriteList(targetDir, planned);
                     foreach (var entry in zip.Entries)
                     {
                         if (string.IsNullOrEmpty(entry.Name))
@@ -512,6 +647,7 @@ namespace DownloadSorterInstaller
                         }
                         string relPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
                         string destPath = Path.Combine(targetDir, relPath);
+                        written.Add(Path.GetFullPath(destPath));
                         string destDir = Path.GetDirectoryName(destPath);
                         if (!string.IsNullOrEmpty(destDir) && !Directory.Exists(destDir))
                         {
@@ -529,6 +665,12 @@ namespace DownloadSorterInstaller
                         }
                     }
                 }
+                written.Add(Path.GetFullPath(Path.Combine(targetDir, ListName)));
+                foreach (string file in RemoveLeftovers(targetDir, written, listed))
+                {
+                    written.Add(file);  // still on the list, for next time
+                }
+                WriteList(targetDir, written);
             }
             finally
             {
