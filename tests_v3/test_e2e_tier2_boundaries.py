@@ -29,7 +29,6 @@ from download_sorter.quick_switcher import (
     inject_file_into_dialog,
     inject_files_into_dialog,
     is_file_dialog,
-    plan_injection,
     record_recent_file,
     resolve_state_file,
 )
@@ -278,20 +277,22 @@ def test_t2_f3_03_deleted_or_missing_target_file_on_disk(
     assert edit_w.text == ""  # Edit control untouched
 
 
-def test_t2_f3_04_cross_volume_batch_exceeding_size_limit(
-    app_paths: Any, create_test_file: Any
+def test_t2_f3_04_older_dialog_too_big_to_copy_gets_the_latest(
+    app_paths: Any, create_test_file: Any, fake_desktop: FakeWin32Desktop
 ) -> None:
-    """T2-F3-04: Verify multi-file batches exceeding size limit revert to drag_only."""
-    sub1 = app_paths.downloads_dir / "V1"
-    sub2 = app_paths.downloads_dir / "V2"
-    f1 = create_test_file("heavy_1.bin", content=b"x" * 1024, folder=sub1)
-    f2 = create_test_file("heavy_2.bin", content=b"y" * 1024, folder=sub2)
+    """T2-F3-04: An older dialog, files on another drive and over the copy limit: only the latest goes in."""
+    f1 = create_test_file("heavy_1.bin", content=b"x" * 1024, folder=app_paths.downloads_dir / "V1")
+    f2 = create_test_file("heavy_2.bin", content=b"y" * 1024, folder=app_paths.downloads_dir / "V2")
+    dlg = fake_desktop.create_dialog()
+    fake_desktop.simulate_rejection_popup = True
 
-    # Set copy limit to 0 MB to force drag_only
-    with patch("download_sorter.quick_switcher.same_volume", return_value=False):
-        plan = plan_injection([f1, f2], downloads_root=app_paths.downloads_dir, settings={"stage_copy_limit_mb": 0.0})
-        assert plan.kind == "drag_only"
-        assert TOO_MANY_WARNING in plan.message
+    with (
+        patch("download_sorter.quick_switcher.os.link", side_effect=OSError("another drive")),
+        patch("download_sorter.quick_switcher.STAGE_COPY_LIMIT_MB", 0.0),
+    ):
+        res = inject_files_into_dialog(dlg, [f1, f2], data_dir=app_paths.data_dir)
+    assert res.mode == "fallback-latest" and res.injected == [str(f2.resolve())]
+    assert TOO_MANY_WARNING in res.message
 
 
 def test_t2_f3_05_owned_error_dialog_dismissal_and_fallback(

@@ -70,18 +70,18 @@ def hard_links(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(Path, "symlink_to", lambda self, src: os.link(src, self))
 
 
-def test_01_two_files_with_one_name_never_touch_each_other(root: Path, hard_links) -> None:  # noqa: ANN001
+def test_01_two_files_with_one_name_never_touch_each_other(root: Path, app_paths: AppPaths, hard_links) -> None:  # noqa: ANN001
     school, work = _write(root / "School" / "report.pdf", "school"), _write(root / "Work" / "report.pdf", "work")
-    _stage, staged = qs.stage_batch([school, work], "b1", root)
+    _stage, staged = qs.stage_batch([school, work], app_paths.data_dir)
     assert school.read_text() == "school" and work.read_text() == "work"
     assert [p.name for p in staged] == ["report.pdf", "report (2).pdf"]
     assert [p.read_text() for p in staged] == ["school", "work"]
 
 
-def test_01_the_same_batch_twice_uses_a_new_folder(root: Path, hard_links) -> None:  # noqa: ANN001
+def test_01_every_pick_uses_a_new_folder(root: Path, app_paths: AppPaths, hard_links) -> None:  # noqa: ANN001
     a, b = _write(root / "A" / "x.txt", "a"), _write(root / "B" / "x.txt", "b")
-    first, _ = qs.stage_batch([a], "same", root)
-    second, staged = qs.stage_batch([b], "same", root)
+    first, _ = qs.stage_batch([a], app_paths.data_dir)
+    second, staged = qs.stage_batch([b], app_paths.data_dir)
     assert first != second and staged[0].read_text() == "b"
     assert a.read_text() == "a"
 
@@ -93,10 +93,10 @@ def test_01_a_copy_never_lands_on_an_existing_file(tmp_path: Path) -> None:
     assert mine.read_text() == "mine"
 
 
-def test_01_work_saved_in_the_hidden_folder_is_never_cleared_out(root: Path, hard_links) -> None:  # noqa: ANN001
+def test_01_work_saved_in_the_hidden_folder_is_never_cleared_out(root: Path, app_paths: AppPaths, hard_links) -> None:  # noqa: ANN001
     """Programs remember the last folder they opened from, and save there."""
     a, b = _write(root / "A" / "a.docx", "a"), _write(root / "B" / "b.docx", "b")
-    stage, staged = qs.stage_batch([a, b], "b1", root)
+    stage, staged = qs.stage_batch([a, b], app_paths.data_dir)
     saved = _write(stage / "new letter.docx", "written today")
     # Word saves by writing a new file and giving it the old one's name.
     staged[1].unlink()
@@ -104,7 +104,7 @@ def test_01_work_saved_in_the_hidden_folder_is_never_cleared_out(root: Path, har
     then = time.time() - 2 * DAY
     os.utime(stage, (then, then))
 
-    assert qs.prune_stages(root) == 0
+    assert not qs.clear_old_stages(qs.stage_root(app_paths.data_dir))
     assert sorted(p.name for p in stage.iterdir()) == ["b.docx", "new letter.docx"]
     assert saved.read_text() == "written today" and staged[1].read_text() == "b, edited"
     assert a.read_text() == "a" and b.read_text() == "b"
@@ -353,7 +353,32 @@ def test_07_uninstall_leaves_everything_that_is_not_ours(tiny_setup: Path, tmp_p
 def test_07_uninstall_never_clears_a_whole_folder() -> None:
     text = (ROOT / "uninstall.ps1").read_text(encoding="utf-8")
     assert "rmdir /s" not in text
-    assert text.count("-Recurse") == 2, "only the settings folder (when asked) and the registry entry"
+    removes = [ln.strip() for ln in text.splitlines() if "Remove-Item" in ln and "-Recurse" in ln]
+    assert len(removes) == 3, "only the settings folder (when asked, whole or in part) and the registry entry"
+
+
+@pytest.mark.windows_only("runs the real uninstall script")
+@pytest.mark.parametrize("saved", [False, True])
+def test_uninstall_keeps_work_saved_among_the_picked_files(tmp_path: Path, saved: bool) -> None:
+    """Deleting settings and history was agreed to; deleting a drawing saved there was not."""
+    data = tmp_path / "download-sorter-v3"
+    a, b = _write(tmp_path / "A" / "a.stl", "a"), _write(tmp_path / "B" / "b.stl", "b")
+    _write(data / "config.json", "{}")
+    stage, _ = qs.stage_batch([a, b], data)
+    if saved:
+        _write(stage / "drawing.3mf", "saved there")
+    text = (ROOT / "uninstall.ps1").read_text(encoding="utf-8")
+    start = text.index("        $picked = Join-Path $appDataDir")
+    end = text.index('        Write-Host "[OK] Personal data deleted."', start)
+    part = tmp_path / "part.ps1"
+    part.write_text(f"$appDataDir = '{data}'\n" + text[start:end], encoding="utf-8")
+    subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(part)], check=True, timeout=120
+    )
+    assert a.read_text() == "a" and b.read_text() == "b" and not (data / "config.json").exists()
+    assert data.exists() is saved
+    if saved:
+        assert (stage / "drawing.3mf").read_text() == "saved there"
 
 
 # ------------------------------------------------- 8, 9, 10: files Adobe projects use

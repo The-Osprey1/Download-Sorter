@@ -245,17 +245,17 @@ def test_t3_int_09_batch_checklist_untick_partial_consumption(
     clear_recent_file(data_dir=app_paths.data_dir)
 
 
-def test_t3_int_10_multifolder_batch_routes_to_staged_folder(
+def test_t3_int_10_multifolder_batch_selects_all(
     app_paths: Any, create_test_file: Any, fake_desktop: FakeWin32Desktop
 ) -> None:
-    """T3-INT-10 (F3 x F5): Multi-folder batch injection creates hardlinks in stage folder and selects all."""
+    """T3-INT-10 (F3 x F5): Multi-folder batch injection selects every file."""
     sub_docs = app_paths.downloads_dir / "Documents" / "PDF"
     sub_pics = app_paths.downloads_dir / "Pictures" / "PNG"
     f1 = create_test_file("invoice.pdf", folder=sub_docs)
     f2 = create_test_file("receipt.png", folder=sub_pics)
 
     dlg = fake_desktop.create_dialog()
-    res = inject_files_into_dialog(dlg, [f1, f2], downloads_root=app_paths.downloads_dir)
+    res = inject_files_into_dialog(dlg, [f1, f2], data_dir=app_paths.data_dir)
 
     assert res.ok is True
     assert res.mode == "multi"

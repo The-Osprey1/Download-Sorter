@@ -53,8 +53,8 @@ from download_sorter.fs_ops import (
     undo_batch,
     undo_move,
 )
-from download_sorter import adobe_projects, move_plan, other_places, slicer_sync
-from download_sorter.paths import AppPaths
+from download_sorter import adobe_projects, move_plan, other_places, quick_switcher, slicer_sync
+from download_sorter.paths import AppPaths, default_downloads_dir
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, read_zone_url
 
 
@@ -180,6 +180,9 @@ _BUSY_RETRY_MAX_BASE_SECONDS = 5.0
 LOOP_ERROR_PAUSE_SECONDS = 5.0
 LOOP_ERROR_PAUSE_MAX_SECONDS = 300.0
 
+# How often to clear out what the Open window pop-up no longer needs.
+STAGE_CHECK_SECONDS = 3600.0
+
 # How often a waiting .3mf is looked at again: when its days run out, but at least
 # every hour (a setting may change, or the PC may sleep). Once they have run out and
 # only an open slicer keeps it, every few minutes.
@@ -216,6 +219,7 @@ class SorterService:
         # path -> (failed attempts, earliest next retry on self._clock, last error text)
         self._busy_backoff: dict[Path, tuple[int, float, str]] = {}
         self._clock: Callable[[], float] = time.monotonic
+        self._next_stage_check = 0.0
         self._observer: Observer | None = None
         self._folder_listeners: list[Callable[[str, bool], None]] = []
         self._folder_listeners_lock = threading.Lock()  # never _lock: the watcher thread takes it
@@ -2373,6 +2377,32 @@ class SorterService:
         with self._lock:
             return not self.config.tutorial_completed
 
+    def _clear_old_stage_folders(self) -> None:
+        """Take away what the Open window pop-up no longer needs, once an hour.
+
+        That is the .sorter_stage folder older versions left in Downloads, and the picks
+        in the app's own data folder. What was picked today has to wait a day.
+        """
+        if self._clock() < self._next_stage_check:
+            return
+        self._next_stage_check = self._clock() + STAGE_CHECK_SECONDS
+        try:
+            downloads = self.watch_roots()
+            if self.paths.downloads_dir is None:
+                # Older versions used Windows' own Downloads, also when another folder is watched.
+                downloads.append(default_downloads_dir())
+            folders = [r / quick_switcher.OLD_STAGE_DIR_NAME for r in downloads]
+            folders.append(quick_switcher.stage_root(self.paths.data_dir))
+            folders = [f for f in folders if f.is_dir()]
+            if not folders:
+                return
+            # A project that took its clips from there still needs them there.
+            self.refresh_project_uses(before_move=True)
+            for folder in folders:
+                quick_switcher.clear_old_stages(folder, keep=lambda p: bool(self.project_using(p)))
+        except Exception:  # noqa: BLE001 - tidying up must never stop sorting
+            logging.exception("Could not clear old Open window files")
+
     def _run_loop(self) -> None:
         swept_existing = False
         failures = 0
@@ -2391,6 +2421,7 @@ class SorterService:
                 if slicer_sync.has_pending():
                     # Paths moved while a slicer was open are written once it closes.
                     slicer_sync.flush()
+                self._clear_old_stage_folders()
                 if self.paused or self._first_run_pending():
                     continue
                 queued = self._take_due_paths()

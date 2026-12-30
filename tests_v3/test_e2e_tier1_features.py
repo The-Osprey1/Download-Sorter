@@ -35,10 +35,8 @@ from download_sorter.quick_switcher import (
     inject_file_into_dialog,
     inject_files_into_dialog,
     is_file_dialog,
-    plan_injection,
-    prune_stages,
     record_recent_file,
-    stage_batch,
+    stage_root,
 )
 
 from download_sorter.ui.quick_switcher_pill import QuickSwitcherPill
@@ -253,27 +251,20 @@ def test_t1_f3_03_multifile_same_folder_injection_quoted_names(
     assert len(res.injected) == 3
 
 
-def test_t1_f3_04_multifile_cross_folder_staging_hardlinks(
-    app_paths: Any, create_test_file: Any
+def test_t1_f3_04_multifile_cross_folder_types_full_locations(
+    app_paths: Any, create_test_file: Any, fake_desktop: FakeWin32Desktop
 ) -> None:
-    """T1-F3-04: Verify multi-file cross-folder batch staging creates hardlinks in hidden folder."""
-    sub_a = app_paths.downloads_dir / "Folder_A"
-    sub_b = app_paths.downloads_dir / "Folder_B"
-    f1 = create_test_file("doc1.pdf", folder=sub_a)
-    f2 = create_test_file("doc2.pdf", folder=sub_b)
+    """T1-F3-04: Files from several folders go in by full location, and no folder is made for them."""
+    f1 = create_test_file("doc1.pdf", folder=app_paths.downloads_dir / "Folder_A")
+    f2 = create_test_file("doc2.pdf", folder=app_paths.downloads_dir / "Folder_B")
+    dlg = fake_desktop.create_dialog()
 
-    plan = plan_injection([f1, f2], downloads_root=app_paths.downloads_dir)
-    assert plan.kind == "staged"
-
-    stage_dir, staged = stage_batch([f1, f2], "batch-test", downloads_root=app_paths.downloads_dir)
-    assert stage_dir.is_dir()
-    assert len(staged) == 2
-    assert all(p.exists() for p in staged)
-
-    # Prune stages should not delete young stages
-    pruned = prune_stages(downloads_root=app_paths.downloads_dir, max_age_hours=24.0)
-    assert pruned == 0
-    assert stage_dir.is_dir()
+    res = inject_files_into_dialog(dlg, [f1, f2], data_dir=app_paths.data_dir)
+    assert res.ok and res.mode == "multi"
+    typed = [m[2] for m in fake_desktop.get_edit_control(dlg).messages if m[0] == 0x000C]
+    assert typed == [f'"{f1.resolve()}" "{f2.resolve()}"']
+    assert sorted(p.name for p in app_paths.downloads_dir.iterdir()) == ["Folder_A", "Folder_B"]
+    assert not stage_root(app_paths.data_dir).exists()
 
 
 def test_t1_f3_05_uipi_elevation_check_blocked_detection(

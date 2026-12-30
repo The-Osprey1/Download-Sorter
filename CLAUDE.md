@@ -42,6 +42,7 @@ Download Sorter is a Windows local-first, single-process PySide6 desktop app (`D
 - Kept fast on purpose (`test_trim_speed.py`): a Tidy or Undo writes the recent files list once (`record_recent_files`, `consume_items`), nothing filters every event in the app, `FoldersTab.scan_disk` routes waiting files on its worker and `_route_all` reuses them while the settings are the same, and the folder tree is rebuilt only when the folders changed.
 - `DownloadSorter.spec` leaves out Qt parts the app never loads (`_EXCLUDED_BINARIES`, translations). Using QML, OpenGL or PDF pages means taking them off that list.
 - `tests_v3/`: Full pytest suite. `conftest.py` patches legacy starter packs via an `autouse` fixture unless a test is marked `@pytest.mark.shipped_defaults`.
+- Open window pop-up: files from several folders are typed in as full quoted paths (`quick_switcher.inject_files_into_dialog`), which the newer Open window (`IFileOpenDialog`: Chrome, Edge, most programs) takes (tried on real Windows, Dec 2026). `GetOpenFileName` windows refuse that, so only those get hard links in `<data dir>\Open window files` (`stage_batch`), cleared after a day. Nothing is ever made in Downloads; `SorterService._clear_old_stage_folders` removes the `.sorter_stage` older versions left.
 - `about.py`, `src/download_sorter/about.py`, `installer.iss`, `pyproject.toml`, and `CHANGELOG.md` must stay in version parity (`verify_release.py` enforces this).
 
 ## Commands (Windows PowerShell 5.1 — use `;` not `&&`)
@@ -55,7 +56,7 @@ Download Sorter is a Windows local-first, single-process PySide6 desktop app (`D
 ```
 
 ## Critical Rules & Qt6/Windows Invariants
-- **Never delete a user's file**; moves are recorded in SQLite first and remain undoable. Cleanup may only remove what the app can prove it made: `.staging` folders whose names match `db.is_own_staging_dir`, files stamped or listed by the app (`.sorter_stage`), and files in setup's `installed-files.txt`. Tests: `test_outside_audit_fixes.py`.
+- **Never delete a user's file**; moves are recorded in SQLite first and remain undoable. Cleanup may only remove what the app can prove it made: `.staging` folders whose names match `db.is_own_staging_dir`, files the app put in a pop-up folder (`quick_switcher.clear_old_stages`: hard links, or copies unchanged since), and files in setup's `installed-files.txt`. Tests: `test_outside_audit_fixes.py`.
 - **Commands to the running app:** `ipc.send_ipc_command` returns None only when the app isn't running. A caller that would do the work itself then must pass `if_silent`, or a slow app and the caller both do it.
 - **Settings changed later stay changed:** saving or undoing a folder edit goes through `config.keep_newer_settings`; a request from Claude is worked out again on approval (`claude_requests.refreshed`).
 - **Keep disk/network work off the Qt main thread** (see `ui/workers.py`). The only network request is the once-a-day update check in `update_check.py`.

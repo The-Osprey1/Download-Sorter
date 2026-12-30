@@ -5,7 +5,6 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import json
-import os
 from pathlib import Path
 import sys
 import threading
@@ -35,9 +34,7 @@ from download_sorter.quick_switcher import (
     inject_files_into_dialog,
     is_file_dialog,
     plan_injection,
-    prune_stages,
     record_recent_file,
-    stage_batch,
     window_is_elevated,
 )
 from tests_v3.mock_win32 import FakeWin32Desktop
@@ -241,30 +238,17 @@ def test_build_dropfiles_payload(tmp_path: Path) -> None:
     assert "part_beta.stl".encode("utf-16-le") in payload
 
 
-def test_batch_staging_and_pruning(tmp_path: Path) -> None:
-    d1 = tmp_path / "Folder1"
-    d2 = tmp_path / "Folder2"
-    d1.mkdir()
-    d2.mkdir()
-    f1 = d1 / "file1.stl"
-    f2 = d2 / "file2.stl"
-    f1.write_text("stl1", encoding="utf-8")
-    f2.write_text("stl2", encoding="utf-8")
+def test_files_from_several_folders_need_no_folder(tmp_path: Path) -> None:
+    f1, f2 = tmp_path / "Folder1" / "file1.stl", tmp_path / "Folder2" / "file2.stl"
+    for f in (f1, f2):
+        f.parent.mkdir()
+        f.write_text(f.name, encoding="utf-8")
+    before = sorted(tmp_path.rglob("*"))
 
-    plan = plan_injection([f1, f2], downloads_root=tmp_path)
-    assert plan.kind == "staged"
-    assert len(plan.names) == 2
-
-    stage_dir, staged = stage_batch(plan.paths, "batch_test_stage", tmp_path)
-    assert stage_dir.exists()
-    assert len(staged) == 2
-
-    # Prune stages older than 1 hour
-    old_mtime = time.time() - 7200.0
-    os.utime(stage_dir, (old_mtime, old_mtime))
-    removed = prune_stages(downloads_root=tmp_path, max_age_hours=1.0)
-    assert removed >= 1
-    assert not stage_dir.exists()
+    plan = plan_injection([f1, f2])
+    assert plan.kind == "many_folders" and plan.folder is None
+    assert plan.names == [str(f1.resolve()), str(f2.resolve())]
+    assert sorted(tmp_path.rglob("*")) == before
 
 
 # ---------------------------------------------------------------------------
