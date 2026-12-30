@@ -81,7 +81,19 @@ if (Test-Path $appDataDir) {
 
     if ($shouldPurge) {
         Write-Host "[*] Removing personal data at $appDataDir..." -ForegroundColor Yellow
-        Remove-Item -Path $appDataDir -Recurse -Force -ErrorAction SilentlyContinue
+        # Older programs open several picked files from "Open window files", and may have
+        # saved work there. A second name of a file kept elsewhere is a hard link; anything
+        # else could be the only copy, so then that folder stays.
+        $picked = Join-Path $appDataDir "Open window files"
+        $saved = @(Get-ChildItem -LiteralPath $picked -Directory -Force -ErrorAction SilentlyContinue |
+            Get-ChildItem -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LinkType -ne "HardLink" })
+        if ($saved.Count -gt 0) {
+            Get-ChildItem -LiteralPath $appDataDir -Force | Where-Object { $_.Name -ne "Open window files" } |
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Host "[INFO] Kept $picked because files were saved there." -ForegroundColor Yellow
+        } else {
+            Remove-Item -Path $appDataDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
         Write-Host "[OK] Personal data deleted." -ForegroundColor Green
     } else {
         Write-Host "[INFO] Preserved personal data at $appDataDir." -ForegroundColor Gray

@@ -881,7 +881,7 @@ class QuickSwitcherPill:
         result = inject_files_into_dialog(
             self.dialog_hwnd,
             paths,
-            batch_id=self.batch_id,
+            data_dir=self.data_dir,
         )
         if result.ok:
             label = f"✓ {len(result.injected)} injected" if result.mode == "multi" else "✓ Latest only"

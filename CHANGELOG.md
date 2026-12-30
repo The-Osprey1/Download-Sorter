@@ -24,7 +24,7 @@ The version anyone can install and understand without help.
 
 ### Fixed
 - **Sixteen fixes from an independent audit, seven of them about never losing a file.** Two could happen in everyday use, also in 4.4.0:
-  - Picking two files with the same name from different folders in the Open window pop-up could write one over the other. Each now gets its own name there, and work a program saves in that hidden folder is never cleared away.
+  - Picking two files with the same name from different folders in the Open window pop-up could write one over the other. Both now go in, and neither file is touched.
   - When a drive filled up during a move to it, a cut-off copy could take the original's place. Now the partial copy is removed and the original stays.
   - A file saved again while it was moving to another drive keeps its newest version.
   - A `.staging` folder of your own is never touched, only the ones the app made.
@@ -38,6 +38,8 @@ The version anyone can install and understand without help.
   - After Keep Both on a duplicate, Undo still works.
   - The pop-up says so when Windows refuses the clipboard, instead of "Copied".
   - "Check now" says when it could not reach GitHub, instead of "You're on the latest version".
+
+- **No more `.sorter_stage` folder in Downloads.** Picking files from different folders in the Open window pop-up made a hidden folder there and never took it away. Chrome, Edge and most programs now get the files straight from where they are, also from two drives, and nothing is made for it. Some programs use an older Open window that takes files from one folder only: for those, the app gathers them in its own settings folder and clears that after a day. The folder an earlier version left goes away by itself within about a day. If you or a program saved something in it, or a Premiere Pro or After Effects project uses a file there, it stays.
 
 - **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.
 

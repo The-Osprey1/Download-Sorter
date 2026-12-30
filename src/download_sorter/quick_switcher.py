@@ -71,7 +71,13 @@ from download_sorter.paths import AppPaths, default_downloads_dir
 # ---------------------------------------------------------------------------
 
 STATE_NAME = "recent_files.json"
-STAGE_DIR_NAME = ".sorter_stage"
+# Older Open windows take several files from one folder only. For those, the picked files get
+# a second name in here, inside the app's own data folder. Versions before 5.0.0 did it for
+# every window, in a hidden folder in Downloads that is only ever cleared away now.
+STAGE_DIR_NAME = "Open window files"
+OLD_STAGE_DIR_NAME = ".sorter_stage"
+STAGE_COPY_LIMIT_MB = 200.0  # on another drive a second name isn't possible: copy up to this much
+STAGE_KEEP_HOURS = 24.0
 
 THREE_D_EXTENSIONS: tuple[str, ...] = (".3mf", ".stl", ".step", ".stp", ".f3d", ".f3z")
 THREE_D_MAX_AGE_SEC: float = 12 * 3600.0  # 12 hours for CAD / 3D printing workflows
@@ -657,12 +663,10 @@ def blocked_by_uipi(hwnd: int) -> bool:
 
 @dataclass
 class InjectionPlan:
-    kind: str  # "single" | "same_folder" | "staged" | "drag_only"
+    kind: str  # "single" | "same_folder" | "many_folders" | "nothing"
     paths: list[Path]
     folder: Path | None = None
     names: list[str] = field(default_factory=list)
-    stage_dir: Path | None = None
-    message: str = ""
 
 
 @dataclass
@@ -688,31 +692,10 @@ def total_size_mb(paths: Iterable[Path]) -> float:
     return total / (1024 * 1024)
 
 
-def make_hidden(path: Path) -> None:
-    if sys.platform == "win32":
-        try:
-            ctypes.windll.kernel32.SetFileAttributesW(str(path), 0x02)  # FILE_ATTRIBUTE_HIDDEN
-        except Exception:
-            pass
-
-
-def same_volume(a: Path, b: Path) -> bool:
-    try:
-        return Path(a).resolve().drive.upper() == Path(b).resolve().drive.upper()
-    except Exception:
-        return True
-
-
-def plan_injection(
-    paths: Iterable[str | Path],
-    *,
-    downloads_root: str | Path | None = None,
-    settings: dict[str, Any] | None = None,
-) -> InjectionPlan:
-    cfg = settings or {}
+def plan_injection(paths: Iterable[str | Path]) -> InjectionPlan:
     resolved = [Path(p).resolve() for p in paths if Path(p).exists()]
     if not resolved:
-        return InjectionPlan("drag_only", [], message="Nothing to inject")
+        return InjectionPlan("nothing", [])
     if len(resolved) == 1:
         return InjectionPlan("single", resolved, folder=resolved[0].parent, names=[resolved[0].name])
     folders = {p.parent for p in resolved}
@@ -720,12 +703,7 @@ def plan_injection(
         folder = next(iter(folders))
         return InjectionPlan("same_folder", resolved, folder=folder, names=[p.name for p in resolved])
 
-    root = Path(downloads_root).resolve() if downloads_root else default_downloads_dir()
-    same_vol = all(same_volume(p, root) for p in resolved)
-    small = total_size_mb(resolved) < float(cfg.get("stage_copy_limit_mb", 200.0))
-    if same_vol or small:
-        return InjectionPlan("staged", resolved, folder=root / STAGE_DIR_NAME, names=[p.name for p in resolved])
-    return InjectionPlan("drag_only", resolved, message=TOO_MANY_WARNING)
+    return InjectionPlan("many_folders", resolved, names=[str(p) for p in resolved])
 
 
 def _stage_name(name: str, taken: set[str]) -> str:
@@ -754,49 +732,48 @@ def _stamps_file(stage: Path) -> Path:
     return stage.with_name(stage.name + ".json")
 
 
-def stage_batch(
-    paths: Iterable[str | Path],
-    batch_id: str,
-    downloads_root: str | Path | None = None,
-    settings: dict[str, Any] | None = None,
-) -> tuple[Path, list[Path]]:
-    """Hardlink (or copy under size limit) files into one new hidden folder.
+def stage_root(data_dir: Path | str | None = None) -> Path:
+    return resolve_state_file(data_dir).parent / STAGE_DIR_NAME
+
+
+def stage_batch(paths: Iterable[str | Path], data_dir: Path | str | None = None) -> tuple[Path, list[Path]]:
+    """Give files from several folders a second name (or a copy) in one new folder.
 
     The folder is never used twice and files with the same name get a number, so
     nothing here ever lands on a file that is already there.
     """
-    cfg = settings or {}
-    root = Path(downloads_root).resolve() if downloads_root else default_downloads_dir()
-    stage = root / STAGE_DIR_NAME / f"{batch_id or 'batch'}-{uuid.uuid4().hex[:8]}"
+    sources = [Path(p).resolve() for p in paths]
+    stage = stage_root(data_dir) / uuid.uuid4().hex
     stage.mkdir(parents=True)
-    make_hidden(stage.parent)
 
     staged: list[Path] = []
     taken: set[str] = set()
-    copy_limit_mb = float(cfg.get("stage_copy_limit_mb", 200.0))
-
-    for src in (Path(p).resolve() for p in paths):
-        dest = stage / _stage_name(src.name, taken)
-        try:
-            if sys.platform == "win32":
-                os.link(src, dest)
-            else:
-                dest.symlink_to(src)
-        except OSError:
-            if total_size_mb([src]) >= copy_limit_mb:
-                raise
-            _copy_to_new(src, dest)
-        staged.append(dest)
-    # What was put here, so clearing it out later can tell a file saved here since.
-    stamps = {p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in staged}
+    copied_mb = 0.0
     try:
-        _stamps_file(stage).write_text(json.dumps(stamps), encoding="utf-8")
-    except OSError:
-        logging.debug("Could not note what is in %s", stage, exc_info=True)
+        for src in sources:
+            dest = stage / _stage_name(src.name, taken)
+            try:
+                if sys.platform == "win32":
+                    os.link(src, dest)
+                else:
+                    dest.symlink_to(src)
+            except OSError:
+                copied_mb += total_size_mb([src])
+                if copied_mb >= STAGE_COPY_LIMIT_MB:
+                    raise
+                _copy_to_new(src, dest)
+            staged.append(dest)
+    finally:
+        # What was put here, so clearing it out later can tell a file saved here since.
+        try:
+            stamps = {p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in staged}
+            _stamps_file(stage).write_text(json.dumps(stamps), encoding="utf-8")
+        except OSError:
+            logging.debug("Could not note what is in %s", stage, exc_info=True)
     return stage, staged
 
 
-def _clear_stage(stage: Path) -> bool:
+def _clear_stage(stage: Path, keep: Callable[[Path], bool]) -> bool:
     """Take an old stage folder away. Returns False when something in it has to stay.
 
     Programs remember the last folder they opened from, so a person can save work here
@@ -810,6 +787,8 @@ def _clear_stage(stage: Path) -> bool:
     if not isinstance(stamps, dict):
         stamps = {}
     for entry in list(stage.iterdir()):
+        if keep(entry):
+            continue
         if entry.is_symlink():
             entry.unlink()
             continue
@@ -819,27 +798,38 @@ def _clear_stage(stage: Path) -> bool:
         if st.st_nlink > 1 or stamps.get(entry.name) == [st.st_size, st.st_mtime_ns]:
             entry.unlink()
     if any(stage.iterdir()):
-        logging.info("Kept %s: files in it were saved or changed there", stage)
+        logging.info("Kept %s: files in it were saved, changed or used there", stage)
         return False
     stage.rmdir()
     _stamps_file(stage).unlink(missing_ok=True)
     return True
 
 
-def prune_stages(downloads_root: str | Path | None = None, max_age_hours: float = 24.0) -> int:
-    """Clear stage folders older than max_age_hours. Never deletes a file saved in one."""
-    root = (Path(downloads_root).resolve() if downloads_root else default_downloads_dir()) / STAGE_DIR_NAME
-    removed = 0
-    if not root.is_dir():
-        return 0
+def clear_old_stages(
+    root: Path,
+    max_age_hours: float = STAGE_KEEP_HOURS,
+    keep: Callable[[Path], bool] = lambda _path: False,
+) -> bool:
+    """Take away what earlier picks left in ``root``, and ``root`` itself once it is empty.
+
+    Returns True once it is gone. What was put there less than ``max_age_hours`` ago waits,
+    because a program may still be reading it. A file saved there, or one ``keep`` asks
+    for, always stays, and so does the folder around it.
+    """
+    if not root.is_dir() or root.is_symlink():
+        return not root.exists()
     cutoff = time.time() - max_age_hours * 3600.0
-    for child in root.iterdir():
+    for child in list(root.iterdir()):
         try:
-            if child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff and _clear_stage(child):
-                removed += 1
+            if child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff:
+                _clear_stage(child, keep)
         except OSError:
-            continue
-    return removed
+            logging.debug("Could not clear %s yet", child, exc_info=True)
+    try:
+        root.rmdir()  # refused by the system while anything at all is inside
+    except OSError:
+        return False
+    return True
 
 
 def wait_until(predicate: Callable[[], bool], timeout: float = 2.0, interval: float = 0.04) -> bool:
@@ -901,21 +891,21 @@ def dismiss_dialog(hwnd: int) -> None:
 
 
 def inject_files_into_dialog(
-    dialog_hwnd: int,
-    paths: Iterable[str | Path],
-    *,
-    batch_id: str | None = None,
-    downloads_root: str | Path | None = None,
-    settings: dict[str, Any] | None = None,
+    dialog_hwnd: int, paths: Iterable[str | Path], *, data_dir: Path | str | None = None
 ) -> InjectResult:
-    """Select several files in an Open dialog; degrades gracefully to single-file fallback."""
+    """Select several files in an Open dialog; degrades gracefully to single-file fallback.
+
+    Files from one folder go in by name, after the dialog has opened that folder. Files
+    from several folders, or drives, go in by their full locations. Browsers and most
+    programs take that; older Open windows refuse, and get them from one folder of
+    second names (``stage_batch``).
+    """
     if sys.platform != "win32" or isinstance(dialog_hwnd, bool) or not isinstance(dialog_hwnd, int) or dialog_hwnd <= 0 or dialog_hwnd > 0xFFFFFFFFFFFFFFFF:
         return InjectResult(False, "failed", "Dialog unavailable")
 
-    cfg = settings or {}
-    plan = plan_injection(paths, downloads_root=downloads_root, settings=cfg)
-    if plan.kind == "drag_only":
-        return InjectResult(False, "failed", plan.message or TOO_MANY_WARNING)
+    plan = plan_injection(paths)
+    if plan.kind == "nothing":
+        return InjectResult(False, "failed", "Nothing to inject")
     if blocked_by_uipi(dialog_hwnd):
         return InjectResult(False, "blocked", ADMIN_WARNING)
 
@@ -924,19 +914,8 @@ def inject_files_into_dialog(
         ok = inject_file_into_dialog(dialog_hwnd, latest)
         return InjectResult(ok, "single", "" if ok else "Dialog unavailable", [str(latest)] if ok else [])
 
-    folder, names, injected = plan.folder, plan.names, [str(p) for p in plan.paths]
-    if plan.kind == "staged":
-        try:
-            prune_stages(downloads_root, float(cfg.get("stage_prune_hours", 24.0)))
-            stage, staged = stage_batch(plan.paths, batch_id or uuid.uuid4().hex[:8], downloads_root, cfg)
-        except Exception as exc:
-            logging.debug("Batch staging failed: %s", exc)
-            ok = inject_file_into_dialog(dialog_hwnd, latest)
-            return InjectResult(ok, "fallback-latest", TOO_MANY_WARNING, [str(latest)] if ok else [])
-        folder, names = stage, [p.name for p in staged]
-
     edit = find_dialog_edit_control(dialog_hwnd)
-    if not edit or folder is None:
+    if not edit:
         return InjectResult(False, "failed", "Dialog unavailable")
 
     user32 = ctypes.windll.user32
@@ -956,30 +935,50 @@ def inject_files_into_dialog(
         user32.PostMessageW(e_h, WM_KEYUP, VK_RETURN, 0)
         user32.PostMessageW(d_h, WM_COMMAND, IDOK, 0)
 
-    # 1. Navigate to folder
-    user32.SendMessageW(edit, WM_SETTEXT, 0, str(folder))
-    _press_enter(dialog_hwnd, edit)
-    navigated = wait_until(lambda: _get_text(edit).strip() != str(folder), timeout=2.0)
-    if not navigated:
+    def _open_folder(folder: Path) -> bool:
+        user32.SendMessageW(edit, WM_SETTEXT, 0, str(folder))
+        _press_enter(dialog_hwnd, edit)
+        if wait_until(lambda: _get_text(edit).strip() != str(folder), timeout=2.0):
+            return True
         user32.SendMessageW(edit, WM_SETTEXT, 0, "")
-        ok = inject_file_into_dialog(dialog_hwnd, latest)
-        return InjectResult(ok, "fallback-latest", "Could not open folder — injected latest", [str(latest)] if ok else [])
+        return False
 
-    # 2. Enter quoted names
-    user32.SendMessageW(edit, WM_SETTEXT, 0, quote_names(names))
-    _press_enter(dialog_hwnd, edit)
-    popup = find_owned_error_dialog(dialog_hwnd, wait=0.5)
-    if popup:
-        dismiss_dialog(popup)
+    def _enter_names(names: list[str]) -> bool:
+        user32.SendMessageW(edit, WM_SETTEXT, 0, quote_names(names))
+        _press_enter(dialog_hwnd, edit)
+        popup = find_owned_error_dialog(dialog_hwnd, wait=0.5)
+        if not popup:
+            return True
         user32.SendMessageW(edit, WM_SETTEXT, 0, "")
-        ok = inject_file_into_dialog(dialog_hwnd, latest)
-        return InjectResult(
-            ok,
-            "fallback-latest",
-            "This dialog takes one file — injected latest. Drag the pill for all.",
-            [str(latest)] if ok else [],
-        )
+        # Enter and the Open button each get an answer, so an older dialog complains twice.
+        # A message left standing would be taken for a refusal of the next try.
+        for _ in range(4):
+            dismiss_dialog(popup)
+            popup = find_owned_error_dialog(dialog_hwnd, wait=0.3)
+            if not popup:
+                break
+        user32.SendMessageW(edit, WM_SETTEXT, 0, "")
+        return False
 
+    def _latest_only(message: str) -> InjectResult:
+        ok = inject_file_into_dialog(dialog_hwnd, latest)
+        return InjectResult(ok, "fallback-latest", message, [str(latest)] if ok else [])
+
+    folder, names = plan.folder, plan.names
+    injected = [str(p) for p in plan.paths]
+    if folder is None:
+        if _enter_names(names):
+            return InjectResult(True, "multi", "", injected)
+        try:
+            folder, staged = stage_batch(plan.paths, data_dir)
+        except OSError as exc:
+            logging.debug("Could not gather the picked files: %s", exc)
+            return _latest_only(TOO_MANY_WARNING)
+        names = [p.name for p in staged]
+    if not _open_folder(folder):
+        return _latest_only("Could not open folder — injected latest")
+    if not _enter_names(names):
+        return _latest_only("This dialog takes one file — injected latest. Drag the pill for all.")
     return InjectResult(True, "multi", "", injected)
 
 
