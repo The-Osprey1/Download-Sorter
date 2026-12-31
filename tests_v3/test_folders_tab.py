@@ -399,23 +399,25 @@ def test_use_existing_folders_adds_the_ticked_folders_without_moving_files(app_p
         svc.stop(timeout=1.0)
 
 
-def test_folder_page_shows_recent_sorts_when_nothing_is_waiting(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
+def test_folder_page_lists_recent_sorts_and_says_what_is_waiting(app_paths: AppPaths, v3_qapp) -> None:  # noqa: ANN001
     import time
+
+    from download_sorter.ui.folders.page_parts import RecentFile
 
     win, svc = _window(app_paths, v3_qapp)
     tab = win.folders_tab
     try:
-        tab._recent = {"documents": ["Lease_2026.pdf"]}
+        tab._recent = {"documents": [RecentFile("Lease_2026.pdf", "x", "Documents\\PDF")]}
         tab.select_path("Documents")
         v3_qapp.processEvents()
         page = tab.page_folder
-        assert page.land_title.text() == "Recently sorted here"
-        assert not page.tiles_host.isHidden() and page.land_empty.isHidden()
+        assert page.recent.shown_names() == ["Lease_2026.pdf"] and page.recent.empty.isHidden()
+        assert page.waiting.isHidden()
 
         tab._recent = {}
         page.refresh_preview()
-        assert page.land_title.text() == "Recently sorted here"
-        assert "as soon as they finish" in page.land_empty.text()
+        assert page.recent.shown_names() == []
+        assert "as soon as they finish" in page.recent.empty.text() and not page.recent.empty.isHidden()
 
         (app_paths.downloads_dir / "Bill_2026.pdf").write_bytes(b"x")
         tab.scan_disk()
@@ -423,7 +425,9 @@ def test_folder_page_shows_recent_sorts_when_nothing_is_waiting(app_paths: AppPa
         while time.monotonic() < deadline and not tab.preview_for("Documents")[0]:
             v3_qapp.processEvents()
         page.refresh_preview()
-        assert page.land_title.text().startswith("Waiting in Downloads to go here")
+        assert not page.waiting.isHidden()
+        assert page.waiting.title.text() == "1 file in Downloads belongs here"
+        assert page.waiting.names.full == "Bill_2026.pdf" and page.waiting.button.text() == "Move it in"
     finally:
         win.close()
         svc.stop(timeout=1.0)
@@ -432,11 +436,13 @@ def test_folder_page_shows_recent_sorts_when_nothing_is_waiting(app_paths: AppPa
 def test_a_type_folder_whose_files_went_into_its_folders_inside_is_not_called_empty(
     app_paths: AppPaths, v3_qapp  # noqa: ANN001
 ) -> None:
-    from download_sorter.ui.folders.folders_tab import _folder_summary
+    from download_sorter.ui.folders.page_parts import folder_summary
 
-    assert _folder_summary(0, 0, False) == "Empty for now"
-    assert _folder_summary(0, 0, False, below=2) == "2 files in folders inside"
-    assert _folder_summary(3, 0, False, below=1) == "3 files inside  ·  1 more in folders inside"
+    assert folder_summary(0) == "Empty for now"
+    assert folder_summary(0, below=1833, folders=5) == "1,833 files in 5 folders"
+    assert folder_summary(3, below=1, folders=1) == "3 files here and 1 more in 1 folder"
+    assert folder_summary(1) == "1 file"
+    assert folder_summary(0, missing=True) == "Not in Downloads yet"
 
     cfg = Config.with_starter_defaults()
     cfg.tutorial_completed = True

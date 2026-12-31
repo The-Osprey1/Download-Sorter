@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Folder and project pages are easier to read and do more.** Recently sorted files fill the page, each with its type, the folder it went to and when. Point at one to show it in its folder or move it somewhere else, or press Show more to see older ones. What goes here and the folders inside, with how many files each holds, sit in a panel on the right, or above and below the list in a narrow window. Show in File Explorer is a button at the top, and everything that was under More options is in the button with three dots next to it. A file that has since been moved or deleted is no longer listed.
+
 ## [5.0.0] - 2026-12-29
 
 The version anyone can install and understand without help.

@@ -73,16 +73,16 @@ def test_the_folder_sentence_is_plain_words_with_a_change_link() -> None:
     assert empty.startswith("Only files you put here yourself.") and 'href="start"' in empty
 
 
-def test_folders_inside_are_folder_icons_and_the_list_is_only_folders(window, v3_qapp) -> None:  # noqa: ANN001
-    from PySide6.QtWidgets import QToolButton
+def test_the_page_lists_folders_inside_and_the_list_is_only_folders(window, v3_qapp) -> None:  # noqa: ANN001
+    from PySide6.QtWidgets import QPushButton
 
     tab = window.folders_tab
     assert tab.apply(lambda cfg: fd.add_folder(cfg, "School"))
     assert tab.apply(lambda cfg: fd.add_folder(cfg, "Math", "School"))
     tab.select_path("School")
     v3_qapp.processEvents()
-    tiles = [t for t in tab.page_folder.sub_host.findChildren(QToolButton) if t.objectName() == "SubTile"]
-    assert [t.accessibleName() for t in tiles] == ["Math"]
+    rows = [b for b in tab.page_folder.inside.host.findChildren(QPushButton) if b.objectName() == "PanelRow"]
+    assert [b.accessibleName() for b in rows] == ["Math"]
     # No "Handled for you" box: the list holds only folders.
     assert not hasattr(tab, "btn_handled") and not hasattr(tab, "handled_box")
 
