@@ -86,6 +86,14 @@ SKINS: tuple[Skin, ...] = (
         "Every magician knows the magic word. Type it in the tester.",
         "A tall purple wizard hat with a gold star, and his reading glasses.",
     ),
+    Skin(
+        "ra",
+        "Sorty Ra",
+        "ra",
+        "Type praise the sun in the tester",
+        "Greet the sun god of Egypt in the tester.",
+        "A red sun disk with a gold cobra, a striped headcloth, dark eye lines and a wide gold collar.",
+    ),
 )
 
 SKIN_IDS: tuple[str, ...] = tuple(s.id for s in SKINS)
@@ -105,6 +113,8 @@ _TESTER_WORDS = {
     "senpai": "senpai",
     "let it snow": "snow",
     "abracadabra": "wizard",
+    "praise the sun": "ra",
+    "hail ra": "ra",
     "sorty": "party",
     "party": "party",
 }

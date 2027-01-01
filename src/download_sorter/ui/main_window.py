@@ -3012,12 +3012,13 @@ class MainWindow(QMainWindow):
         "rocket": "Secret found! Sorty went to space and came back.",
         "snow": "Secret found! Let it snow. Sorty built a snowman out of files.",
         "wizard": "Secret found! Abracadabra. Sorty sorted a file by magic.",
+        "ra": "Secret found! Sorty Ra raised the sun over a pyramid of files.",
         STAR_EGG: "Secret found! Sorty went into orbit. Space theme unlocked.",
     }
 
     def play_sorty_egg(self, scene: str) -> None:
-        """Easter eggs: "benchy", "senpai", "snow" ("let it snow") and "wizard" ("abracadabra"),
-        typed in the tester; "flip" (the arrow-key code); "owl" (clicking Sorty late at night);
+        """Easter eggs: "benchy", "senpai", "snow" ("let it snow"), "wizard" ("abracadabra") and
+        "ra" ("praise the sun"), typed in the tester; "flip" (the arrow-key code); "owl" (clicking Sorty late at night);
         "rocket" (holding Sorty down); and "star" (the star beside Space Cadet, which plays
         the "orbit" scene and unlocks the Space theme). "party" ("sorty" typed in the
         tester, or five quick clicks on Sorty) is the crown-and-confetti party."""
