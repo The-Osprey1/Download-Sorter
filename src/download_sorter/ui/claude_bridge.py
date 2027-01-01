@@ -10,7 +10,8 @@ an approval card, and only run when the person presses Approve:
   that screen's Undo, and any loose files that now belong somewhere are shown
   in the usual move preview before they move.
 
-The helper asks ``claude_status`` for the answer and may ask ``claude_undo``.
+The helper asks ``claude_status`` for the answer and may ask ``claude_undo``, which
+shows a card of its own: an undo moves files and changes settings too.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from download_sorter.claude_requests import (
     CLAUDE_BATCH_PREFIX,
     KIND_FOLDERS,
     KIND_MOVES,
+    KIND_UNDO,
     CardLine,
     ClaudeRequest,
     RequestError,
@@ -91,7 +93,8 @@ class ClaudeApprovalDialog(QDialog):
         self.title = _label(req.headline, "ClaudeTitle", self)
         lay.addWidget(self.title)
         if req.note:
-            lay.addWidget(_label(f"Claude says: {req.note}", "ClaudeSub", self))
+            said = req.note if req.kind == KIND_UNDO else f"Claude says: {req.note}"
+            lay.addWidget(_label(said, "ClaudeSub", self))
 
         box = QFrame(self)
         box.setObjectName("ClaudeList")
@@ -133,6 +136,8 @@ class ClaudeApprovalDialog(QDialog):
             )
         elif req.kind == KIND_FOLDERS:
             foot = "Only settings change now. If files then belong in a new place, you'll see them first."
+        elif req.kind == KIND_UNDO:
+            foot = "Changes you made since stay. Nothing is deleted or replaced."
         else:
             foot = "Nothing is deleted or replaced. You can undo this in Activity."
         lay.addWidget(_label(foot, "ClaudeFoot", self))
@@ -144,7 +149,7 @@ class ClaudeApprovalDialog(QDialog):
         buttons.addWidget(self.decline_btn)
         self.approve_btn = _quiet_button(req.approve_label, "Do exactly what is listed above", self, "Primary")
         self.approve_btn.clicked.connect(self.accept)
-        enabled = bool(req.change) or bool(req.plan and req.plan.moves)
+        enabled = req.kind == KIND_UNDO or bool(req.change) or bool(req.plan and req.plan.moves)
         self.approve_btn.setEnabled(enabled)
         buttons.addWidget(self.approve_btn)
         lay.addLayout(buttons)
@@ -159,6 +164,7 @@ class _Entry:
     result: dict[str, Any] = field(default_factory=dict)
     batch_id: str = ""
     op_id: str = ""
+    undoes: str = ""  # for a request to undo: the id of the request it takes back
     dialog: ClaudeApprovalDialog | None = None
     created: float = field(default_factory=time.time)
 
@@ -225,8 +231,8 @@ class ClaudeBridge(QObject):
         run_async(_work, _done, lambda msg: reply.resolve({"ok": False, "error": msg}), parent=self)
         return reply
 
-    def _show(self, req: ClaudeRequest) -> None:
-        entry = _Entry(req)
+    def _show(self, req: ClaudeRequest, undoes: str = "") -> None:
+        entry = _Entry(req, undoes=undoes)
         self.entries[req.request_id] = entry
         if self.on_show is not None:
             try:
@@ -265,6 +271,9 @@ class ClaudeBridge(QObject):
         entry.status = "running"
         entry.dialog = None
         req = entry.request
+        if req.kind == KIND_UNDO:
+            self._undo_approved(entry, tries)
+            return
         if req.kind == KIND_FOLDERS and req.change is not None:
             tab = getattr(self.window, "folders_tab", None)
             if tab is None:
@@ -326,43 +335,60 @@ class ClaudeBridge(QObject):
                     "message": "No request with that id since Download Sorter last started."}
         return {"ok": True, "request_id": request_id, "status": entry.status, **entry.result}
 
-    def undo(self, request_id: str) -> dict[str, Any] | DeferredReply:
-        entry = self.entries.get(str(request_id or ""))
-        if entry is None or entry.status != "done":
+    def undo(self, request_id: str) -> dict[str, Any]:
+        """Ask the person whether an approved request may be undone. Nothing changes before they agree."""
+        if not self.window.service.config.claude_connection_enabled:
+            return {"ok": False, "error": "The Claude connection is turned off in Settings."}
+        request_id = str(request_id or "")
+        entry = self.entries.get(request_id)
+        if entry is None or entry.status != "done" or entry.undoes:
             return {"ok": False, "error": "Only an approved request from this run of Download Sorter can be undone here. "
                     "The person can still use Undo in Activity."}
-        if entry.op_id:
-            tab = getattr(self.window, "folders_tab", None)
-            if tab is None:
-                return {"ok": False, "error": "The Folders screen is not ready."}
-            op = tab.operation(entry.op_id)
-            waiting = bool(op is not None and op.pending)
-            tab.undo_operation(entry.op_id)
-            entry.status = "undone"
-            if waiting:
-                return {"ok": True, "message": "Undo will run as soon as the files that are moving finish."}
-            return {"ok": True, "message": "Undone: the folder settings (and any files that moved with them) are back."}
-        if not entry.batch_id:
+        if not entry.op_id and not entry.batch_id:
             return {"ok": False, "error": "Nothing moved, so there is nothing to undo."}
-        reply = DeferredReply()
+        asked = next((rid for rid, e in self.entries.items() if e.undoes == request_id and e.status == "waiting"), "")
+        if asked:
+            return {"ok": True, "request_id": asked}
+        if sum(e.status == "waiting" for e in self.entries.values()) >= MAX_WAITING:
+            return {"ok": False, "error": "The person already has requests waiting. Check on those first."}
+        req = entry.request.to_undo(uuid.uuid4().hex[:10])
         db = self.window.service.db
-        batch_id = entry.batch_id
+        moves = [rec for b in self._batches_of(entry) for rec in db.get_batch_moves(b)]
+        uses = self.window.service.project_uses_in_undo(moves)
+        if uses:
+            req.lines.append(CardLine(title="Adobe projects use these files", why=uses_sentence(uses)))
+        self._show(req, undoes=request_id)
+        return {"ok": True, "request_id": req.request_id}
 
-        def _work() -> dict[str, Any]:
-            from download_sorter.fs_ops import undo_batch
+    def _batches_of(self, entry: _Entry) -> list[str]:
+        op = self.window.folders_tab.operation(entry.op_id) if entry.op_id else None
+        return [b for b in (op.batches if op is not None else [entry.batch_id]) if b]
 
-            return undo_batch(db, batch_id)
+    def _undo_approved(self, entry: _Entry, tries: int) -> None:
+        first = self.entries[entry.undoes]
+        if getattr(self.window, "_action_running", False):
+            if tries < 40:
+                QTimer.singleShot(750, lambda: self._approved(entry.request.request_id, tries + 1))
+            else:
+                self._fail(entry, "Another action kept running, so nothing was undone.")
+            return
 
-        def _done(res: Any) -> None:
-            entry.status = "undone"
-            res = res if isinstance(res, dict) else {}
-            try:
-                self.window.refresh_all()
-            finally:
-                reply.resolve({"ok": True, "message": "Undone.", **{k: v for k, v in res.items() if isinstance(v, (int, str))}})
+        def _done(res: dict[str, Any]) -> None:
+            if res.get("error"):
+                self._fail(entry, str(res["error"]))
+                return
+            first.status = "undone"
+            entry.status = "done"
+            restored, left = int(res.get("restored") or 0), len(res.get("remaining") or [])
+            entry.result = {"message": "Undone." if not left else "Undone, except for files that could not go back yet.",
+                            "restored": restored}
 
-        run_async(_work, _done, lambda msg: reply.resolve({"ok": False, "error": msg}), parent=self)
-        return reply
+        if first.op_id:
+            why = self.window.folders_tab.undo_operation(first.op_id, asked=True, on_finished=_done)
+            if why:
+                self._fail(entry, why)
+            return
+        self.window._undo_batches([first.batch_id], on_finished=_done)
 
 
 __all__ = ["ClaudeApprovalDialog", "ClaudeBridge", "MAX_WAITING"]

@@ -48,7 +48,7 @@ if ($killed -gt 0) {
 # 2. Remove scheduled task
 Write-Host "[*] Removing Windows Scheduled Task..." -ForegroundColor Yellow
 $startupUninstaller = Join-Path $root "uninstall_startup.ps1"
-if (Test-Path $startupUninstaller) {
+if (Test-Path -LiteralPath $startupUninstaller) {
     & powershell.exe -ExecutionPolicy Bypass -File $startupUninstaller | Out-Null
 } else {
     Unregister-ScheduledTask -TaskName "DownloadSorter" -Confirm:$false -ErrorAction SilentlyContinue
@@ -61,7 +61,7 @@ Write-Host "[OK] Startup entries removed." -ForegroundColor Green
 # 3. Remove context menus
 Write-Host "[*] Removing Explorer context menus..." -ForegroundColor Yellow
 $menuUninstaller = Join-Path $root "uninstall_context_menu.ps1"
-if (Test-Path $menuUninstaller) {
+if (Test-Path -LiteralPath $menuUninstaller) {
     & powershell.exe -ExecutionPolicy Bypass -File $menuUninstaller | Out-Null
 }
 Write-Host "[OK] Context menus removed from HKCU." -ForegroundColor Green
@@ -70,7 +70,7 @@ Write-Host "[OK] Context menus removed from HKCU." -ForegroundColor Green
 # Version 3 keeps its rules, settings and history in download-sorter-v3; a
 # download-sorter folder is left over from version 2.
 foreach ($appDataDir in @((Join-Path $env:LOCALAPPDATA "download-sorter-v3"), (Join-Path $env:LOCALAPPDATA "download-sorter"))) {
-if (Test-Path $appDataDir) {
+if (Test-Path -LiteralPath $appDataDir) {
     $shouldPurge = $false
     if ($PurgeUserData) {
         $shouldPurge = $true
@@ -87,14 +87,25 @@ if (Test-Path $appDataDir) {
         $picked = Join-Path $appDataDir "Open window files"
         $saved = @(Get-ChildItem -LiteralPath $picked -Directory -Force -ErrorAction SilentlyContinue |
             Get-ChildItem -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.LinkType -ne "HardLink" })
+        $stays = @()
         if ($saved.Count -gt 0) {
-            Get-ChildItem -LiteralPath $appDataDir -Force | Where-Object { $_.Name -ne "Open window files" } |
-                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            $stays += "Open window files"
             Write-Host "[INFO] Kept $picked because files were saved there." -ForegroundColor Yellow
-        } else {
-            Remove-Item -Path $appDataDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-        Write-Host "[OK] Personal data deleted." -ForegroundColor Green
+        # Second copies put aside when two folders were combined. They are the person's files.
+        $copies = Join-Path $appDataDir "Kept copies"
+        if (@(Get-ChildItem -LiteralPath $copies -Recurse -File -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+            $stays += "Kept copies"
+            Write-Host "[INFO] Kept $copies. Those are your own files: delete that folder yourself if you don't need them." -ForegroundColor Yellow
+        }
+        if ($stays.Count -gt 0) {
+            foreach ($item in @(Get-ChildItem -LiteralPath $appDataDir -Force | Where-Object { $stays -notcontains $_.Name })) {
+                Remove-Item -LiteralPath $item.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            Remove-Item -LiteralPath $appDataDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "[OK] Settings and history deleted." -ForegroundColor Green
     } else {
         Write-Host "[INFO] Preserved personal data at $appDataDir." -ForegroundColor Gray
     }
@@ -110,7 +121,7 @@ $isInstalledCopy = $false
 if ($installLocation) {
     $registered = [System.IO.Path]::GetFullPath($installLocation).TrimEnd('\')
     $current = [System.IO.Path]::GetFullPath($root).TrimEnd('\')
-    $isInstalledCopy = ($registered -ieq $current) -and (Test-Path (Join-Path $root "DownloadSorter.exe"))
+    $isInstalledCopy = ($registered -ieq $current) -and (Test-Path -LiteralPath (Join-Path $root "DownloadSorter.exe"))
 }
 if ($isInstalledCopy) {
     Write-Host "[*] Removing shortcuts and the Installed Apps entry..." -ForegroundColor Yellow

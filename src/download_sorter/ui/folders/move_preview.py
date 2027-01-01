@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QScrollArea,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -31,10 +32,14 @@ QLabel#SheetTitle { font-size: 22px; font-weight: 700; color: #F5F5F7; }
 QLabel#SheetSub { font-size: 14px; color: #AEAEB2; }
 QTreeWidget#PlanTable { background: #141416; border: 1px solid #2C2C2E; border-radius: 10px; font-size: 13px; }
 QTreeWidget#PlanTable::item { padding: 6px 4px; }
+QScrollArea#HeldList, QScrollArea#HeldList > QWidget > QWidget { background: transparent; }
 QFrame#HeldRow { background: #1F1F22; border: 1px solid #2C2C2E; border-radius: 10px; }
 QLabel#HeldName { color: #F5F5F7; font-size: 13px; }
 QLabel#HeldWhy { color: #AEAEB2; font-size: 13px; }
 """
+
+
+HELD_LIST_HEIGHT = 180
 
 
 def _short_to(dest_folder: str, base: str) -> str:
@@ -109,9 +114,14 @@ class MovePreviewDialog(QDialog):
         self.table.setMinimumHeight(36 + rows * 34)
         lay.addWidget(self.table, 1)
 
+        # These scroll: a long list must not push the buttons off the screen.
         self.held_rows: list[tuple[str, str]] = []
+        held_box = QWidget(self)
+        held_lay = QVBoxLayout(held_box)
+        held_lay.setContentsMargins(0, 0, 0, 0)
+        held_lay.setSpacing(8)
         for item in plan.held:
-            frame = QFrame(self)
+            frame = QFrame(held_box)
             frame.setObjectName("HeldRow")
             row_lay = QHBoxLayout(frame)
             row_lay.setContentsMargins(12, 8, 12, 8)
@@ -126,8 +136,18 @@ class MovePreviewDialog(QDialog):
             why = QLabel(item.hold, frame)
             why.setObjectName("HeldWhy")
             row_lay.addWidget(why)
-            lay.addWidget(frame)
+            held_lay.addWidget(frame)
             self.held_rows.append((item.filename, item.hold))
+        if plan.held:
+            self.held_list = QScrollArea(self)
+            self.held_list.setObjectName("HeldList")
+            self.held_list.setWidgetResizable(True)
+            self.held_list.setFrameShape(QFrame.Shape.NoFrame)
+            self.held_list.setWidget(held_box)
+            self.held_list.setFixedHeight(min(held_box.sizeHint().height(), HELD_LIST_HEIGHT))
+            lay.addWidget(self.held_list)
+        else:
+            held_box.hide()
 
         self.empty = QLabel("Nothing can move right now.", self)
         self.empty.setObjectName("SheetSub")

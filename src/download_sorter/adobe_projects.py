@@ -71,6 +71,11 @@ _REST_RE = re.compile(rb"[^<>\"|?*:\x00-\x1f]{1,2000}")
 _MARKS: tuple[tuple[bytes, int], ...] = ((b":\\", 1), (b":/", 1), (b">\\\\", 2), (b'"\\\\', 2)) + (
     () if sys.platform == "win32" else ((b">/", 1), (b'"/', 1))
 )
+_FIRST_TAG_RE = re.compile(rb"<([A-Za-z_][\w:.-]*)")
+# Numbered pictures (shot_0001.png, shot_0002.png...) that the two apps use as one clip.
+# A camera's or a phone's own numbering is left out: those are separate photos.
+_NUMBERED_RE = re.compile(r"(?!img|dsc|pxl|gopr|screenshot|photo)(.*?)(\d+)(\.(?:png|tiff?|tga|dpx|exr|bmp|jpe?g))", re.IGNORECASE)
+_MAX_FRAMES = 10_000
 _DOUBLED_RE = re.compile(r"[^\\]\\\\[^\\]")
 _PROJECT_PATH_RE = re.compile(
     r"(?:[A-Za-z]:[\\/]|\\\\|(?<=[>\"])/)[^<>\"|?*:\x00-\x1f]{1,1000}?\.(?:prproj|aepx?)(?![A-Za-z0-9])", re.IGNORECASE
@@ -135,10 +140,10 @@ def _chunks(path: Path) -> Iterator[bytes]:
             raise ValueError("the project file is cut short (it may be saving right now)")
 
 
-def _clean(raw: bytes) -> str:
+def _clean(raw: bytes, *, xml: bool = True) -> str:
     """One found path as plain text: XML and JSON escapes undone."""
     text = raw.decode("utf-8", errors="replace")
-    if "&" in text:
+    if xml and "&" in text:  # elsewhere "&" is part of the name: "Cut&Paste&copy 2.mp4"
         text = html.unescape(text)
     if _DOUBLED_RE.search(text):  # JSON writes every backslash twice
         try:
@@ -170,6 +175,7 @@ def _paths_in(block: bytes) -> list[tuple[int, int]]:
 def read_used_paths(path: Path) -> list[str]:
     """Every full path written in a project file, each once. Raises OSError/ValueError/zlib.error."""
     found: dict[str, None] = {}
+    xml = path.suffix.lower() != ".aep"
     tail = b""
     for data in _chunks(path):
         block = tail + data
@@ -178,24 +184,36 @@ def read_used_paths(path: Path) -> list[str]:
         for start, end in _paths_in(block):
             if end == len(block) and start >= keep_from:
                 continue
-            found.setdefault(_clean(block[start:end]), None)
+            found.setdefault(_clean(block[start:end], xml=xml), None)
             if len(found) >= _MAX_FILES_PER_PROJECT:
                 return list(found)
         tail = block[keep_from:]
     for start, end in _paths_in(tail):
-        found.setdefault(_clean(tail[start:end]), None)
+        found.setdefault(_clean(tail[start:end], xml=xml), None)
     return [p for p in found if p]
 
 
 def _is_cut_short(path: Path) -> bool:
-    """True when an After Effects project is smaller than its own first bytes say it should be."""
+    """True when a project that isn't gzipped looks as if its saving never finished.
+
+    An After Effects project says in its first bytes how long it is. A power cut can also
+    leave the right length with nothing but zeros at the end. One saved as XML ends by
+    closing the tag it began with.
+    """
     try:
         with path.open("rb") as fh:
-            head = fh.read(8)
+            head = fh.read(4096)
             size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - 64))
+            end = fh.read()
     except OSError:
         return True
-    return head[:4] == b"RIFX" and size < int.from_bytes(head[4:8], "big") + 8
+    if len(end) == 64 and not end.strip(b"\0"):
+        return True
+    if head[:4] == b"RIFX":
+        return size < int.from_bytes(head[4:8], "big") + 8
+    first = _FIRST_TAG_RE.search(head) if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<") else None
+    return first is not None and not end.rstrip().endswith((b"</" + first.group(1) + b">", b"/>"))
 
 
 # --------------------------------------------------------------------------- finding projects
@@ -351,6 +369,8 @@ class AdobeProjects:
         self._state_file = Path(data_dir) / _STATE_FILE_NAME if data_dir else None
         self._projects: dict[str, _Project] = {}
         self._users: dict[str, str] = {}  # normalised file path -> project path (replaced whole)
+        # First picture of a numbered clip in Premiere Pro: (path up to the number, digits, type) -> (number, project)
+        self._first_frames: dict[tuple[str, int, str], tuple[int, str]] = {}
         self._aliases: list[tuple[str, str]] = []
         self._last_look: float | None = None
         self._load()
@@ -359,7 +379,21 @@ class AdobeProjects:
 
     def user_of(self, path: str | Path) -> str:
         """The project that uses ``path``, or ""."""
-        return self._users.get(_norm(path), "")
+        key = _norm(path)
+        user = self._users.get(key, "")
+        if user:
+            return user
+        folder, name = os.path.split(key)
+        numbered = _NUMBERED_RE.fullmatch(name)
+        if numbered is None:
+            return ""
+        # After Effects names only the folder of numbered pictures, Premiere Pro only the first one.
+        user = self._users.get(folder, "")
+        if user and app_of(user) == AFTER_EFFECTS:
+            return user
+        start, digits, kind = numbered.groups()
+        first, user = self._first_frames.get((os.path.join(folder, start), len(digits), kind), (0, ""))
+        return user if user and first < int(digits) <= first + _MAX_FRAMES else ""
 
     def uses_in_folder(self, folder: str | Path) -> list[FolderUse]:
         """Projects that use files somewhere inside ``folder``, most files first.
@@ -408,7 +442,7 @@ class AdobeProjects:
             named = [Path(p) for p in _recent_projects()]
             for path in [*named, *_walk_for_projects([*roots, *_personal_folders()], now + _WALK_SECONDS)]:
                 key = _norm(path)
-                if key not in self._projects and len(self._projects) < _MAX_PROJECTS:
+                if key not in self._projects and self._make_room_for(path):
                     self._projects[key] = _Project(path=str(path))
             self._last_look = time.monotonic()
         there: dict[str, bool] = {}  # drive or share -> connected; a drive that is away answers slowly
@@ -420,6 +454,19 @@ class AdobeProjects:
             self._rebuild()
         if changed:
             self._save()
+
+    def _make_room_for(self, path: Path) -> bool:
+        """True when ``path`` can be added. A full list lets go of the project saved longest ago."""
+        if len(self._projects) < _MAX_PROJECTS:
+            return True
+        settled = [(p.mtime_ns, key) for key, p in self._projects.items() if p.mtime_ns]
+        try:
+            if not settled or path.stat().st_mtime_ns <= min(settled)[0]:
+                return False
+        except OSError:
+            return False
+        del self._projects[min(settled)[1]]
+        return True
 
     def _update(self, key: str, project: _Project, there: dict[str, bool]) -> bool:
         """Bring one project up to date. Returns True when anything changed."""
@@ -499,7 +546,17 @@ class AdobeProjects:
                 for this, other in self._aliases:
                     if key.startswith(this):
                         users.setdefault(other + key[len(this) :], project.path)
-        self._users = users
+        frames: dict[tuple[str, int, str], tuple[int, str]] = {}
+        for key, project_path in users.items():
+            if app_of(project_path) != PREMIERE:
+                continue
+            folder, name = os.path.split(key)
+            numbered = _NUMBERED_RE.fullmatch(name)
+            if numbered is not None:
+                start, digits, kind = numbered.groups()
+                series = (os.path.join(folder, start), len(digits), kind)
+                frames[series] = min(frames.get(series, (int(digits), project_path)), (int(digits), project_path))
+        self._users, self._first_frames = users, frames
 
     # -- remembered between runs --------------------------------------------------
 
