@@ -193,6 +193,7 @@ def test_ready_list_lets_you_untick_one_file_keep_it_and_snooze(
         assert isinstance(dlg, ReadyDialog)
         row = next(r for r, it in dlg._files if Path(it.src).name == "b.stl")
         row.setCheckState(0, Qt.CheckState.Unchecked)
+        v3_qapp.processEvents()  # the count follows once every ticked row has changed
         assert [Path(i.src).name for i in dlg.chosen()] == ["a.stl"]
         assert dlg.btn_move.text() == "Move 1 file"
         dlg.keep_box.setChecked(True)

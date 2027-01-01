@@ -6,6 +6,7 @@ of freshly sorted downloads and injects or offers recently downloaded files with
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass, field
@@ -869,19 +870,35 @@ def stage_batch(paths: Iterable[str | Path], data_dir: Path | str | None = None)
     finally:
         # What was put here, so clearing it out later can tell a file saved here since.
         try:
-            stamps = {p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in staged}
+            stamps = {
+                p.name: [p.stat().st_size, p.stat().st_mtime_ns, str(src)] for p, src in zip(staged, sources, strict=False)
+            }
             _stamps_file(stage).write_text(json.dumps(stamps), encoding="utf-8")
         except OSError:
             logging.debug("Could not note what is in %s", stage, exc_info=True)
     return stage, staged
 
 
-def _clear_stage(stage: Path, keep: Callable[[Path], bool]) -> bool:
+def _names_in(root: Path) -> Counter[tuple[int, int]]:
+    """How many names each file has inside ``root``."""
+    names: Counter[tuple[int, int]] = Counter()
+    for path in root.rglob("*"):
+        try:
+            if path.is_file() and not path.is_symlink():
+                st = path.stat()
+                names[(st.st_dev, st.st_ino)] += 1
+        except OSError:
+            continue
+    return names
+
+
+def _clear_stage(stage: Path, keep: Callable[[Path], bool], names_here: Counter[tuple[int, int]]) -> bool:
     """Take an old stage folder away. Returns False when something in it has to stay.
 
     Programs remember the last folder they opened from, so a person can save work here
-    without knowing. Only second names of files that also exist elsewhere, and copies
-    nobody changed since they were put here, are removed.
+    without knowing. Only second names of files that also exist elsewhere (another name
+    in here doesn't count), and copies nobody changed since they were put here, are
+    removed. A copy whose original is gone could be the last one, so it stays.
     """
     try:
         stamps = json.loads(_stamps_file(stage).read_text(encoding="utf-8"))
@@ -898,7 +915,9 @@ def _clear_stage(stage: Path, keep: Callable[[Path], bool]) -> bool:
         if not entry.is_file():
             continue
         st = entry.stat()
-        if st.st_nlink > 1 or stamps.get(entry.name) == [st.st_size, st.st_mtime_ns]:
+        size, mtime, *source = stamps.get(entry.name) or [-1, -1]
+        unchanged = (size, mtime) == (st.st_size, st.st_mtime_ns)
+        if st.st_nlink > names_here[(st.st_dev, st.st_ino)] or (unchanged and source and os.path.isfile(source[0])):
             entry.unlink()
     if any(stage.iterdir()):
         logging.info("Kept %s: files in it were saved, changed or used there", stage)
@@ -922,10 +941,11 @@ def clear_old_stages(
     if not root.is_dir() or root.is_symlink():
         return not root.exists()
     cutoff = time.time() - max_age_hours * 3600.0
+    names_here = _names_in(root)
     for child in list(root.iterdir()):
         try:
             if child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff:
-                _clear_stage(child, keep)
+                _clear_stage(child, keep, names_here)
         except OSError:
             logging.debug("Could not clear %s yet", child, exc_info=True)
     try:

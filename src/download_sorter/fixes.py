@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from download_sorter import other_places
 from download_sorter.config import DONE_FOLDER, PROJECTS_FOLDER, Config, Project, Rule
 from download_sorter.dest import folder_name_problem
 from download_sorter.router import (
@@ -90,6 +91,18 @@ class PlanItem:
     fixed: bool = False  # the person moved it themselves
     by_rule: bool = False  # moved by a rule the person just made
     project: str = ""
+    place: str = ""  # goes to this place outside Downloads instead: its name…
+    place_path: str = ""  # …and its folder
+
+    def send_to(self, dest: str) -> None:
+        """Another folder in Downloads was picked."""
+        self.dest = dest
+        self.place = self.place_path = ""
+
+    @property
+    def goes_to(self) -> str:
+        """Where it goes, in words."""
+        return f"{self.place} (outside Downloads)" if self.place else crumb(self.dest)
 
     def __post_init__(self) -> None:
         self.dest = _norm(self.dest)
@@ -145,8 +158,13 @@ def _name_hint(filename: str, dest: str, cfg: Config) -> str:
     return ""
 
 
-def build_plan(decisions: list[tuple[FileCandidate, RouteDecision]], cfg: Config) -> list[PlanItem]:
+def build_plan(
+    decisions: list[tuple[FileCandidate, RouteDecision]], cfg: Config, reachable: set[str] | None = None
+) -> list[PlanItem]:
     """Turn routing decisions into review items, marking the ones worth a second look.
+
+    ``reachable``: folders outside Downloads that are there right now. Files one of them
+    takes right away are shown going there.
 
     Only the first file of each unclear type and folder is marked, so ten .nc files
     ask once, not ten times. The rest still show under their folder.
@@ -169,6 +187,13 @@ def build_plan(decisions: list[tuple[FileCandidate, RouteDecision]], cfg: Config
             dest=dest,
             source_url=cand.source_url or "",
         )
+        place = other_places.place_for(
+            cfg, cand.filename, source_url=cand.source_url or "", folder=dest, when=other_places.WHEN_NOW
+        )
+        if place is not None and place.path in (reachable or ()):
+            item.place, item.place_path = place.name, place.path
+            items.append(item)
+            continue
         if dec.matched_rule.startswith("Project: "):
             item.project = dec.matched_rule[len("Project: ") :]
         elif _is_type_only(dec, cfg) and dec.match_type != "fallback":

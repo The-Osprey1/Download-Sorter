@@ -54,7 +54,7 @@ from PySide6.QtWidgets import (
 
 from download_sorter.ui.appearance import qcolor
 from download_sorter.about import __version__
-from download_sorter.activity import not_recycled_sentence, unplugged_sentence
+from download_sorter.activity import moved_on_sentence, not_recycled_sentence, still_in_old_folder_sentence, unplugged_sentence
 from download_sorter.ui.settings_tab import SettingsTab
 from download_sorter.ui.settings_widgets import MacToggle
 from download_sorter.config import (
@@ -64,7 +64,6 @@ from download_sorter.config import (
     carry_over_setup,
     export_setup_file,
     display_watch_folder,
-    keep_newer_settings,
     stored_watch_folder,
 )
 from download_sorter.learning import (
@@ -73,6 +72,7 @@ from download_sorter.learning import (
 )
 from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
+from download_sorter.settings_merge import saved
 from download_sorter import update_check, updater
 from download_sorter.ui.accessibility import name_controls_for_screen_readers
 from download_sorter.ui.folders import FoldersTab
@@ -1827,6 +1827,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         # The one-screen Folders designer is the main view.
         self.folders_tab = FoldersTab(self.service, self, run_service_action=self._run_service_action)
+        self.folders_tab.is_busy = lambda: self._action_running
         self.folders_tab.config_committed.connect(self._on_flow_config_committed)
         self.folders_tab.action_requested.connect(self._on_flow_action)
         self.folders_tab.teach_move_requested.connect(self._on_flow_teach_move)
@@ -2406,6 +2407,10 @@ class MainWindow(QMainWindow):
         """
         if self._action_running:
             self.lbl_footer.setText("Still working on the previous request...")
+            if not quiet:  # the line at the bottom is easy to miss, and nothing else happens
+                self.banner.show_message(
+                    "Still working on something else. Try that again when it has finished.", kind="warning"
+                )
             return
         self._action_running = True
         self.header_mascot.set_working(True, mode="scanning")
@@ -2556,7 +2561,7 @@ class MainWindow(QMainWindow):
                 self.folders_tab.undo_operation(ch.op_id)
                 QTimer.singleShot(0, self.refresh_all)
                 return
-        if ch.batch_id:
+        if ch.batch_id and self.folders_tab.ok_to_undo([ch.batch_id]):
             self._undo_batches([ch.batch_id], ch.title)
 
     def _load_rule_suggestions(self) -> list[dict[str, Any]]:
@@ -2706,6 +2711,8 @@ class MainWindow(QMainWindow):
             self.banner.show_message(str(res.get("error") or "Could not delete duplicate."), kind="warning")
 
     def _on_toast_keep_both(self, dup_path: Path, existing_path: Path | None) -> None:
+        if not self.folders_tab.ok_to_move_used(self.service.project_uses_of([dup_path])):
+            return
         res = self.service.keep_both_duplicate(dup_path, existing_path or Path(""))
         self.refresh_all()
         if res.get("ok"):
@@ -2769,6 +2776,9 @@ class MainWindow(QMainWindow):
             self.lbl_footer.setText("Still working on the previous request...")
             page.put_back_failed()
             return
+        if not self.folders_tab.ok_to_undo([batch_id]):
+            page.put_back_failed()
+            return
 
         def _done(res: dict[str, Any]) -> None:
             restored = int(res.get("restored", 0) or 0)
@@ -2822,12 +2832,15 @@ class MainWindow(QMainWindow):
             )
             self.lbl_footer.setText(msg)
         elif waiting:
-            # Nothing moved because an open slicer lists the files or a project uses them: say so, never
-            # "already tidy", or the files look stuck for no reason.
-            slicer = bool(res.get("waiting_for_slicer"))
-            self.progress_hud.finish(
-                "Waiting for your slicer" if slicer else "Your projects are using them", detail=waiting, kind="info"
-            )
+            # Nothing moved because an open slicer lists the files, a project uses them or they are busy:
+            # say so, never "already tidy", or the files look stuck for no reason.
+            if res.get("waiting_for_slicer"):
+                title = "Waiting for your slicer"
+            elif res.get("kept_for_projects"):
+                title = "Your projects are using them"
+            else:
+                title = "Sorting is paused" if res.get("paused") else "Not yet"
+            self.progress_hud.finish(title, detail=waiting, kind="info")
             self.banner.show_message(waiting, kind="info")
             self.lbl_footer.setText(waiting)
         else:
@@ -2915,10 +2928,35 @@ class MainWindow(QMainWindow):
         if orphaned:
             notes.append(f"{orphaned} no longer exist and were dropped from history")
         text = ("  " + "; ".join(notes) + ".") if notes else ""
-        unplugged = unplugged_sentence(list(res.get("unreachable") or []))
-        return f"{text}  {unplugged}" if unplugged else text
+        for why in (moved_on_sentence(list(res.get("moved_on") or [])), unplugged_sentence(list(res.get("unreachable") or []))):
+            if why:
+                text += f"  {why}"
+        return text
+
+    def _latest_batch(self) -> str:
+        moves = self.service.db.get_batch_moves()
+        return str(moves[0]["batch_id"]) if moves else ""
+
+    def undo_latest_edit(self, *, asked: bool, on_finished: Callable[[dict[str, Any]], None] | None = None) -> str | None:
+        """When the latest moves belong to a folder edit, undo that edit: its settings and its files.
+
+        None when they don't. Otherwise "" or why nothing was undone.
+        """
+        op = self.folders_tab.operation_with_batch(self._latest_batch())
+        if op is None:
+            return None
+        return self.folders_tab.undo_operation(op.op_id, asked=asked, on_finished=on_finished)
+
+    def undo_from_toast(self, batch_id: str) -> None:
+        if batch_id and self.folders_tab.ok_to_undo([batch_id]):
+            self._undo_batches([batch_id])
 
     def _on_undo_last(self) -> None:
+        if self.undo_latest_edit(asked=False) is not None:
+            return
+        if not self.folders_tab.ok_to_undo([self._latest_batch()]):
+            return
+
         def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
             return self.service.undo_architecture_or_last_batch(on_progress=report)
 
@@ -2955,6 +2993,9 @@ class MainWindow(QMainWindow):
             self.lbl_footer.setText("Nothing to undo.")
 
     def _on_undo_single(self, move_id: int) -> None:
+        move = self.service.db.get_move(move_id)
+        if move and not self.folders_tab.ok_to_move_used(self.service.project_uses_in_undo([move])):
+            return
         self._run_service_action(
             lambda report: self.service.undo_single_move(move_id, on_progress=report),
             lambda res: self.refresh_all(then=lambda: self._after_undo_single(res)),
@@ -3192,9 +3233,12 @@ class MainWindow(QMainWindow):
             added = sum(cfg.apply_template(key) for key in chosen)
             if added:
                 self._commit_config(cfg)
-        # Finished, skipped or closed with Esc: the tour has been seen either way.
-        # Automatic sorting waits for this, so it must not stay pending forever.
-        self.complete_walkthrough()
+        if self.service.config.tutorial_completed:
+            self.header_mascot.celebrate()
+        else:
+            # The guide asks nothing about the files already in Downloads; the welcome does.
+            # Until that is answered nothing may be sorted.
+            self.open_first_run_setup()
 
     def open_first_run_setup(self) -> bool:
         """First launch: open the Folders screen and offer the folders already in Downloads.
@@ -3471,15 +3515,16 @@ class MainWindow(QMainWindow):
             return
         self._on_refile([src_path], dest_relpath, "", ask=False)
 
-    def _on_refile(self, paths: list, dest: str, from_dest: str = "", *, ask: bool = True) -> None:
+    def _on_refile(
+        self, paths: list, dest: str, from_dest: str = "", *, ask: bool = True, uses_agreed: tuple[str, ...] = ()
+    ) -> None:
         """Move files (loose or already sorted) to ``dest`` as one batch with Undo.
 
-        After one file moves, ask whether to remember the fix as a rule.
+        After one file moves, ask whether to remember the fix as a rule. Adobe projects
+        are looked at again just before the move, and one that uses a file is asked about.
         """
         files = [Path(p) for p in paths if p]
         if not files or not dest:
-            return
-        if not self.folders_tab.ok_to_move_used(self.service.project_uses_of(files)):
             return
         leaf = dest.replace("/", "\\").strip("\\").split("\\")[-1]
         url = ""
@@ -3489,7 +3534,15 @@ class MainWindow(QMainWindow):
                     url = str(rec.get("source_url") or "")
                     break
 
+        def _ask(uses: list[Any]) -> None:
+            if self.folders_tab.ok_to_move_used(uses):
+                agreed = (*uses_agreed, *(use.project for use in uses))
+                self._on_refile(files, dest, from_dest, ask=ask, uses_agreed=agreed)
+
         def _done(res: dict[str, Any]) -> None:
+            if res.get("uses"):
+                QTimer.singleShot(0, lambda: _ask(res["uses"]))
+                return
             n = int(res.get("moved_count", 0) or 0)
             self.refresh_all()
             if hasattr(self, "folders_tab"):
@@ -3508,11 +3561,11 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, lambda: self.ask_to_remember_fix(files[0].name, from_dest, dest, url))
 
         self._run_service_action(
-            lambda report: self.service.refile(files, dest, on_progress=report),
+            lambda report: self.service.refile(files, dest, uses_agreed=list(uses_agreed), on_progress=report),
             _done,
             busy_text="Moving…",
             pass_progress=True,
-            finish_text="Moved",
+            finish_text="Done",
         )
 
     def similar_recent_moves(self, opt: object, dest: str) -> list[Path]:
@@ -3611,7 +3664,7 @@ class MainWindow(QMainWindow):
         svc = self.service
 
         def _work(report: Callable[[int, int, str], None]) -> dict[str, Any]:
-            out: dict[str, Any] = {"batches": [], "moved": 0, "project": None, "plan": None, "error": "", "uses": []}
+            out: dict[str, Any] = {"batches": [], "moved": 0, "project": None, "plan": None, "error": "", "uses": [], "stayed": []}
             try:
                 out["uses"] = svc.uses_not_agreed(folders_moved_by(change), list(getattr(change, "uses_agreed", [])))
                 if out["uses"]:
@@ -3639,6 +3692,7 @@ class MainWindow(QMainWindow):
                         continue
                     res = svc.merge_folders_on_disk(old, new, on_progress=report)
                     out["moved"] += int(res.get("moved_count", 0))
+                    out["stayed"] += list(res.get("stayed") or [])
                     if res.get("batch_id"):
                         out["batches"].append(str(res["batch_id"]))
                 for old, target in removals:
@@ -3672,13 +3726,15 @@ class MainWindow(QMainWindow):
                 op_id = getattr(change, "op_id", "")
                 op = self.folders_tab.operation(op_id) if hasattr(self, "folders_tab") else None
                 before = op.before if op is not None else change.config
-                self._commit_config(keep_newer_settings(change.config, before, change.config, svc.config))
+                self._commit_config(saved(before, change.config, svc.config))
                 message = getattr(change, "message", "") or "Done"
                 if hasattr(self, "folders_tab"):
                     self.folders_tab.refresh()
                     self._on_folders_notice(message, self.folders_tab.undo_for(op_id))
             if res.get("error"):
                 self.banner.show_message(f"Some files were not moved: {res['error']}", kind="warning")
+            elif res.get("stayed"):
+                self.banner.show_message(still_in_old_folder_sentence(list(res["stayed"])), kind="warning", timeout_ms=12000)
             plan = approved if approved is not None else res.get("plan")
             batches = list(res.get("batches") or [])
             if fills and plan is not None:
@@ -3807,17 +3863,21 @@ class MainWindow(QMainWindow):
             locked: list[str] = []
             blocked: list[str] = []
             unreachable: list[str] = []
+            moved_on: list[str] = []
+            gone = 0
             for bid in todo:
                 res = undo_batch(db, bid, on_progress=report)
                 restored += int(res.get("restored", 0) or 0)
                 locked += list(res.get("locked_files") or [])
                 blocked += list(res.get("blocked") or [])
                 unreachable += list(res.get("unreachable") or [])
+                moved_on += list(res.get("moved_on") or [])
+                gone += int(res.get("orphaned", 0) or 0)
                 if int(res.get("remaining", 0) or 0):
                     remaining.append(bid)
             return {
                 "restored": restored, "remaining": remaining, "locked": locked, "blocked": blocked,
-                "unreachable": unreachable,
+                "unreachable": unreachable, "moved_on": moved_on, "gone": gone,
             }
 
         def _done(res: dict[str, Any]) -> None:
@@ -3828,22 +3888,31 @@ class MainWindow(QMainWindow):
             left = list(res.get("remaining") or [])
             stuck = len(res.get("locked") or []) + len(res.get("blocked") or [])
             unplugged = unplugged_sentence(list(res.get("unreachable") or []))
+            moved_on = moved_on_sentence(list(res.get("moved_on") or []))
+            gone = int(res.get("gone", 0) or 0)
+            missing = ""
+            if gone:
+                missing = f"{gone} {'are' if gone != 1 else 'is'} no longer where Download Sorter put {'them' if gone != 1 else 'it'}."
             if left:
                 text = f"Put back {n} item{'s' if n != 1 else ''}."
-                if stuck or not unplugged:
+                if stuck or not (unplugged or moved_on):
                     text += f" {stuck or 'Some'} could not go back yet"
                     text += " (open in another program, or their old place is taken). Try again when ready."
-                if unplugged:
-                    text += f" {unplugged}"
+                text += "".join(f" {why}" for why in (moved_on, unplugged, missing) if why)
                 self.banner.show_message(
                     text, kind="warning", action_text="Try again", action=self._undo_batches_action(list(reversed(left)), label), timeout_ms=12000
                 )
+            elif gone:
+                self.banner.show_message(f"Put back {n} item{'s' if n != 1 else ''}. {missing}", kind="warning")
             elif n:
                 self._on_folders_notice(f"Put back {n} item{'s' if n != 1 else ''}", None)
             if on_finished is not None:
                 on_finished(res)
 
-        self._run_service_action(_work, _done, busy_text="Putting files back…", pass_progress=True, finish_text="Undone")
+        self._run_service_action(
+            _work, _done, busy_text="Putting files back…", pass_progress=True, finish_text="Done",
+            on_failed=(lambda: on_finished({"error": "The files could not be put back."})) if on_finished is not None else None,
+        )
 
     def _open_new_advanced_rule(self, folder_path: str) -> None:
         rule = Rule(id=f"rule_{uuid.uuid4().hex[:8]}", name=folder_path.split("\\")[-1] or "New rule", destination=folder_path)
@@ -3857,7 +3926,7 @@ class MainWindow(QMainWindow):
         if action == "folders:undo_op":
             op = self.folders_tab.operation(arg) if hasattr(self, "folders_tab") else None
             if op is not None and op.batches:
-                self._undo_batches(list(op.batches), op.message)
+                self._undo_batches(list(op.batches), op.message, op.on_finished)
         elif action == "folders:new_advanced_rule" and arg:
             self._open_new_advanced_rule(arg)
         elif action == "accept_suggestion":

@@ -35,13 +35,15 @@ def migrate_duplicates_folder(watch_root: Path, db: StateDB | None = None) -> in
     Nothing is deleted. When both folders exist, files are moved across one by one
     and a file whose name is already taken is left where it is. The history follows
     exactly the files that moved, so Undo never picks up another file with that name.
+    With ``db``, a ``_Duplicates`` folder the app never put a file in is the person's own
+    and keeps its name.
     """
     old = watch_root / LEGACY_DUPLICATES_DIR
     new = watch_root / DUPLICATES_DIR
     moved_files: dict[str, str] = {}
     whole = False
     try:
-        if not old.is_dir():
+        if not old.is_dir() or (db is not None and not db.ever_moved_into(old)):
             return 0
         moved = 0
         if not new.exists():
@@ -396,11 +398,48 @@ def staging_dir_for(base_dir: Path, batch_id: str) -> Path:
     return batch_dir
 
 
-def cleanup_orphaned_staging(watch_root: Path, max_age_seconds: float = 300.0) -> list[Path]:
+def finish_staged_copy(dest: Path, size: int) -> bool:
+    """Put the copy of ``dest`` that waits in ``.staging`` in its place. True when it is there now.
+
+    For a move between drives whose original is gone: the original only ever goes after
+    the whole copy was in place, so after a power cut a copy still in ``.staging`` can be
+    the only one. One of another size was not finished, and stays where it is.
+    """
+    staging_root = dest.parent / STAGING_DIR_NAME
+    try:
+        copies = [d / dest.name for d in staging_root.iterdir() if is_own_staging_dir(d)]
+        whole = [c for c in copies if c.is_file() and c.stat().st_size == size]
+    except OSError:
+        return False
+    for copy in whole:
+        try:
+            _commit_no_clobber(copy, dest)
+        except OSError as exc:
+            logging.warning("Could not put %s back in place: %s", copy, exc)
+            return False
+        logging.info("Finished an interrupted move: %s", dest)
+        _remove_dir_if_empty(copy.parent)
+        _remove_dir_if_empty(staging_root)
+        return True
+    return False
+
+
+def _is_only_copy(staged: Path, final: Path, db: StateDB | None) -> bool:
+    """True when ``staged`` may be all that is left of the file that was on its way to ``final``."""
+    if db is None or not staged.parent.name.startswith("xvol-") or os.path.lexists(final):
+        return False
+    moves = db.moves_to(final)
+    return bool(moves) and not os.path.lexists(str(moves[0]["src_path"]))
+
+
+def cleanup_orphaned_staging(
+    watch_root: Path, max_age_seconds: float = 300.0, db: StateDB | None = None
+) -> list[Path]:
     """Remove folders the app left in ``.staging`` once they are older than ``max_age_seconds``.
 
-    They hold only unfinished copies: the originals are still where they were. A folder
-    someone else keeps in a ``.staging`` folder is never touched (``is_own_staging_dir``).
+    They hold unfinished copies: the originals are still where they were. When the history
+    (``db``) knows the move and the original is gone, the copy is put in place instead. A
+    folder someone else keeps in a ``.staging`` folder is never touched (``is_own_staging_dir``).
     """
     root = Path(watch_root) / STAGING_DIR_NAME
     if not root.is_dir():
@@ -417,6 +456,12 @@ def cleanup_orphaned_staging(watch_root: Path, max_age_seconds: float = 300.0) -
             continue
         if age >= max_age_seconds:
             try:
+                keep = [p for p in entry.iterdir() if p.is_file() and _is_only_copy(p, root.parent / p.name, db)]
+                if keep:
+                    for staged in keep:
+                        assert db is not None
+                        finish_staged_copy(root.parent / staged.name, int(db.moves_to(root.parent / staged.name)[0]["size_bytes"]))
+                    continue
                 shutil.rmtree(entry)
                 removed.append(entry)
             except OSError:
@@ -1215,6 +1260,8 @@ _LOCKED = "locked"
 _MISSING = "missing"
 # The drive that holds the file is not connected: nothing moves, Undo stays available.
 _UNREACHABLE = "unreachable"
+# A later move took the file somewhere else: that one has to be undone first.
+_MOVED_ON = "moved_on"
 # The original place is taken by another folder: nothing moves, Undo stays available.
 _BLOCKED = "blocked"
 
@@ -1229,8 +1276,14 @@ def _restore_one(record: dict[str, Any], db: StateDB) -> tuple[str, Path | None]
     dest = Path(record["dest_path"])
     if record.get("match_type") == FOLDER_MOVE_TYPE:
         return _restore_folder(record, db)
-    if not dest.exists() or not dest.is_file():
-        return (_UNREACHABLE if drive_is_missing(dest) else _MISSING), None
+    move_id = int(record["id"])
+    if not dest.is_file() or db.newer_claim(dest, move_id):
+        if drive_is_missing(dest):
+            return _UNREACHABLE, None
+        now_at = db.moved_on_to(dest, move_id)
+        if now_at and (os.path.isfile(now_at) or drive_is_missing(Path(now_at))):
+            return _MOVED_ON, None
+        return _MISSING, None
     if is_file_locked(dest):
         return _LOCKED, None
     target = _restored_name(src) if os.path.lexists(src) else src
@@ -1313,6 +1366,7 @@ def _undo_records(
     renamed: list[dict[str, str]] = []
     blocked: list[str] = []
     unreachable: list[str] = []
+    moved_on: list[str] = []
     failed_files: list[str] = []
     emptied: list[Path] = []
     failed = 0
@@ -1347,6 +1401,8 @@ def _undo_records(
             blocked.append(str(rec["src_path"]))
         elif outcome == _UNREACHABLE:
             unreachable.append(str(rec["dest_path"]))
+        elif outcome == _MOVED_ON:
+            moved_on.append(str(rec["dest_path"]))
         else:
             # The sorted file was deleted or moved by the user: nothing to put back.
             orphaned_ids.append(int(rec["id"]))
@@ -1365,17 +1421,18 @@ def _undo_records(
     return {
         "restored": len(restored_ids),
         "restored_ids": restored_ids,
-        "skipped": len(locked_files) + len(orphaned_ids) + failed + len(blocked) + len(unreachable),
+        "skipped": len(locked_files) + len(orphaned_ids) + failed + len(blocked) + len(unreachable) + len(moved_on),
         "skipped_locked": len(locked_files),
         "locked_files": locked_files,
         "blocked": blocked,
         "unreachable": unreachable,
+        "moved_on": moved_on,
         "failed_files": failed_files,
         "orphaned": len(orphaned_ids),
         "restored_renamed": renamed,
-        # Moves still waiting to be undone (open in another program, a place taken, a
-        # drive that isn't connected, or an error): Undo stays available for exactly these.
-        "remaining": len(locked_files) + len(blocked) + len(unreachable) + failed,
+        # Moves still waiting to be undone (open in another program, a place taken, a drive
+        # that isn't connected, a later move of the same file, or an error): Undo stays available for exactly these.
+        "remaining": len(locked_files) + len(blocked) + len(unreachable) + len(moved_on) + failed,
         # Empty folders the sort had made, removed again by this Undo.
         "removed_folders": removed_folders,
     }
@@ -1393,6 +1450,7 @@ def _empty_undo_result() -> dict[str, Any]:
         "restored_ids": [],
         "blocked": [],
         "unreachable": [],
+        "moved_on": [],
         "failed_files": [],
         "remaining": 0,
         "batch_id": "",
@@ -1438,6 +1496,18 @@ def undo_batch(
     return res
 
 
+def has_recycle_bin(path: Path) -> bool:
+    """False on a drive where Windows deletes at once: network folders, USB sticks and memory cards."""
+    import ctypes
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return True
+    drive_fixed = 3
+    anchor = path.resolve().anchor
+    return not anchor.startswith("\\\\") and windll.kernel32.GetDriveTypeW(anchor) == drive_fixed
+
+
 def _send_to_recycle_bin_win32(paths: list[str]) -> bool:
     """Move files to the Windows Recycle Bin using native Shell ``SHFileOperationW``."""
     if sys.platform != "win32" or not paths:
@@ -1462,13 +1532,14 @@ def _send_to_recycle_bin_win32(paths: list[str]) -> bool:
     fof_noconfirmation = 0x0010
     fof_allowundo = 0x0040
     fof_noerrorui = 0x0400
+    fof_wantnukewarning = 0x4000  # ask when a file is too big for the bin, or the bin is switched off
 
     op = _SHFILEOPSTRUCTW()
     op.hwnd = None
     op.wFunc = fo_delete
     op.pFrom = "\0".join(paths) + "\0\0"
     op.pTo = None
-    op.fFlags = fof_allowundo | fof_noconfirmation | fof_noerrorui | fof_silent
+    op.fFlags = fof_allowundo | fof_noconfirmation | fof_noerrorui | fof_silent | fof_wantnukewarning
 
     shell32 = getattr(ctypes, "windll", None)
     if shell32 is None:
@@ -1753,6 +1824,9 @@ def resolve_duplicate_keep_both(
 RECYCLE_REFUSED = "Windows could not move it to the Recycle Bin, so it was left where it is."
 
 
+NO_RECYCLE_BIN = "This drive has no Recycle Bin, so the file was kept. Delete it yourself if you don't need it."
+
+
 def delete_files_safely(
     paths: list[Path | str],
     *,
@@ -1802,6 +1876,9 @@ def delete_files_safely(
             continue
         if is_file_locked(fpath):
             skipped_locked.append(str(fpath))
+            continue
+        if use_recycle_bin and not has_recycle_bin(fpath):
+            failed.append({"path": str(fpath), "error": NO_RECYCLE_BIN})
             continue
         try:
             size = int(fpath.stat().st_size)

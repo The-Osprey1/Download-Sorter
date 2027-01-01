@@ -39,6 +39,20 @@ The version anyone can install and understand without help.
   - The pop-up says so when Windows refuses the clipboard, instead of "Copied".
   - "Check now" says when it could not reach GitHub, instead of "You're on the latest version".
 
+- **Fixes from a second audit, before release.**
+  - After a power cut at the very end of a move to another drive, the next start puts the file in its place. Before, the only copy could be cleared away.
+  - Undo only takes back its own change. Undoing an older folder edit keeps what you changed since, Ctrl+Z after a folder edit takes back the settings too, and both still work after a restart. When something newer depends on the change, or files are still moving, the app says so instead of doing half of it.
+  - Undo never moves a file that a later move put in the same place, and says when a file has moved on since.
+  - Adobe projects: "Move to...", Undo and "Ready to move on" also look for projects saved a moment ago, and a project that is open in Premiere Pro stays where it is.
+  - Undo of a change Claude made asks you first, like the change itself did.
+  - Opening the guide before you answered the first question brings that question back, instead of starting to sort.
+  - Tidy shows which files would leave Downloads for a folder elsewhere, and only files shown that way do. It also works while sorting is paused.
+  - Answering "Always" for a file no longer changes where other files of its type go after your next folder edit.
+  - Files from a folder you remove stay where they were put, two projects put in Done together both stay there, and turning off a folder for each file type stays off.
+  - The Move files window keeps its buttons on the screen with any number of files that stay behind. Renaming a folder says which files stayed because they were open.
+  - Two people signed in on one PC each reach their own copy of the app.
+  - On a drive without a Recycle Bin nothing is deleted. The app says so and keeps the file.
+  - Setup checks for free space first, starts the app again when an update could not finish, and removes old program files an interrupted update left. Uninstall keeps your "Kept copies".
 - **No more `.sorter_stage` folder in Downloads.** Picking files from different folders in the Open window pop-up made a hidden folder there and never took it away. Chrome, Edge and most programs now get the files straight from where they are, also from two drives, and nothing is made for it. Some programs use an older Open window that takes files from one folder only: for those, the app gathers them in its own settings folder and clears that after a day. The folder an earlier version left goes away by itself within about a day. If you or a program saved something in it, or a Premiere Pro or After Effects project uses a file there, it stays.
 
 - **Nothing moves during the first setup.** On a new install, files already in Downloads were sorted as soon as the welcome opened, before you had answered it. Now they stay where they are, also after a restart, until you move them with Tidy. New downloads are sorted once the welcome is closed.

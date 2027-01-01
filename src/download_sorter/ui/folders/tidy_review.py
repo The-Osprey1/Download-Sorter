@@ -557,8 +557,8 @@ class TidyReviewDialog(QDialog):
 
     # ------------------------------------------------------------------
     def plan(self) -> dict[str, str]:
-        """Each file's path and the folder it goes to."""
-        return {it.path: it.dest for it in self.items if it.dest}
+        """Each file's path and the folder it goes to: one in Downloads, or the whole path of a place outside it."""
+        return {it.path: it.place_path or it.dest for it in self.items if it.dest}
 
     def unsure_items(self) -> list[PlanItem]:
         return [it for it in self.items if it.unsure]
@@ -583,19 +583,20 @@ class TidyReviewDialog(QDialog):
         for i, it in enumerate(self.items):
             if it.unsure:
                 continue
-            key = it.dest.lower()
-            names.setdefault(key, it.dest)
+            key = it.place_path.lower() or it.dest.lower()
+            names.setdefault(key, it.goes_to)
             groups.setdefault(key, []).append(i)
         bold = QFont()
         bold.setBold(True)
         for key in sorted(groups, key=lambda k: names[k].lower()):
             idxs = groups[key]
-            head = QTreeWidgetItem([f"{fixes.crumb(names[key])}", f"{len(idxs)}"])
-            head.setData(0, ROLE_DEST, names[key])
+            first = self.items[idxs[0]]
+            head = QTreeWidgetItem([names[key], f"{len(idxs)}"])
+            head.setData(0, ROLE_DEST, "" if first.place else first.dest)
             head.setData(1, Qt.ItemDataRole.UserRole, f"{len(idxs)}")
             head.setFont(0, bold)
             head.setForeground(1, QBrush(qcolor(MUTED)))
-            head.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
+            head.setFlags(Qt.ItemFlag.ItemIsEnabled | (Qt.ItemFlag.NoItemFlags if first.place else Qt.ItemFlag.ItemIsDropEnabled))
             self.tree.addTopLevelItem(head)
             for i in sorted(idxs, key=lambda j: self.items[j].filename.lower()):
                 it = self.items[i]
@@ -603,7 +604,7 @@ class TidyReviewDialog(QDialog):
                 child = QTreeWidgetItem([f"   {it.filename}", tag])
                 child.setData(0, ROLE_INDEX, i)
                 child.setData(1, Qt.ItemDataRole.UserRole, tag)
-                child.setToolTip(0, f"{it.filename}\nGoes to {fixes.crumb(it.dest)}" + (f"\nFrom {it.host}" if it.host else ""))
+                child.setToolTip(0, f"{it.filename}\nGoes to {it.goes_to}" + (f"\nFrom {it.host}" if it.host else ""))
                 if color:
                     child.setForeground(1, QBrush(qcolor(color)))
                 child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
@@ -689,10 +690,10 @@ class TidyReviewDialog(QDialog):
             if not (0 <= i < len(self.items)):
                 continue
             it = self.items[i]
-            if it.dest.lower() == dest.lower():
+            if it.dest.lower() == dest.lower() and not it.place:
                 it.checked = True
                 continue
-            it.dest = dest
+            it.send_to(dest)
             it.fixed = True
             it.checked = True
             it.by_rule = False
@@ -743,7 +744,7 @@ class TidyReviewDialog(QDialog):
         elif kind == "similar" and self._pending_rule is not None:
             opt, dest = self._pending_rule
             for s in self._similar:
-                s.dest = dest
+                s.send_to(dest)
                 s.by_rule = True
                 s.checked = True
             n = len(self._similar)
@@ -771,14 +772,14 @@ class TidyReviewDialog(QDialog):
                     dest, rule = self._route(it)
                     if not dest:
                         continue
-                    it.dest = dest
+                    it.send_to(dest)
                     it.project = rule[len("Project: ") :] if rule.startswith("Project: ") else ""
                     it.checked = True
                     it.by_rule = False
                     if it.project == name:
                         n += 1
                     continue
-                it.dest = folder
+                it.send_to(folder)
                 it.project = name
                 it.checked = True
                 it.fixed = False

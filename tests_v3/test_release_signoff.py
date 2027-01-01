@@ -259,7 +259,7 @@ def test_toast_undo_uses_the_windows_background_undo() -> None:
 
     assert not hasattr(tray_app, "_undo_and_refresh"), "synchronous GUI-thread undo helper is back"
     source = inspect.getsource(tray_app.run_app)
-    assert "on_undo=lambda _b: window._on_undo_last()" in source
+    assert "on_undo=window.undo_from_toast" in source
     assert "service.undo_last_batch()" not in source
 
 
@@ -705,17 +705,22 @@ def test_manual_sort_works_before_the_welcome_steps(app_paths: AppPaths) -> None
     assert len(svc.scan_top_level_now(settle_seconds=0.0)["moved"]) == 1
 
 
-def test_closing_the_welcome_steps_any_way_counts_as_seen(
+def test_closing_the_guide_leaves_the_first_question_open(
     v3_qapp, app_paths: AppPaths, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
 ) -> None:
     from download_sorter.ui import main_window as mw
 
     svc = _service(app_paths, tutorial_completed=False)
     win = mw.MainWindow(svc)
-    # Esc / closing the tour returns "rejected"; sorting must not stay switched off forever.
+    # Nothing may be sorted before the welcome is answered, so closing the guide opens it.
+    welcomes: list[int] = []
+    monkeypatch.setattr(win, "open_first_run_setup", lambda: welcomes.append(1))
     monkeypatch.setattr(mw.WalkthroughDialog, "exec", lambda self: mw.QDialog.DialogCode.Rejected)
     win.open_walkthrough()
-    assert svc.config.tutorial_completed is True and svc._first_run_pending() is False
+    assert welcomes == [1] and svc._first_run_pending() is True
+    win.complete_walkthrough()
+    win.open_walkthrough()
+    assert welcomes == [1] and svc._first_run_pending() is False
     win.close()
 
 

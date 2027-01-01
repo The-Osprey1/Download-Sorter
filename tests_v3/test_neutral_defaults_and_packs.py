@@ -94,10 +94,13 @@ def test_finishing_the_welcome_adds_the_chosen_packs(
 
     monkeypatch.setattr(mw.WalkthroughDialog, "exec", fake_exec)
     win = mw.MainWindow(service_instance)
+    welcomes: list[int] = []
+    monkeypatch.setattr(win, "open_first_run_setup", lambda: welcomes.append(1))
     win.open_walkthrough()
     names = [r.name for r in service_instance.config.rules]
     assert names == [r.name for r in STARTER_TEMPLATES["travel"]]
-    assert service_instance.config.tutorial_completed is True
+    # The guide doesn't answer what to do with the files already there: the welcome does.
+    assert welcomes == [1] and service_instance.config.tutorial_completed is False
     win.close()
 
 
@@ -107,6 +110,7 @@ def test_the_guide_adds_the_packs_you_tick(service_instance, v3_qapp, monkeypatc
     win = mw.MainWindow(service_instance)
     monkeypatch.setattr(mw.WalkthroughDialog, "exec", lambda self: 0)
     monkeypatch.setattr(mw.WalkthroughDialog, "selected_packs", lambda self: ["finance"])
+    monkeypatch.setattr(win, "open_first_run_setup", lambda: None)
     win.open_walkthrough()  # Settings › Show the guide, or the Downloads menu
     assert [r.name for r in service_instance.config.rules] == [r.name for r in STARTER_TEMPLATES["finance"]]
     win.close()

@@ -141,7 +141,9 @@ def moved_sentence(moves: list[Any], root: Path) -> str:
     tops: list[str] = []
     for m in moves:
         dest = m.get("dest_path") if isinstance(m, dict) else getattr(m, "dest_path", "")
-        top = (_rel_dir(str(dest or ""), root)[:-1] or ["Downloads"])[0]
+        rule = str(m.get("matched_rule") or "") if isinstance(m, dict) else ""
+        place = rule.removeprefix("Other place: ") if rule.startswith("Other place: ") else ""
+        top = f"{place} (outside Downloads)" if place else (_rel_dir(str(dest or ""), root)[:-1] or ["Downloads"])[0]
         if top.lower() not in {t.lower() for t in tops}:
             tops.append(top)
     n = len(moves)
@@ -183,9 +185,48 @@ def project_files_sentence(kept: dict[str, int] | None) -> str:
 
 
 def stayed_sentence(res: dict[str, Any]) -> str:
-    """Why a sort left files where they are: an open slicer, or Adobe projects that use them."""
-    notes = (slicer_wait_sentence(res.get("waiting_for_slicer")), project_files_sentence(res.get("kept_for_projects")))
+    """Why a sort left files where they are: an open slicer, Adobe projects that use them, or files that are busy."""
+    busy = int(res.get("skipped_busy") or 0)
+    notes = (
+        slicer_wait_sentence(res.get("waiting_for_slicer")),
+        project_files_sentence(res.get("kept_for_projects")),
+        f"{busy} file{'s' if busy != 1 else ''} could not move yet: still being saved, or open in another program." if busy else "",
+        "Sorting is paused, so nothing moved." if res.get("paused") else "",
+    )
     return " ".join(note for note in notes if note)
+
+
+def still_in_old_folder_sentence(files: list[str]) -> str:
+    """What a folder that was renamed or moved left behind, and what to do."""
+    n = len(files)
+    first = Path(files[0])
+    what = f"“{first.name}” is" if n == 1 else f"{n} files are"
+    them = "it" if n == 1 else "them"
+    return (
+        f"{what} still in the old “{first.parent.name}” folder, open in another program. "
+        f"Close {them}, then move {them} over, or press Undo in Activity."
+    )
+
+
+def moved_on_sentence(paths: list[str]) -> str:
+    """Why an Undo left files alone: a newer move took them somewhere else. "" when there are none."""
+    n = len(paths)
+    if not n:
+        return ""
+    name = f"“{PureWindowsPath(paths[0]).name}” was" if n == 1 else f"{n} files were"
+    return f"{name} moved again since. Undo that newer move first."
+
+
+def left_behind_sentence(results: list[dict[str, Any]]) -> str:
+    """What these Undo results could not put back, and why, or ""."""
+    def every(key: str) -> list[str]:
+        return [str(p) for res in results for p in res.get(key) or []]
+
+    stuck = len(every("locked_files")) + len(every("blocked"))
+    parts = [moved_on_sentence(every("moved_on")), unplugged_sentence(every("unreachable"))]
+    if stuck:
+        parts.insert(0, f"{stuck} could not go back yet (open in another program, or the old place is taken).")
+    return " ".join(p for p in parts if p)
 
 
 def unplugged_sentence(paths: list[str]) -> str:

@@ -200,6 +200,19 @@ class StateDB:
             self._conn = self._connect()
         yield self._conn
 
+    @contextmanager
+    def _on_disk_before_going_on(self, conn: sqlite3.Connection) -> Iterator[None]:
+        """Have what is saved inside reach the disk at once, not a while later.
+
+        For the note that a file is about to move: after a power cut that note must be
+        there, or the move can't be undone. The rest can wait, which keeps Tidy quick.
+        """
+        conn.execute("PRAGMA synchronous = FULL;")
+        try:
+            yield
+        finally:
+            conn.execute("PRAGMA synchronous = NORMAL;")
+
     def _init_schema(self) -> None:
         with self._lock, self._connection() as conn:
             conn.executescript(_SCHEMA_SQL)
@@ -210,6 +223,9 @@ class StateDB:
             if "note" not in columns:
                 conn.execute("ALTER TABLE moves ADD COLUMN note TEXT NOT NULL DEFAULT ''")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_status ON moves(status)")
+            # Windows treats names that differ only in letter case as one file.
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_dest ON moves(dest_path COLLATE NOCASE)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_moves_src ON moves(src_path COLLATE NOCASE)")
             hold_columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(undo_holds)")}
             if "birth_ns" not in hold_columns:
                 conn.execute("ALTER TABLE undo_holds ADD COLUMN birth_ns INTEGER NOT NULL DEFAULT 0")
@@ -232,7 +248,7 @@ class StateDB:
         status: str = STATUS_COMPLETED,
     ) -> int:
         ts = time.time() if moved_at is None else float(moved_at)
-        with self._lock, self._connection() as conn:
+        with self._lock, self._connection() as conn, self._on_disk_before_going_on(conn):
             cur = conn.execute(
                 """
                 INSERT INTO moves (
@@ -330,7 +346,7 @@ class StateDB:
         if is_duplicate is not None:
             sets.append("is_duplicate = ?")
             args.append(1 if is_duplicate else 0)
-        with self._lock, self._connection() as conn:
+        with self._lock, self._connection() as conn, self._on_disk_before_going_on(conn):
             conn.execute(
                 f"UPDATE moves SET {', '.join(sets)} WHERE id = ? AND status = ?",
                 [*args, int(move_id), STATUS_PENDING],
@@ -351,6 +367,55 @@ class StateDB:
             ).fetchone()
             return row is not None
 
+    def moves_to(self, dest_path: str | Path) -> list[dict[str, Any]]:
+        """Every move of a file to ``dest_path`` that was not undone, newest first, finished or not."""
+        with self._lock, self._connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM moves WHERE dest_path = ? COLLATE NOCASE AND undone_at IS NULL ORDER BY id DESC",
+                (str(dest_path),),
+            ).fetchall()
+            return [dict(r) for r in rows if r["match_type"] != FOLDER_MOVE_TYPE]
+
+    def ever_moved_into(self, folder: str | Path) -> bool:
+        """True when a move put a file somewhere inside ``folder``, undone or not."""
+        inside = str(folder).rstrip("\\/") + os.sep
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM moves WHERE dest_path >= ? COLLATE NOCASE AND dest_path < ? COLLATE NOCASE LIMIT 1",
+                (inside, inside + "\U0010ffff"),
+            ).fetchone()
+            return row is not None
+
+    def newer_claim(self, path: str | Path, move_id: int) -> bool:
+        """True when a later move put its own file at ``path``, so what is there isn't this move's file."""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM moves
+                WHERE dest_path = ? COLLATE NOCASE AND id > ? AND undone_at IS NULL AND status = ?
+                LIMIT 1
+                """,
+                (str(path), int(move_id), STATUS_COMPLETED),
+            ).fetchone()
+            return row is not None
+
+    def moved_on_to(self, path: str | Path, move_id: int) -> str:
+        """Where the file a move put at ``path`` is now, when later moves took it further, or ""."""
+        here, last = str(path), int(move_id)
+        with self._lock, self._connection() as conn:
+            while True:
+                row = conn.execute(
+                    """
+                    SELECT id, dest_path FROM moves
+                    WHERE src_path = ? COLLATE NOCASE AND id > ? AND undone_at IS NULL AND status = ? AND match_type != ?
+                    ORDER BY id LIMIT 1
+                    """,
+                    (here, last, STATUS_COMPLETED, FOLDER_MOVE_TYPE),
+                ).fetchone()
+                if row is None:
+                    return "" if last == int(move_id) else here
+                here, last = str(row["dest_path"]), int(row["id"])
+
     def rollback_move_intent(self, move_id: int) -> None:
         """The move did not happen; keep the row for diagnosis but out of history."""
         with self._lock, self._connection() as conn:
@@ -370,20 +435,33 @@ class StateDB:
     def reconcile_incomplete_moves(self) -> dict[str, int]:
         """Settle PENDING rows left by a crash, by looking at what is on disk.
 
+        - neither present, but a whole copy waits in ``.staging``: the power went before the
+          last step reached the disk, so that copy is the file -> put in place, COMPLETED
         - source gone, destination present: the move finished -> COMPLETED
         - source present, destination absent: it never started -> ROLLED_BACK
         - both present: the copy arrived but the original was not removed yet; the copy
           goes, but only when it is the same file down to its date -> ROLLED_BACK
-        - neither present: nothing left to restore -> ROLLED_BACK
+        - neither present: nothing left to restore -> ROLLED_BACK, unless a drive isn't
+          connected: then it is looked at again next time
         """
+        from download_sorter import fs_ops
+
         summary = {"completed": 0, "rolled_back": 0, "partials_removed": 0}
         for rec in self.list_pending_moves():
             move_id = int(rec["id"])
             src = Path(str(rec["src_path"]))
             dest = Path(str(rec["dest_path"]))
-            summary["partials_removed"] += _remove_staged_copies(dest)
             src_exists = os.path.lexists(src)
             dest_exists = os.path.lexists(dest)
+            if src_exists:
+                summary["partials_removed"] += _remove_staged_copies(dest)
+            elif not dest_exists:
+                if fs_ops.drive_is_missing(src) or fs_ops.drive_is_missing(dest):
+                    continue
+                if fs_ops.finish_staged_copy(dest, int(rec.get("size_bytes") or 0)):
+                    self.complete_move_intent(move_id, dest)
+                    summary["completed"] += 1
+                    continue
             if dest_exists and not src_exists:
                 self.complete_move_intent(move_id, dest)
                 summary["completed"] += 1

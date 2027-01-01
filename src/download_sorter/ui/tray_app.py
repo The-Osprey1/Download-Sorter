@@ -19,7 +19,7 @@ from download_sorter import quiet_time
 from download_sorter.diagnostics import configure_file_logging, install_crash_logging
 from download_sorter.db import STATUS_COMPLETED
 from download_sorter.dest import is_under_watch_root
-from download_sorter.ipc import DEFAULT_IPC_NAME, DeferredReply, IPCServer, send_ipc_command
+from download_sorter.ipc import DEFAULT_IPC_NAME, SHARED_IPC_NAME, DeferredReply, IPCServer, send_ipc_command
 from download_sorter.paths import AppPaths
 from download_sorter.service import SorterService
 from download_sorter.ui.accessibility import install_screen_reader_names
@@ -152,6 +152,17 @@ def build_ipc_handler(
         if cmd == "file_held":
             return _in_background(service.file_held_3mf_now, lambda res: {"moved": len(res["moved"])})
         if cmd == "undo":
+            # Moves that belong to a folder edit go back together with its settings.
+            used = service.why_ask_before_undo()
+            if used:
+                return {"ok": False, "error": used}
+            whole_edit = DeferredReply()
+            why = window.undo_latest_edit(
+                asked=True,
+                on_finished=lambda res: whole_edit.resolve({"ok": not res.get("error"), **res, "remaining": len(res.get("remaining") or [])}),
+            )
+            if why is not None:
+                return {"ok": False, "error": why} if why else whole_edit
             return _in_background(service.undo_last_batch, lambda res: dict(res))
         if cmd == "set_paused":
             paused = bool(req.get("paused", not service.paused))
@@ -277,12 +288,14 @@ def run_app(
     if send_ipc_command(hello, server_name=ipc_name) is not None:
         return 0
 
-    instance_lock = acquire_instance_lock(app_paths.data_dir, ipc_name)
+    lock_name = SHARED_IPC_NAME if ipc_name == DEFAULT_IPC_NAME else ipc_name
+    instance_lock = acquire_instance_lock(app_paths.data_dir, lock_name)
     if instance_lock is None:
         # Another copy is starting up right now. Hand our request to it once it is
         # listening, and never become a second watcher.
         for _ in range(40):
-            if send_ipc_command(hello, server_name=ipc_name, timeout_ms=500) is not None:
+            # The second name is for a copy older than 5.0 that is still running.
+            if any(send_ipc_command(hello, server_name=n, timeout_ms=500) is not None for n in dict.fromkeys((ipc_name, lock_name))):
                 break
             time.sleep(0.25)
         return 0
@@ -315,7 +328,8 @@ def run_app(
     toasts = ToastManager(
         # Same path as the window's Undo button: runs on the worker pool, then
         # refreshes the window and reports what was (and was not) restored.
-        on_undo=lambda _b: window._on_undo_last(),
+        # Only what this note is about: something newer may have been moved since.
+        on_undo=window.undo_from_toast,
         on_open_folder=_open_folder,
         on_replace_old=window._on_toast_replace_old,
         on_delete_locate_old=window._on_toast_delete_locate_old,
@@ -371,7 +385,8 @@ def run_app(
         on_quit=_quit_from_ipc,
     )
     ipc = IPCServer(_handle_ipc, server_name=ipc_name, parent=app)
-    ipc.start()
+    if not ipc.start():
+        logging.error("Could not listen for commands: Chrome, the right-click menu and Claude can't reach this app")
 
     tray = QSystemTrayIcon(icon, app)
     tray.setToolTip("Download Sorter")
