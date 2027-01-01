@@ -454,6 +454,7 @@ namespace DownloadSorterInstaller
                 Directory.GetFileSystemEntries(targetDir).Length == 0 ||
                 File.Exists(Path.Combine(targetDir, "DownloadSorter.exe")) ||
                 File.Exists(Path.Combine(targetDir, ListName)) ||
+                Array.Exists(Directory.GetFiles(targetDir, "DownloadSorter.exe.old_*"), IsRenamedAside) ||  // an update stopped halfway
                 IsDefaultFolder(targetDir))
             {
                 return targetDir;

@@ -358,27 +358,29 @@ def test_07_uninstall_never_clears_a_whole_folder() -> None:
 
 
 @pytest.mark.windows_only("runs the real uninstall script")
-@pytest.mark.parametrize("saved", [False, True])
-def test_uninstall_keeps_work_saved_among_the_picked_files(tmp_path: Path, saved: bool) -> None:
-    """Deleting settings and history was agreed to; deleting a drawing saved there was not."""
+@pytest.mark.parametrize("saved", ["", "a drawing", "kept copies"])
+def test_uninstall_keeps_work_saved_among_the_picked_files(tmp_path: Path, saved: str) -> None:
+    """Deleting settings and history was agreed to; a drawing saved there, or the second copies put aside, was not."""
     data = tmp_path / "download-sorter-v3"
     a, b = _write(tmp_path / "A" / "a.stl", "a"), _write(tmp_path / "B" / "b.stl", "b")
     _write(data / "config.json", "{}")
     stage, _ = qs.stage_batch([a, b], data)
-    if saved:
-        _write(stage / "drawing.3mf", "saved there")
+    mine = {"a drawing": stage / "drawing.3mf", "kept copies": data / "Kept copies" / "twins-1" / "c.txt"}.get(saved)
+    if mine:
+        _write(mine, "saved there")
     text = (ROOT / "uninstall.ps1").read_text(encoding="utf-8")
     start = text.index("        $picked = Join-Path $appDataDir")
-    end = text.index('        Write-Host "[OK] Personal data deleted."', start)
+    end = text.index('        Write-Host "[OK] Settings and history deleted."', start)
     part = tmp_path / "part.ps1"
     part.write_text(f"$appDataDir = '{data}'\n" + text[start:end], encoding="utf-8")
     subprocess.run(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(part)], check=True, timeout=120
     )
     assert a.read_text() == "a" and b.read_text() == "b" and not (data / "config.json").exists()
-    assert data.exists() is saved
-    if saved:
-        assert (stage / "drawing.3mf").read_text() == "saved there"
+    assert data.exists() is bool(mine)
+    if mine:
+        assert mine.read_text() == "saved there"
+        assert [p.name for p in data.iterdir()] == [mine.relative_to(data).parts[0]]
 
 
 # ------------------------------------------------- 8, 9, 10: files Adobe projects use
