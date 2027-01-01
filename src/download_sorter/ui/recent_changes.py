@@ -7,7 +7,10 @@ button undoes exactly that change.
 
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -34,6 +37,26 @@ QTreeWidget#RestoreTable::item { padding: 5px 4px; }
 """
 
 
+# What a row's own padding (see _STYLE) and the list's margins take from its width.
+_ROW_PADDING = 28
+
+
+def two_lines(text: str, width: int, metrics: QFontMetrics) -> list[str]:
+    """``text`` on one line, or on two when it is wider than ``width``.
+
+    What still doesn't fit is shortened in the middle, so the end, which names the folder
+    a file went to, always shows.
+    """
+    if metrics.horizontalAdvance(text) <= width:
+        return [text]
+    words = text.split(" ")
+    taken = 1
+    while taken < len(words) and metrics.horizontalAdvance(" ".join(words[: taken + 1])) <= width:
+        taken += 1
+    halves = [" ".join(words[:taken]), " ".join(words[taken:])]
+    return [metrics.elidedText(half, Qt.TextElideMode.ElideMiddle, width) for half in halves if half]
+
+
 class RecentChangesPanel(QWidget):
     """A list of recent changes and the Undo preview of the selected one."""
 
@@ -43,6 +66,8 @@ class RecentChangesPanel(QWidget):
         super().__init__(parent)
         self.setStyleSheet(_STYLE)
         self._changes: list[RecentChange] = []
+        # List row -> index in self._changes (day headings map to -1).
+        self._row_change: list[int] = []
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
@@ -51,12 +76,10 @@ class RecentChangesPanel(QWidget):
         self.list.setAccessibleName("Recent changes")
         self.list.setMinimumWidth(240)
         self.list.setMaximumWidth(380)
-        # Long lines are shortened and shown whole on hover, never scrolled sideways.
+        # Long lines go on below (_fit_lines) and show whole on hover, never scrolled sideways.
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.list.viewport().installEventFilter(self)
         self.list.currentRowChanged.connect(self._on_row)
-        # List row -> index in self._changes (day headings map to -1).
-        self._row_change: list[int] = []
         row.addWidget(self.list, 3)
 
         detail = QWidget(self)
@@ -133,13 +156,15 @@ class RecentChangesPanel(QWidget):
                 self.list.addItem(head)
                 self._row_change.append(-1)
                 last_day = day
-            when = time_label(ch.when)
-            item = QListWidgetItem(f"{headline(ch)}\n{when}" if when else headline(ch))
+            item = QListWidgetItem(headline(ch))
             item.setToolTip(headline(ch))
+            # The row may shorten the name; a screen reader still reads all of it.
+            item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{headline(ch)}, {time_label(ch.when)}".rstrip(", "))
             self.list.addItem(item)
             self._row_change.append(i)
             if ch.key == keep or (pick_row < 0 and not keep):
                 pick_row = self.list.count() - 1
+        self._fit_lines()
         self.list.blockSignals(False)
         if self._changes:
             if pick_row < 0:
@@ -167,7 +192,8 @@ class RecentChangesPanel(QWidget):
         self.list.setVisible(bool(self._changes))
         if ch is None:
             return
-        self.headline.setText(headline(ch))
+        # A long file name may break after _ - or a dot, or it would push the window wider.
+        self.headline.setText(re.sub(r"(?<=[_.\-])(?=\w)", "\u200b", headline(ch)))
         self.table.clear()
         for r in ch.rows:
             item = QTreeWidgetItem([r.filename, r.moved_to or "—", r.restore_to])
@@ -188,6 +214,17 @@ class RecentChangesPanel(QWidget):
         else:
             self.note.setText("")
 
+    def _fit_lines(self) -> None:
+        """Write each change on one line, or two when it is long, with its time below."""
+        metrics = self.list.fontMetrics()
+        width = self.list.viewport().width() - _ROW_PADDING
+        for row, i in enumerate(self._row_change):
+            if i < 0:
+                continue
+            lines = two_lines(headline(self._changes[i]), width, metrics)
+            when = time_label(self._changes[i].when)
+            self.list.item(row).setText("\n".join([*lines, when] if when else lines))
+
     def _fit_columns(self) -> None:
         """Give "Moved to" and "Undo puts it back in" what they need, up to a share of the width."""
         width = self.table.viewport().width()
@@ -199,8 +236,11 @@ class RecentChangesPanel(QWidget):
             header.resizeSection(column, min(need, int(width * share)))
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
-        if event.type() == QEvent.Type.Resize and watched is self.table.viewport():
-            self._fit_columns()
+        if event.type() == QEvent.Type.Resize:
+            if watched is self.list.viewport():
+                self._fit_lines()
+            elif watched is self.table.viewport():
+                self._fit_columns()
         return super().eventFilter(watched, event)
 
     def _undo(self) -> None:

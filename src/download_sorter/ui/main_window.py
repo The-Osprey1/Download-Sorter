@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 import shiboken6
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QSize, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QSize, QTimer, Signal
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (
@@ -43,6 +43,8 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QSpinBox,
     QStackedWidget,
+    QStyle,
+    QStyleOptionViewItem,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -984,6 +986,42 @@ def _style_table(table: QTableWidget) -> None:
     table.horizontalHeader().setHighlightSections(False)
 
 
+def _share_width(width: int, needs: list[int]) -> list[int]:
+    """Split ``width`` so that no column takes more than its need while another is short."""
+    shares = [0] * len(needs)
+    left = width
+    by_need = sorted(range(len(needs)), key=lambda i: needs[i])
+    for done, i in enumerate(by_need):
+        shares[i] = min(needs[i], left // (len(needs) - done))
+        left -= shares[i]
+    extra = left // len(needs)
+    return [share + extra for share in shares]
+
+
+class _MovesTable(QTableWidget):
+    """Activity's "Every file": the name, folder and reason share what the other columns leave."""
+
+    def cell_padding(self) -> int:
+        """How much narrower than its column a widget in a cell is."""
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        option.rect = QRect(0, 0, 400, 40)
+        text = self.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, self)
+        return max(0, option.rect.width() - text.width())
+
+    def fit_columns(self) -> None:
+        if self.rowCount() == 0:
+            return
+        left = self.viewport().width() - self.columnWidth(0) - self.columnWidth(4)
+        needs = [self.sizeHintForColumn(c) + scaled_px(8) for c in (1, 2, 3)]
+        for column, width in zip((1, 2, 3), _share_width(max(left, 0), needs)):
+            self.setColumnWidth(column, width)
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001, N802
+        super().resizeEvent(event)
+        self.fit_columns()
+
+
 class WalkthroughDialog(QDialog):
     """Calm Apple-minimal 3-step onboarding modal with Sorty and finite entrance transitions."""
 
@@ -1891,18 +1929,20 @@ class MainWindow(QMainWindow):
         # One search box: the Folders search also finds where a sorted file went.
         QShortcut(QKeySequence("Ctrl+Shift+Space"), self, activated=self._open_quick_search)
 
-        self.tbl_activity = QTableWidget(0, 5)
+        self.tbl_activity = _MovesTable(0, 5)
         self.tbl_activity.setHorizontalHeaderLabels(["When", "File", "Moved Into Folder", "Why It Moved", "Fix"])
         self.tbl_activity.setToolTip("Double-click a move to see why it went there")
         self.tbl_activity.doubleClicked.connect(self._on_activity_trace_row)
         _style_table(self.tbl_activity)
         header = self.tbl_activity.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.tbl_activity.setColumnWidth(1, scaled_px(220))
+        for column in (1, 2, 3, 4):  # sized by fit_columns and, for the buttons, _refresh_activity
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+        for column in (1, 2, 3):
+            self.tbl_activity.setColumnWidth(column, scaled_px(220))
+        self.tbl_activity.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.tbl_activity.setWordWrap(False)  # wrapped, a long folder lost its end instead of its middle
+        self.tbl_activity.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         # Recent changes (one row per change, with an Undo preview) or every file moved.
         from download_sorter.ui.recent_changes import RecentChangesPanel
 
@@ -2433,10 +2473,16 @@ class MainWindow(QMainWindow):
                 dest_rel = str(Path(dest_rel).relative_to(watch_dir))
             except ValueError:
                 pass
+            # The File column has the name already; say it again only if the file got another one.
+            folder = str(Path(dest_rel).parent) if Path(dest_rel).name == str(rec["filename"]) else dest_rel
+            if folder == ".":
+                folder = "Downloads"
             self.tbl_activity.setItem(r_idx, 0, QTableWidgetItem(ts))
-            self.tbl_activity.setItem(r_idx, 1, QTableWidgetItem(str(rec["filename"])))
-            self.tbl_activity.setItem(r_idx, 2, QTableWidgetItem(dest_rel.replace("\\", " › ")))
-            self.tbl_activity.setItem(r_idx, 3, QTableWidgetItem(str(rec["reason"]).replace("\\", " › ")))
+            for column, text in ((1, str(rec["filename"])), (2, folder), (3, str(rec["reason"]))):
+                shown = text if column == 1 else text.replace("\\", " › ")
+                item = QTableWidgetItem(shown)
+                item.setToolTip(f"{shown}\nDouble-click to see why it went there")
+                self.tbl_activity.setItem(r_idx, column, item)
 
             cell = QWidget()
             cell_row = QHBoxLayout(cell)
@@ -2456,16 +2502,15 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda _=False, mid=move_id: self._on_undo_single(mid))
             cell_row.addWidget(btn_move)
             cell_row.addWidget(btn)
-            # The Fix column sizes itself from its header text, not from these buttons,
-            # so a narrow column cut "Move to…" down to "ove t". Make room for them.
-            cell.setMinimumWidth(cell.sizeHint().width())
             self.tbl_activity.setCellWidget(r_idx, 4, cell)
             fix_width = max(fix_width, cell.sizeHint().width() + 4)
             if self.tbl_activity.rowHeight(r_idx) < cell.sizeHint().height():
                 self.tbl_activity.setRowHeight(r_idx, cell.sizeHint().height())
-        if fix_width and self.tbl_activity.columnWidth(4) < fix_width:
-            self.tbl_activity.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-            self.tbl_activity.setColumnWidth(4, fix_width)
+        if fix_width:
+            # The style's padding around a cell takes room from the buttons too. Without it
+            # in the sum, Undo ran past the right edge.
+            self.tbl_activity.setColumnWidth(4, fix_width + self.tbl_activity.cell_padding())
+        self.tbl_activity.fit_columns()
 
     def _refresh_recent_changes(self, batches: list[tuple[str, list[dict[str, Any]]]], watch_dir: Path) -> None:
         from download_sorter.activity import RecentChange, describe_batch
