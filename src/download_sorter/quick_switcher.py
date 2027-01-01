@@ -6,7 +6,9 @@ of freshly sorted downloads and injects or offers recently downloaded files with
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import contextmanager
+import ctypes
 from dataclasses import dataclass, field
 import json
 import logging
@@ -22,7 +24,6 @@ from typing import Any, Callable, Iterable
 import uuid
 
 if sys.platform == "win32":
-    import ctypes
     from ctypes import wintypes
 
     try:
@@ -98,6 +99,9 @@ IDCANCEL = 2
 
 ADMIN_WARNING = "Can't reach admin windows — drag instead"
 TOO_MANY_WARNING = "Too many files — drag instead"
+ONE_FILE_NOTE = "This window takes only one file"
+NO_FOLDER_NOTE = "This window didn't open the folder"
+CHECK_NOTE = "Check that all of them went in"
 
 _THREAD_LOCK = threading.RLock()
 
@@ -461,7 +465,8 @@ def consume_items(paths: Iterable[str | Path], data_dir: Path | str | None = Non
 # ---------------------------------------------------------------------------
 
 def is_file_dialog(hwnd: int) -> bool:
-    """Return True if hwnd is an active Open/Upload File Dialog (#32770), skipping Save dialogs."""
+    """Return True if hwnd is an active Open/Upload File Dialog (#32770), skipping Save dialogs
+    and windows that pick a folder (like "upload folder" in Chrome), which take no files."""
     if sys.platform != "win32" or isinstance(hwnd, bool) or not isinstance(hwnd, int) or hwnd <= 0 or hwnd > 0xFFFFFFFFFFFFFFFF:
         return False
 
@@ -490,14 +495,22 @@ def is_file_dialog(hwnd: int) -> bool:
 
         has_edit = False
         is_save_btn = False
+        # A newer window (its file list is a DirectUIHWND) has a list of earlier names at
+        # 1148 when it picks files, and a plain "Folder:" box at 1152 when it picks a folder.
+        newer = names_box = folder_box = False
 
         def enum_child(h: int, _: int) -> bool:
-            nonlocal has_edit, is_save_btn
+            nonlocal has_edit, is_save_btn, newer, names_box, folder_box
             cn = (ctypes.c_wchar * 256)()
             user32.GetClassNameW(h, cn, 256)
             cname = cn.value
             if cname in ("ComboBoxEx32", "Edit"):
                 has_edit = True
+                box = user32.GetDlgCtrlID(h)
+                names_box = names_box or box == 1148
+                folder_box = folder_box or (cname == "Edit" and box == 1152)
+            elif cname == "DirectUIHWND":
+                newer = True
             elif cname == "Button":
                 btn_txt = (ctypes.c_wchar * 256)()
                 user32.GetWindowTextW(h, btn_txt, 256)
@@ -511,6 +524,8 @@ def is_file_dialog(hwnd: int) -> bool:
         user32.EnumChildWindows(hwnd, WNDENUMPROC(enum_child), 0)
 
         if not has_edit or is_save_btn:
+            return False
+        if newer and folder_box and not names_box:
             return False
 
         return True
@@ -554,6 +569,95 @@ def find_dialog_edit_control(dialog_hwnd: int) -> int | None:
         user32.EnumChildWindows(dialog_hwnd, WNDENUMPROC(enum_child), 0)
         return target_edit or fallback_edit
     except Exception:
+        return None
+
+
+class _Guid(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+
+class _Variant(ctypes.Structure):
+    _fields_ = [
+        ("vt", ctypes.c_ushort), ("reserved", ctypes.c_ushort * 3),
+        ("value", ctypes.c_longlong), ("more", ctypes.c_void_p),
+    ]
+
+
+def _list_allows_several(view_hwnd: int) -> bool | None:
+    """Ask Windows UI Automation if the file list inside ``view_hwnd`` allows several picks."""
+    ole32 = ctypes.windll.ole32
+    pointer, by_ref = ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)
+    held: list[ctypes.c_void_p] = []
+
+    def made(hresult: int, obj: ctypes.c_void_p) -> bool:
+        if obj.value:
+            held.append(obj)
+        return hresult >= 0 and bool(obj.value)
+
+    started = ole32.CoInitializeEx(None, 2)  # single-threaded, as Qt has it already
+    try:
+        class_id, interface_id = _Guid(), _Guid()
+        ole32.CLSIDFromString(ctypes.c_wchar_p("{FF48DBA4-60EF-4201-AA87-54103EEF594E}"), ctypes.byref(class_id))
+        ole32.CLSIDFromString(ctypes.c_wchar_p("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}"), ctypes.byref(interface_id))
+        automation, view, has_picks, files = pointer(), pointer(), pointer(), pointer()
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(class_id), None, 1, ctypes.byref(interface_id), ctypes.byref(automation)
+        )
+        if not made(hr, automation):
+            return None
+        long = ctypes.c_long
+        # IUIAutomation: 6 ElementFromHandle, 23 CreatePropertyCondition.
+        hr = _com_call(automation, 6, long, [wintypes.HWND, by_ref], view_hwnd, ctypes.byref(view))
+        if not made(hr, view):
+            return None
+        yes = _Variant(vt=11, value=0xFFFF)  # VT_BOOL, VARIANT_TRUE
+        hr = _com_call(
+            automation, 23, long, [ctypes.c_int, _Variant, by_ref],
+            30037, yes, ctypes.byref(has_picks),  # IsSelectionPatternAvailable
+        )
+        if not made(hr, has_picks):
+            return None
+        # IUIAutomationElement: 5 FindFirst (7 = itself and everything below), 10 GetCurrentPropertyValue.
+        hr = _com_call(view, 5, long, [ctypes.c_int, pointer, by_ref], 7, has_picks, ctypes.byref(files))
+        if not made(hr, files):
+            return None
+        answer = _Variant()
+        hr = _com_call(
+            files, 10, long, [ctypes.c_int, ctypes.POINTER(_Variant)], 30060, ctypes.byref(answer)
+        )  # SelectionCanSelectMultiple
+        return bool(answer.value & 0xFFFF) if hr >= 0 and answer.vt == 11 else None
+    finally:
+        for obj in reversed(held):
+            _com_call(obj, 2, ctypes.c_ulong, [])  # Release
+        if started >= 0:
+            ole32.CoUninitialize()
+
+
+def dialog_takes_several(dialog_hwnd: int) -> bool | None:
+    """Whether an Open window lets a person pick several files. None when it can't be told.
+
+    A window for one file accepts several typed names without a word and keeps only the
+    first, so it has to be asked beforehand. Its file list knows, in newer and older ones.
+    """
+    if sys.platform != "win32" or not dialog_hwnd:
+        return None
+    user32 = ctypes.windll.user32
+    views: list[int] = []
+
+    def enum_child(hwnd: int, _: int) -> bool:
+        name = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, name, 64)
+        if name.value == "SHELLDLL_DefView" and user32.IsWindowVisible(hwnd):
+            views.append(hwnd)
+            return False
+        return True
+
+    try:
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumChildWindows(dialog_hwnd, WNDENUMPROC(enum_child), 0)
+        return _list_allows_several(views[0]) if views else None
+    except Exception as exc:  # noqa: BLE001 - not knowing is an answer too
+        logging.debug("Could not ask the Open window about several files: %s", exc)
         return None
 
 
@@ -766,19 +870,35 @@ def stage_batch(paths: Iterable[str | Path], data_dir: Path | str | None = None)
     finally:
         # What was put here, so clearing it out later can tell a file saved here since.
         try:
-            stamps = {p.name: [p.stat().st_size, p.stat().st_mtime_ns] for p in staged}
+            stamps = {
+                p.name: [p.stat().st_size, p.stat().st_mtime_ns, str(src)] for p, src in zip(staged, sources, strict=False)
+            }
             _stamps_file(stage).write_text(json.dumps(stamps), encoding="utf-8")
         except OSError:
             logging.debug("Could not note what is in %s", stage, exc_info=True)
     return stage, staged
 
 
-def _clear_stage(stage: Path, keep: Callable[[Path], bool]) -> bool:
+def _names_in(root: Path) -> Counter[tuple[int, int]]:
+    """How many names each file has inside ``root``."""
+    names: Counter[tuple[int, int]] = Counter()
+    for path in root.rglob("*"):
+        try:
+            if path.is_file() and not path.is_symlink():
+                st = path.stat()
+                names[(st.st_dev, st.st_ino)] += 1
+        except OSError:
+            continue
+    return names
+
+
+def _clear_stage(stage: Path, keep: Callable[[Path], bool], names_here: Counter[tuple[int, int]]) -> bool:
     """Take an old stage folder away. Returns False when something in it has to stay.
 
     Programs remember the last folder they opened from, so a person can save work here
-    without knowing. Only second names of files that also exist elsewhere, and copies
-    nobody changed since they were put here, are removed.
+    without knowing. Only second names of files that also exist elsewhere (another name
+    in here doesn't count), and copies nobody changed since they were put here, are
+    removed. A copy whose original is gone could be the last one, so it stays.
     """
     try:
         stamps = json.loads(_stamps_file(stage).read_text(encoding="utf-8"))
@@ -795,7 +915,9 @@ def _clear_stage(stage: Path, keep: Callable[[Path], bool]) -> bool:
         if not entry.is_file():
             continue
         st = entry.stat()
-        if st.st_nlink > 1 or stamps.get(entry.name) == [st.st_size, st.st_mtime_ns]:
+        size, mtime, *source = stamps.get(entry.name) or [-1, -1]
+        unchanged = (size, mtime) == (st.st_size, st.st_mtime_ns)
+        if st.st_nlink > names_here[(st.st_dev, st.st_ino)] or (unchanged and source and os.path.isfile(source[0])):
             entry.unlink()
     if any(stage.iterdir()):
         logging.info("Kept %s: files in it were saved, changed or used there", stage)
@@ -819,10 +941,11 @@ def clear_old_stages(
     if not root.is_dir() or root.is_symlink():
         return not root.exists()
     cutoff = time.time() - max_age_hours * 3600.0
+    names_here = _names_in(root)
     for child in list(root.iterdir()):
         try:
             if child.is_dir() and not child.is_symlink() and child.stat().st_mtime < cutoff:
-                _clear_stage(child, keep)
+                _clear_stage(child, keep, names_here)
         except OSError:
             logging.debug("Could not clear %s yet", child, exc_info=True)
     try:
@@ -898,7 +1021,8 @@ def inject_files_into_dialog(
     Files from one folder go in by name, after the dialog has opened that folder. Files
     from several folders, or drives, go in by their full locations. Browsers and most
     programs take that; older Open windows refuse, and get them from one folder of
-    second names (``stage_batch``).
+    second names (``stage_batch``). A window for one file gets the newest, and the result
+    says so; when a window can't be asked, the result's message says to check.
     """
     if sys.platform != "win32" or isinstance(dialog_hwnd, bool) or not isinstance(dialog_hwnd, int) or dialog_hwnd <= 0 or dialog_hwnd > 0xFFFFFFFFFFFFFFFF:
         return InjectResult(False, "failed", "Dialog unavailable")
@@ -962,13 +1086,18 @@ def inject_files_into_dialog(
 
     def _latest_only(message: str) -> InjectResult:
         ok = inject_file_into_dialog(dialog_hwnd, latest)
-        return InjectResult(ok, "fallback-latest", message, [str(latest)] if ok else [])
+        return InjectResult(ok, "fallback-latest", message if ok else "Dialog unavailable", [str(latest)] if ok else [])
+
+    several = dialog_takes_several(dialog_hwnd)
+    if several is False:
+        return _latest_only(ONE_FILE_NOTE)
+    note = "" if several else CHECK_NOTE
 
     folder, names = plan.folder, plan.names
     injected = [str(p) for p in plan.paths]
     if folder is None:
         if _enter_names(names):
-            return InjectResult(True, "multi", "", injected)
+            return InjectResult(True, "multi", note, injected)
         try:
             folder, staged = stage_batch(plan.paths, data_dir)
         except OSError as exc:
@@ -976,10 +1105,10 @@ def inject_files_into_dialog(
             return _latest_only(TOO_MANY_WARNING)
         names = [p.name for p in staged]
     if not _open_folder(folder):
-        return _latest_only("Could not open folder — injected latest")
+        return _latest_only(NO_FOLDER_NOTE)
     if not _enter_names(names):
-        return _latest_only("This dialog takes one file — injected latest. Drag the pill for all.")
-    return InjectResult(True, "multi", "", injected)
+        return _latest_only(ONE_FILE_NOTE)
+    return InjectResult(True, "multi", note, injected)
 
 
 # ---------------------------------------------------------------------------

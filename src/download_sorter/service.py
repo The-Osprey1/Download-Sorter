@@ -36,6 +36,7 @@ from download_sorter.fs_ops import (
     ProgressCallback,
     cleanup_orphaned_staging,
     delete_files_safely,
+    FOLDER_MOVE_TYPE,
     FOLDER_MOVED,
     FOLDER_REFUSED,
     execute_folder_move,
@@ -53,7 +54,7 @@ from download_sorter.fs_ops import (
     undo_batch,
     undo_move,
 )
-from download_sorter import adobe_projects, move_plan, other_places, quick_switcher, slicer_sync
+from download_sorter import adobe_projects, folder_edits, move_plan, other_places, quick_switcher, slicer_sync
 from download_sorter.paths import AppPaths, default_downloads_dir
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, read_zone_url
 
@@ -331,6 +332,16 @@ class SorterService:
         user = self.project_using(path, cfg)
         return move_plan.hold_used_by(adobe_projects.describe(user)) if user else ""
 
+    def _needed_by_adobe(self, path: Path, cfg: Config | None = None) -> str:
+        """Why an Adobe app needs ``path`` to stay: a project uses it, or it is a project that is open now."""
+        cfg = cfg or self.config
+        if not cfg.protect_adobe_projects:
+            return ""
+        if path.suffix.lower() == adobe_projects.LOCK_EXT or adobe_projects.is_open_in_premiere(path):
+            return move_plan.HOLD_OPEN
+        user = self.project_using(path, cfg)
+        return move_plan.hold_used_by(adobe_projects.describe(user)) if user else ""
+
     def project_uses_of(self, files: list[Path]) -> list[adobe_projects.FolderUse]:
         """Adobe projects that use any of these files."""
         counts: dict[str, int] = {}
@@ -339,6 +350,23 @@ class SorterService:
             if user:
                 counts[user] = counts.get(user, 0) + 1
         return [adobe_projects.FolderUse(p, n) for p, n in counts.items()]
+
+    def project_uses_in_undo(self, moves: list[dict[str, Any]]) -> list[adobe_projects.FolderUse]:
+        """Adobe projects that use these moved files (or folders) where they are now."""
+        if not self.config.protect_adobe_projects:
+            return []
+        counts: dict[str, int] = {}
+        files: list[Path] = []
+        for rec in moves:
+            dest = Path(str(rec.get("dest_path") or ""))
+            if rec.get("match_type") != FOLDER_MOVE_TYPE:
+                files.append(dest)
+                continue
+            for use in self.adobe.uses_in_folder(dest):
+                counts[use.project] = counts.get(use.project, 0) + use.count
+        for use in self.project_uses_of(files):
+            counts[use.project] = counts.get(use.project, 0) + use.count
+        return [adobe_projects.FolderUse(p, n) for p, n in sorted(counts.items(), key=lambda t: (-t[1], t[0].lower()))]
 
     def project_uses_in(self, rels: list[str]) -> list[adobe_projects.FolderUse]:
         """Adobe projects that use files in these folders of Downloads, most files first."""
@@ -456,6 +484,7 @@ class SorterService:
                 "left": 0,
                 "held": 0,
                 "skipped_busy": 0,
+                "paused": cfg.paused,
             }
 
         wait = cfg.settle_seconds if settle_seconds is None else float(settle_seconds)
@@ -517,15 +546,16 @@ class SorterService:
     ) -> dict[str, Any]:
         """Move exactly the files the person checked in the Tidy review, each to its picked folder.
 
-        ``plan`` maps a loose file's path to a folder inside Downloads. Files that are
-        gone, held for a slicer, or still being written are left where they are.
+        ``plan`` maps a loose file's path to a folder inside Downloads, or to the whole path
+        of a place outside it. Files that are gone, held for a slicer, or still being
+        written are left where they are. Pausing only stops automatic sorting, not this.
         """
         if on_progress is not None:
             on_progress(0, 0, "Tidying Downloads...")
         with self._lock:
             cfg = self.config
             self._busy_backoff.clear()
-        if cfg.paused or not plan:
+        if not plan:
             return {"batch_id": "", "moved": [], "ignored": 0, "left": 0, "held": 0, "skipped_busy": 0}
         paths = sorted((Path(p) for p in plan), key=lambda p: p.name.lower())
         return self._process_paths(
@@ -541,17 +571,24 @@ class SorterService:
         dest_folder: str,
         *,
         reason: str = "",
+        uses_agreed: list[str] | None = None,
         on_progress: ProgressCallback | None = None,
     ) -> dict[str, Any]:
         """Move already-sorted (or loose) files into ``dest_folder`` as one undoable batch.
 
         Used by Move to… in Activity and on the Folders screen. Files outside the
-        watched folder are never touched.
+        watched folder are never touched. ``uses_agreed`` lists the Adobe projects the
+        person was asked about: when another one uses these files too, nothing moves and
+        ``uses`` names it, so the window can ask.
         """
         watch_dir = self.watch_root.resolve()
         clean = to_relative_dest(dest_folder, fallback="")
         out: dict[str, Any] = {"batch_id": "", "moved": [], "moved_count": 0, "skipped": 0}
         if not clean or not watch_dir.is_dir():
+            return out
+        self.refresh_project_uses(before_move=True)
+        out["uses"] = [use for use in self.project_uses_of(paths) if use.project not in (uses_agreed or [])]
+        if out["uses"]:
             return out
         batch_id = f"fix-{uuid.uuid4().hex[:8]}"
         moved: list[dict[str, Any]] = []
@@ -1388,6 +1425,7 @@ class SorterService:
         files = [p for p in sorted(src_dir.rglob("*"), key=lambda x: x.as_posix().lower()) if p.is_file()]
         total = len(files)
         moved: list[dict[str, Any]] = []
+        stayed: list[str] = []  # open in another program
         for idx, fp in enumerate(files, start=1):
             if on_progress is not None:
                 on_progress(idx - 1, total, fp.name)
@@ -1411,9 +1449,12 @@ class SorterService:
                 )
             except OSError as exc:
                 logging.warning("Folder merge skipped %s: %s", fp, exc)
+                stayed.append(str(fp))
                 continue
             if rec is not None:
                 moved.append(rec)
+            elif fp.exists():
+                stayed.append(str(fp))
 
         if on_progress is not None and total > 0:
             on_progress(total, total, "Complete")
@@ -1436,6 +1477,7 @@ class SorterService:
             "batch_id": batch_id if moved else "",
             "moved": moved,
             "moved_count": len(moved),
+            "stayed": stayed,
         }
 
     # ------------------------------------------------------------------
@@ -1446,12 +1488,12 @@ class SorterService:
 
         The same checks the watcher makes: a file still being written, a 3D print
         file inside its hold, a file a running slicer lists, a file open elsewhere,
-        and a file an Adobe project uses.
+        a file an Adobe project uses, and a project that is open in Premiere Pro.
         """
         cfg = cfg or self.config
-        user = self.project_using(path, cfg)
-        if user:
-            return move_plan.hold_used_by(adobe_projects.describe(user))
+        for_project = self._needed_by_adobe(path, cfg)
+        if for_project:
+            return for_project
         ref = time.time() if now is None else now
         try:
             if ref - path.stat().st_mtime < 5.0:
@@ -1806,9 +1848,8 @@ class SorterService:
         for idx, (src, rel, is_copy) in enumerate(jobs, start=1):
             if on_progress is not None:
                 on_progress(idx - 1, total, src.name)
-            user = self.project_using(src)
-            if user or is_file_locked(src):
-                why = move_plan.hold_used_by(adobe_projects.describe(user)) if user else move_plan.HOLD_OPEN
+            why = self._needed_by_adobe(src) or (move_plan.HOLD_OPEN if is_file_locked(src) else "")
+            if why:
                 out["skipped"].append({"src": str(src), "why": why})
                 continue
             parts = [p for p in rel.split("/") if p]
@@ -1958,6 +1999,13 @@ class SorterService:
                 logging.warning("Could not make %s again: %s", target, exc)
         return made
 
+    def _hold_where_it_lands(self, file: Path, place: Path) -> None:
+        """Keep automatic sorting away from ``file`` once it is at ``place``."""
+        try:
+            self.db.hold_undone(place, os.stat(file))
+        except OSError:
+            logging.debug("Could not hold %s", place, exc_info=True)
+
     def evacuate_or_remove_folder_on_disk(
         self,
         source_rel: str,
@@ -2009,6 +2057,9 @@ class SorterService:
                     matched_rule="Folder Removal",
                     match_type="evacuate",
                 )
+                # These go to Downloads because the person said so: automatic sorting leaves
+                # them there, and Undo still finds them. Tidy does sort them.
+                self._hold_where_it_lands(fp, watch_dir / rel_dest)
                 try:
                     rec = execute_move(
                         fp,
@@ -2024,6 +2075,9 @@ class SorterService:
                     continue
                 if rec is not None:
                     moved.append(rec)
+                    landed = Path(str(rec["dest_path"]))
+                    if landed != watch_dir / rel_dest:
+                        self._hold_where_it_lands(landed, landed)
             if on_progress is not None and total > 0:
                 on_progress(total, total, "Complete")
 
@@ -2068,7 +2122,20 @@ class SorterService:
         res["config_restored"] = config_restored
         return res
 
+    def why_ask_before_undo(self) -> str:
+        """Why the latest moves can't be undone without asking in the app's window, or ""."""
+        uses = self.project_uses_in_undo(self.db.get_batch_moves())
+        return f"{adobe_projects.uses_sentence(uses)} Nothing was undone. Use Undo in Download Sorter if you still want it." if uses else ""
+
     def undo_last_batch(self, *, on_progress: ProgressCallback | None = None) -> dict[str, Any]:
+        """Undo the latest moves for the command line or Chrome, where there is nobody to ask."""
+        moves = self.db.get_batch_moves()
+        self.refresh_project_uses(before_move=True)
+        why = self.why_ask_before_undo()
+        if not why and moves and folder_edits.owns_batch(self.paths.data_dir, str(moves[0]["batch_id"])):
+            why = folder_edits.OPEN_THE_APP
+        if why:
+            return {"ok": False, "error": why, "restored": 0, "remaining": len(moves)}
         res = undo_batch(self.db, on_progress=on_progress)
         config_restored = False
         if self._config_undo_stack and res.get("batch_id") == self._config_undo_stack[-1][0]:
@@ -2098,21 +2165,21 @@ class SorterService:
         except Exception:
             logging.exception("Could not reconcile interrupted moves")
         # A copy to another drive that a crash cut short leaves only a hidden staging
-        # copy in the place (the original is still in Downloads): clear those too.
+        # copy in the place (the original is normally still in Downloads): settle those too.
         for place in self.config.other_places:
             base = Path(place.path)
             try:
                 if not base.is_dir():
                     continue
-                cleanup_orphaned_staging(base)
+                cleanup_orphaned_staging(base, db=self.db)
                 for child in base.iterdir():
                     if child.is_dir() and not child.name.startswith("."):
-                        cleanup_orphaned_staging(child)
+                        cleanup_orphaned_staging(child, db=self.db)
             except OSError:
                 continue
         for root in self.watch_roots():
             try:
-                cleanup_orphaned_staging(root)
+                cleanup_orphaned_staging(root, db=self.db)
             except Exception:
                 logging.exception("Could not clean up orphaned staging directories in %s", root)
             migrate_duplicates_folder(root, self.db)
@@ -2526,8 +2593,15 @@ class SorterService:
 
                 cand = candidate_from_path(path)
                 picked = chosen.get(str(path).lower())
+                # After a review only files it showed going outside Downloads may leave it.
+                may_leave = picked is None or any(p.path == picked for p in cfg.other_places)
+                if picked is not None and may_leave:
+                    if not os.path.isdir(picked):
+                        skipped_busy += 1  # the drive went away since the review: nothing else was agreed to
+                        continue
+                    picked = ""
                 routed: RouteDecision | None = None
-                if picked is not None and not nested:
+                if picked and not nested:
                     routed = evaluate(cand, cfg if root == primary else extra_cfg, include_trace=False)
                     routed_folder = (
                         move_plan.rel_folder(routed.relative_dest)
@@ -2537,7 +2611,7 @@ class SorterService:
                     if routed_folder is not None and routed_folder.lower() == to_relative_dest(picked, fallback="").replace("/", "\\").strip("\\").lower():
                         # Accepted as suggested: keep the router's name, rule and unzip choice.
                         picked = None
-                if picked is not None and not nested:
+                if picked and not nested:
                     # The person checked this file in the Tidy review: it goes exactly there.
                     decision = RouteDecision(
                         action="move",
@@ -2579,7 +2653,7 @@ class SorterService:
                 if (
                     root == primary
                     and not nested
-                    and picked is None
+                    and may_leave
                     and decision.relative_dest is not None
                     and decision.match_type != "duplicate"
                 ):

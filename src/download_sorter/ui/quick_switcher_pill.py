@@ -839,6 +839,21 @@ class QuickSwitcherPill:
         except Exception:
             pass
 
+    def _explain(self, headline: str, detail: str) -> None:
+        """Say what happened in place of the file name, with room to read it.
+
+        The Open window usually closes at once and the pop-up follows it, so stop following.
+        """
+        self._track_timer.stop()
+        self._timeout_timer.stop()
+        self._collapse_checklist()
+        for button in (self.action_btn, self.copy_btn):
+            if button is not None and button is not self.all_btn:
+                button.hide()
+        self.name_lbl.setText(headline)
+        if self.hint_lbl is not None:
+            self.hint_lbl.setText(detail if len(detail) <= 64 else detail[:61] + "…")
+
     # ---- Actions ------------------------------------------------------------
 
     def select_file(self) -> None:
@@ -883,11 +898,20 @@ class QuickSwitcherPill:
             paths,
             data_dir=self.data_dir,
         )
-        if result.ok:
-            label = f"✓ {len(result.injected)} injected" if result.mode == "multi" else "✓ Latest only"
-            self._flash(button, label, True)
-            self._finish_handoff(result.injected or paths, clear_all=result.mode == "multi")
-            QTimer.singleShot(250 if result.mode == "multi" else 1800, self.close)
+        if result.ok and result.mode == "multi" and not result.message:
+            self._flash(button, f"✓ {len(result.injected)} injected", True)
+            self._finish_handoff(result.injected, clear_all=True)
+            QTimer.singleShot(250, self.close)
+        elif result.ok and result.mode == "multi":
+            # Nobody can say if all of them went in, so they stay on offer.
+            self._explain(result.message, "The window didn't say how many files it takes")
+            self._flash(button, "✓ Sent", True)
+            QTimer.singleShot(4000, self.close)
+        elif result.ok:
+            self._explain(result.message, f"Only the newest went in: {Path(result.injected[-1]).name}")
+            self._flash(button, f"✓ {len(result.injected)} of {len(paths)}", True)
+            self._finish_handoff(result.injected)
+            QTimer.singleShot(4000, self.close)
         else:
             self._is_injecting = False
             self._flash(button, f"✕ {result.message or 'Dialog unavailable'}", False)

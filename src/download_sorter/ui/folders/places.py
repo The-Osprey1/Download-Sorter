@@ -13,7 +13,7 @@ import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -636,7 +636,12 @@ class ReadyDialog(QDialog):
                 self._files.append((row, it))
             top.setExpanded(len(groups) == 1 and len(got) <= 12)
         self.tree.resizeColumnToContents(0)
-        self.tree.itemChanged.connect(lambda *_a: self._sync())
+        # One click on a group changes every file in it: count once, when all of them have changed.
+        self._recount = QTimer(self)
+        self._recount.setSingleShot(True)
+        self._recount.setInterval(0)
+        self._recount.timeout.connect(self._sync)
+        self.tree.itemChanged.connect(lambda *_a: self._recount.start())
         lay.addWidget(self.tree, 1)
         self.keep_box = QCheckBox("Keep the files I untick in Downloads, and don't ask about them again", self)
         self.keep_box.setToolTip("Otherwise they're offered again next time")

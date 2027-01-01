@@ -21,6 +21,7 @@ from download_sorter import folder_designer as fd
 from download_sorter import move_plan
 from download_sorter.config import Config
 from download_sorter.dest import is_under_watch_root
+from download_sorter.fs_ops import DUPLICATES_DIR, find_existing_counterpart, find_renamed_duplicate
 from download_sorter.router import RouteDecision, candidate_from_path
 
 if TYPE_CHECKING:
@@ -33,6 +34,7 @@ MAX_TEXT = 300
 
 KIND_MOVES = "moves"
 KIND_FOLDERS = "folders"
+KIND_UNDO = "undo"
 
 CLAUDE_BATCH_PREFIX = "claude"
 CLAUDE_MATCH_TYPE = "claude"
@@ -68,6 +70,8 @@ class ClaudeRequest:
 
     @property
     def headline(self) -> str:
+        if self.kind == KIND_UNDO:
+            return "Claude wants to undo a change"
         if self.kind == KIND_MOVES and self.plan is not None:
             n = self.plan.count
             return f"Claude wants to move {n} file{'s' if n != 1 else ''}"
@@ -79,7 +83,13 @@ class ClaudeRequest:
         if self.kind == KIND_MOVES and self.plan is not None:
             n = self.plan.count
             return f"Approve and move {n} file{'s' if n != 1 else ''}"
-        return "Approve changes"
+        return "Undo it" if self.kind == KIND_UNDO else "Approve changes"
+
+    def to_undo(self, request_id: str) -> ClaudeRequest:
+        """The card that asks before this approved request is undone."""
+        lines = [CardLine(title=line.title, detail=line.detail, note=line.note) for line in self.lines]
+        what = "These files go back to where they were" if self.kind == KIND_MOVES else "These changes go back"
+        return ClaudeRequest(request_id, KIND_UNDO, f"{what}.", lines)
 
 
 def _text(value: Any, limit: int = MAX_TEXT) -> str:
@@ -215,6 +225,11 @@ def build_move_request(service: SorterService, request_id: str, raw: dict[str, A
             continue
         plan.moves.append(planned)
         shown = f"{src.name} (from {move_plan.crumb(from_rel)})" if from_rel else src.name
+        copy_of = find_existing_counterpart(src, dest_dir / src.name) or find_renamed_duplicate(
+            src, db=service.db, watch_root=watch
+        )
+        if copy_of is not None:
+            shown += f" (an exact copy of {copy_of.name}, so it goes to {DUPLICATES_DIR})"
         by_folder.setdefault(to_rel, []).append((shown, why))
         if to_rel not in plan.folders:
             plan.folders.append(to_rel)

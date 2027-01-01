@@ -260,6 +260,7 @@ namespace DownloadSorterInstaller
             {
                 try
                 {
+                    CheckFreeSpace(targetDir);
                     StopRunningApp(targetDir);
                     if (update)
                     {
@@ -279,6 +280,15 @@ namespace DownloadSorterInstaller
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine(ex.ToString());
+                    if (update && Environment.UserInteractive)
+                    {
+                        // The app closed for this: open it again, and say why it is not the new version.
+                        Relaunch(targetDir);
+                        MessageBox.Show(
+                            "Download Sorter could not be updated.\n\n" + ex.Message +
+                            "\n\nYou can get the installer from the download page and run it again. Your files and settings are unchanged.",
+                            "Download Sorter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
                     return 1;
                 }
             }
@@ -437,14 +447,15 @@ namespace DownloadSorterInstaller
         private const string ListName = "installed-files.txt";
 
         // Where to install when the chosen folder is somebody else's: a folder that already
-        // holds other things and no Download Sorter gets a "DownloadSorter" folder inside it.
+        // holds other things (whatever its name is) and no Download Sorter gets a "DownloadSorter" folder inside it.
         public static string OwnFolder(string targetDir)
         {
-            string leaf = Path.GetFileName(targetDir.TrimEnd('\\', '/')).Replace(" ", "");
             if (!Directory.Exists(targetDir) ||
                 Directory.GetFileSystemEntries(targetDir).Length == 0 ||
                 File.Exists(Path.Combine(targetDir, "DownloadSorter.exe")) ||
-                leaf.StartsWith("DownloadSorter", StringComparison.OrdinalIgnoreCase))
+                File.Exists(Path.Combine(targetDir, ListName)) ||
+                Array.Exists(Directory.GetFiles(targetDir, "DownloadSorter.exe.old_*"), IsRenamedAside) ||  // an update stopped halfway
+                IsDefaultFolder(targetDir))
             {
                 return targetDir;
             }
@@ -497,6 +508,14 @@ namespace DownloadSorterInstaller
             File.WriteAllLines(Path.Combine(targetDir, ListName), lines.ToArray());
         }
 
+        private static string[] FilesBeforeLists(string targetDir)
+        {
+            string own = Path.GetFullPath(Path.Combine(targetDir, "_internal"));
+            return IsDefaultFolder(targetDir) && Directory.Exists(own)
+                ? Directory.GetFiles(own, "*", SearchOption.AllDirectories)
+                : new string[0];
+        }
+
         // Program files of an older version that this version no longer has. Only files the
         // older setup listed are removed. Versions before 5.0 kept no list: for those, only
         // the "_internal" folder of the standard install folder is cleaned, which nobody
@@ -506,14 +525,7 @@ namespace DownloadSorterInstaller
             var left = new List<string>();
             var old = new List<string>();
             string own = Path.GetFullPath(Path.Combine(targetDir, "_internal"));
-            if (listed != null)
-            {
-                old.AddRange(listed);
-            }
-            else if (IsDefaultFolder(targetDir) && Directory.Exists(own))
-            {
-                old.AddRange(Directory.GetFiles(own, "*", SearchOption.AllDirectories));
-            }
+            old.AddRange(listed != null ? (IEnumerable<string>)listed : FilesBeforeLists(targetDir));
             var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string file in old)
             {
@@ -585,15 +597,8 @@ namespace DownloadSorterInstaller
             try { Process.Start(exe, "--home"); } catch { }
         }
 
-        public static void PerformInstall(string targetDir, bool createDesktop, bool createStartMenu, bool registerUninstall = true)
+        private static Stream OpenPayload()
         {
-            if (!Directory.Exists(targetDir))
-            {
-                Directory.CreateDirectory(targetDir);
-            }
-            CleanupRenamedAside(targetDir);
-            HashSet<string> listed = ReadList(targetDir);
-
             var asm = Assembly.GetExecutingAssembly();
             Stream s = null;
             foreach (string n in asm.GetManifestResourceNames())
@@ -612,7 +617,48 @@ namespace DownloadSorterInstaller
             {
                 throw new FileNotFoundException("Embedded payload.zip resource not found.");
             }
+            return s;
+        }
 
+        // Checked before the running app is closed and before the first file is replaced: a disk
+        // that fills up halfway would leave a mix of old and new program files.
+        public static void CheckFreeSpace(string targetDir)
+        {
+            long needed = 20L * 1024 * 1024;
+            string root = Path.GetPathRoot(Path.GetFullPath(targetDir));
+            using (Stream s = OpenPayload())
+            {
+                if (string.Equals(root, Path.GetPathRoot(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase)) needed += s.Length;
+                using (var zip = new ZipArchive(s, ZipArchiveMode.Read))
+                {
+                    foreach (var entry in zip.Entries)
+                    {
+                        var old = new FileInfo(Path.Combine(targetDir, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
+                        needed += Math.Max(0, entry.Length - (old.Exists ? old.Length : 0));
+                    }
+                }
+            }
+            long free;
+            try { free = new DriveInfo(root).AvailableFreeSpace; }
+            catch { return; }  // a network folder: Windows can't say
+            if (free < needed)
+            {
+                throw new IOException(
+                    "There is not enough free space on " + root + ". Free up at least " +
+                    ((needed - free) / (1024 * 1024) + 1) + " MB and try again.");
+            }
+        }
+
+        public static void PerformInstall(string targetDir, bool createDesktop, bool createStartMenu, bool registerUninstall = true)
+        {
+            if (!Directory.Exists(targetDir))
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+            CleanupRenamedAside(targetDir);
+            HashSet<string> listed = ReadList(targetDir);
+
+            Stream s = OpenPayload();
             string tempZip = Path.Combine(Path.GetTempPath(), "DS_Payload_" + Guid.NewGuid().ToString("N") + ".zip");
             try
             {
@@ -632,6 +678,7 @@ namespace DownloadSorterInstaller
                     // The list goes first, so an install that stops halfway can still be removed.
                     var planned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     if (listed != null) planned.UnionWith(listed);
+                    else planned.UnionWith(FilesBeforeLists(targetDir));
                     planned.Add(Path.GetFullPath(Path.Combine(targetDir, ListName)));
                     foreach (var entry in zip.Entries)
                     {
@@ -1056,6 +1103,7 @@ namespace DownloadSorterInstaller
 
                 try
                 {
+                    CheckFreeSpace(_targetDir);
                     StopRunningApp(_targetDir);
                     _lblStatus.Text = "Copying files and adding shortcuts...";
                     Application.DoEvents();

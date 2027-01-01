@@ -480,6 +480,10 @@ def prune_kept_copies(data_dir: Path, *, now: float | None = None, recycle=None)
         if sys.platform != "win32":
             return 0
         from download_sorter.fs_ops import _send_to_recycle_bin_win32 as recycle
+        from download_sorter.fs_ops import has_recycle_bin
+
+        if not has_recycle_bin(root):
+            return 0
     now = time.time() if now is None else now
     gone = 0
     for batch in sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink()):

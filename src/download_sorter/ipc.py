@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import hashlib
 import json
 import time
 import sys
@@ -12,10 +13,33 @@ from PySide6.QtCore import QObject
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 
-def _desktop_scoped_ipc_name(base: str = "DownloadSorterV3_IPC") -> str:
-    """Scope IPC by Windows desktop name so non-Default desktops never hijack the user's desktop."""
+def _windows_user() -> str:
+    """The signed-in Windows account, asked of Windows: a helper may run without the usual environment variables."""
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        size = wintypes.DWORD(257)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if ctypes.WinDLL("advapi32").GetUserNameW(buf, ctypes.byref(size)):
+            return buf.value
+    except (OSError, AttributeError):
+        pass
+    return ""
+
+
+def _desktop_scoped_ipc_name(base: str = "DownloadSorterV3_IPC", *, per_user: bool = True) -> str:
+    """Scope IPC by Windows account, and by desktop name so other desktops never hijack the user's desktop.
+
+    Two people signed in on one PC share the pipe names: with one name for both, the
+    second person's app could not listen, and their commands went to the first one's app.
+    """
     if sys.platform != "win32":
         return base
+    user = _windows_user() if per_user else ""
+    if user:
+        # A short code, not the name itself: every account on the PC can list the pipes.
+        base = f"{base}_{hashlib.sha256(user.lower().encode('utf-8')).hexdigest()[:12]}"
     try:
         import ctypes
 
@@ -34,6 +58,9 @@ def _desktop_scoped_ipc_name(base: str = "DownloadSorterV3_IPC") -> str:
 
 
 DEFAULT_IPC_NAME = _desktop_scoped_ipc_name()
+# The name versions before 5.0 listen on. The lock file keeps it: it sits in each person's own
+# settings folder, and an older copy that is still running must be noticed.
+SHARED_IPC_NAME = _desktop_scoped_ipc_name(per_user=False)
 
 
 class DeferredReply:

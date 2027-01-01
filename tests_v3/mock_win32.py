@@ -172,6 +172,8 @@ class FakeWin32Desktop:
     def patch(self, monkeypatch: Any) -> FakeWin32Desktop:
         """Monkeypatch ctypes Win32 calls across user32, kernel32, advapi32, shell32, dwmapi."""
         desktop = self
+        # The stand-in windows have no file list to ask; say they take several files.
+        monkeypatch.setattr("download_sorter.quick_switcher.dialog_takes_several", lambda _h: True)
 
         # ----------------- user32 -----------------
         def _IsWindow(h: int) -> int:

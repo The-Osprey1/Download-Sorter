@@ -61,12 +61,14 @@ from PySide6.QtWidgets import (
 )
 
 from download_sorter.ui.appearance import c as live_color, qcolor
-from download_sorter import adobe_projects, fixes
+from download_sorter import adobe_projects, fixes, folder_edits
 from download_sorter import folder_designer as fd
-from download_sorter.activity import unplugged_sentence
-from download_sorter.config import Config, keep_newer_settings
+from download_sorter.activity import left_behind_sentence
+from download_sorter.config import Config
 from download_sorter.fs_ops import DUPLICATES_DIR
+from download_sorter.other_places import WHEN_NOW, is_reachable
 from download_sorter.router import FileCandidate, RouteDecision, candidate_from_path, evaluate, name_has_word
+from download_sorter.settings_merge import undone
 from download_sorter.sorty_skins import tester_egg
 from download_sorter.ui.motion import animations_enabled, crossfade_stacked_widget, fade_in, make_vector_icon
 from download_sorter.ui.settings_widgets import MacToggle
@@ -2174,6 +2176,7 @@ class FolderOperation:
     batches: list[str] = field(default_factory=list)
     pending: bool = False  # its disk work has not finished yet
     undo_requested: bool = False  # Undo was pressed while the disk work ran
+    undo_asked: bool = False  # and the person had already agreed to move files a project uses
     undone: bool = False
     created_at: float = field(default_factory=time.time)
     # Folders this edit moved away from: Undo brings them back, so the list keeps them.
@@ -2183,6 +2186,10 @@ class FolderOperation:
     # False for an edit that changed no settings: Undo then leaves the settings alone.
     settings: bool = True
     after: Config | None = None  # the settings this edit made
+    on_finished: Callable[[dict[str, Any]], None] | None = None  # told once an Undo has put the files back
+
+
+BUSY_UNDO = "Still working on something else. Press Undo again when it has finished."
 
 
 class FoldersTab(QWidget):
@@ -2250,6 +2257,7 @@ class FoldersTab(QWidget):
         # Where each loose file goes, and the settings that answer was worked out with.
         self._decisions: list[tuple[FileCandidate, RouteDecision]] | None = None
         self._decisions_for: Config | None = None
+        self._places_there: set[str] = set()  # "right away" places outside Downloads that can be reached
         self._dupes: list[dict[str, Any]] = []
         self._waiting: list[Path] = []
         self._selected = ""
@@ -2258,7 +2266,10 @@ class FoldersTab(QWidget):
         self._scan_again = False
         self._suggestions: list[dict] = []
         self.last_undo: Callable[[], None] | None = None
-        self._ops: dict[str, FolderOperation] = {}
+        # Edits with their own Undo. The ones that moved files are kept over a restart.
+        self._ops: dict[str, FolderOperation] = {e["op_id"]: FolderOperation(**e) for e in folder_edits.load(service.paths.data_dir)}
+        self._welcome_running = False
+        self.is_busy: Callable[[], bool] = lambda: False  # the window says when files are moving
         self.setStyleSheet(_STYLE + PAGE_STYLE)
 
         root = QVBoxLayout(self)
@@ -2574,33 +2585,80 @@ class FoldersTab(QWidget):
         op.pending = False
         if not committed:
             self._ops.pop(op_id, None)
+            if op.undo_requested and op.on_finished is not None:
+                op.on_finished({})  # the change never happened, so there is nothing to put back
             return
+        if op.batches:
+            folder_edits.save(self.service.paths.data_dir, self._ops.values())
         if op.undo_requested:
             op.undo_requested = False
-            QTimer.singleShot(0, lambda: self.undo_operation(op_id))
+            QTimer.singleShot(0, lambda: self._run_queued_undo(op))
+
+    def _run_queued_undo(self, op: FolderOperation) -> None:
+        tell = op.on_finished
+        why = self.undo_operation(op.op_id, asked=op.undo_asked, on_finished=tell)
+        if why and tell is not None:
+            tell({"error": why})
+
+    def operation_with_batch(self, batch_id: str) -> FolderOperation | None:
+        """The edit these moves belong to, unless it was undone."""
+        return next((op for op in self._ops.values() if batch_id and batch_id in op.batches and not op.undone), None)
 
     def undo_for(self, op_id: str) -> Callable[[], None]:
         return lambda: self.undo_operation(op_id)
 
-    def undo_operation(self, op_id: str) -> None:
-        """Undo one edit: its settings snapshot and exactly its own file moves."""
+    def ok_to_undo(self, batches: list[str]) -> bool:
+        """Ask before an Undo moves files that an Adobe project uses where they are now."""
+        db = self.service.db
+        moves = [rec for b in batches if b for rec in db.get_batch_moves(b)]
+        return self.ok_to_move_used(self.service.project_uses_in_undo(moves))
+
+    def undo_operation(
+        self, op_id: str, *, asked: bool = False, on_finished: Callable[[dict[str, Any]], None] | None = None
+    ) -> str:
+        """Undo one edit: what it changed in the settings, and exactly its own file moves.
+
+        Edits made since stay. Returns "" when it runs (or will, once its files have
+        finished moving), or why nothing was undone, which the person is told too.
+        ``asked``: they already agreed to move files an Adobe project uses.
+        ``on_finished`` gets the result once the files are back.
+        """
+
+        def _refuse(why: str) -> str:
+            self.notice.emit(why, None)
+            return why
+
         op = self.operation(op_id)
         if op is None or op.undone:
-            return
+            return "That change was already undone."
         if op.pending:
-            op.undo_requested = True
+            op.undo_requested, op.undo_asked, op.on_finished = True, asked, on_finished
             self.notice.emit("Undo will run as soon as the files finish moving.", None)
-            return
+            return ""
+        if op.batches and self.is_busy():
+            return _refuse(BUSY_UNDO)
+        settings = undone(op.before, op.after or op.before, self.service.config) if op.settings else None
+        if op.settings and settings is None:
+            return _refuse(
+                "That can't be undone yet: something you changed later depends on it. Undo the later change first."
+            )
+        if not asked and not self.ok_to_undo(op.batches):
+            return "Nothing was undone: an Adobe project uses those files."
         op.undone = True
+        op.on_finished = on_finished
         self._just_made |= op.restores
-        if op.settings:
-            self.config_committed.emit(keep_newer_settings(op.before, op.after or op.before, op.before, self.service.config))
+        if settings is not None:
+            self.config_committed.emit(settings)
         if op.batches:
+            folder_edits.save(self.service.paths.data_dir, self._ops.values())
             self.action_requested.emit("folders:undo_op", op_id)
         if op.recreate:
             svc, rels = self.service, list(op.recreate)
             run_async(lambda: svc.restore_empty_folders(rels), lambda _n: self.scan_disk(), lambda _m: None, parent=self)
         self.refresh()
+        if on_finished is not None and not op.batches:
+            on_finished({})
+        return ""
 
     def remove_empty_folders(self, rels: list[str]) -> None:
         """Remove folders that hold nothing at all, as one edit with its own Undo."""
@@ -2757,6 +2815,7 @@ class FoldersTab(QWidget):
             except Exception:  # noqa: BLE001 - worked out again when the screen asks
                 decisions = None
             return {
+                "places_there": {p.path for p in cfg.other_places if p.when == WHEN_NOW and is_reachable(p)},
                 "recent": recent,
                 "loose": loose,
                 "decisions": decisions,
@@ -2789,6 +2848,7 @@ class FoldersTab(QWidget):
         self._scanned = True
         self._dupes = list(state.get("dupes", []))
         self._waiting = list(state.get("waiting", []))
+        self._places_there = set(state.get("places_there", set()))
         self._decisions = state.get("decisions")
         self._decisions_for = state.get("decisions_for")
         if mirror_changed:
@@ -3844,17 +3904,12 @@ class FoldersTab(QWidget):
 
             def _undo() -> None:
                 def _uwork(progress: Callable[..., None]) -> dict[str, Any]:
-                    restored, unplugged = 0, []
-                    for batch, dirs in undo_parts:
-                        one = svc.undo_twin_combine(batch, dirs, on_progress=progress)
-                        restored += int(one.get("restored", 0))
-                        unplugged += list(one.get("unreachable") or [])
-                    return {"restored": restored, "unreachable": unplugged}
+                    runs = [svc.undo_twin_combine(batch, dirs, on_progress=progress) for batch, dirs in undo_parts]
+                    return {"restored": sum(int(r.get("restored", 0)) for r in runs), "left": left_behind_sentence(runs)}
 
                 def _udone(r: dict[str, Any]) -> None:
                     n = int(r.get("restored", 0))
-                    tail = unplugged_sentence(list(r.get("unreachable") or []))
-                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were. {tail}".rstrip(), None)
+                    self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back where they were. {r.get('left', '')}".rstrip(), None)
                     QTimer.singleShot(0, self.scan_disk)
 
                 self.run_action(_uwork, _udone, "Putting files back")
@@ -4107,20 +4162,17 @@ class FoldersTab(QWidget):
 
     def undo_batch(self, *batch_ids: str) -> None:
         """Undo batches this screen ran (moving on, combining folders), off the GUI thread."""
+        if not self.ok_to_undo(list(batch_ids)):
+            return
         svc = self.service
 
         def _work(progress: Callable[..., None]) -> dict[str, Any]:
-            restored, unplugged = 0, []
-            for b in batch_ids:
-                one = svc.undo_batch_id(b, on_progress=progress)
-                restored += int(one.get("restored", 0))
-                unplugged += list(one.get("unreachable") or [])
-            return {"restored": restored, "unreachable": unplugged}
+            runs = [svc.undo_batch_id(b, on_progress=progress) for b in batch_ids]
+            return {"restored": sum(int(r.get("restored", 0)) for r in runs), "left": left_behind_sentence(runs)}
 
         def _done(res: dict[str, Any]) -> None:
             n = int(res.get("restored", 0))
-            tail = unplugged_sentence(list(res.get("unreachable") or []))
-            self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back. {tail}".rstrip(), None)
+            self.notice.emit(f"Put {n} file{'s' if n != 1 else ''} back. {res.get('left', '')}".rstrip(), None)
             QTimer.singleShot(0, self.scan_disk)
 
         self.run_action(_work, _done, "Putting files back")
@@ -4138,7 +4190,12 @@ class FoldersTab(QWidget):
         """
         from download_sorter.ui import welcome
 
+        if self._welcome_running:
+            return
+        self._welcome_running = True
+
         def _failed(err: str) -> None:
+            self._welcome_running = False
             # Sorting stays off, so nothing can move unasked. The welcome shows again next time.
             logging.warning("The first setup did not finish: %s", err)
             self.notice.emit("Setup did not finish, so nothing is sorted yet. Close and open Download Sorter to try again.", None)
@@ -4178,6 +4235,7 @@ class FoldersTab(QWidget):
                 # Closed while the newly picked folder was still being read.
                 answer, there = welcome.LEAVE, None
             elif state["plan"].unreadable:
+                self._welcome_running = False
                 self.notice.emit(
                     "Nothing is sorted yet, because I can't open your Downloads folder. "
                     "Open Download Sorter again when it's there.",
@@ -4187,6 +4245,7 @@ class FoldersTab(QWidget):
             run_async(lambda: self.service.leave_loose_files(there), lambda _n: _closed(answer, state), _failed, parent=self)
 
         def _closed(answer: str, state: dict[str, Any]) -> None:
+            self._welcome_running = False
             if state["root"] == str(self.service.watch_root):
                 # Pictures instead of a new Images, when that is the folder they already have.
                 before = self.config()
@@ -4570,10 +4629,12 @@ class FoldersTab(QWidget):
         opened = not self.tray_list.isHidden()
         self.tray_list.clear()
         movable = sum(1 for _cand, dec in decisions if dec.action == "move" and dec.relative_dest is not None)
+        outside = {it.path: it.goes_to for it in self.review_plan() if it.place} if opened and self._places_there else {}
         for cand, dec in decisions if opened else ():
             dest = self._dest_folder(dec)
             if dest:
-                text = f"{cand.filename}    →  {dest.replace(chr(92), ' › ')}"
+                place = outside.get(str(cand.path or cand.filename), "")
+                text = f"{cand.filename}    →  {place or dest.replace(chr(92), ' › ')}"
             elif dec.match_type == "hold":
                 text = f"{cand.filename}    ·  waiting"
             elif dec.match_type == PROJECT_HOLD:
@@ -4626,7 +4687,7 @@ class FoldersTab(QWidget):
         return sorted(out.values(), key=str.lower)
 
     def review_plan(self) -> list[fixes.PlanItem]:
-        return fixes.build_plan(self._route_all(), self.config())
+        return fixes.build_plan(self._route_all(), self.config(), self._places_there)
 
     def save_fix_rule(self, opt: fixes.RuleOption, dest: str) -> str:
         """Save a rule made from a fix. Returns a problem to show, or ""."""

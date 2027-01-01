@@ -1487,6 +1487,16 @@ class FolderArchitecture:
         parts.reverse()
         return "\\".join(parts)
 
+    def node_at_path(self, rel: str) -> ArchNode | None:
+        parent_id: str | None = None
+        node: ArchNode | None = None
+        for tier, part in enumerate([p.strip() for p in rel.replace("/", "\\").split("\\") if p.strip()], start=1):
+            node = self.find_by_name_and_tier(part, tier, parent_id)
+            if node is None:
+                return None
+            parent_id = node.id
+        return node
+
     def all_target_folders(self) -> list[str]:
         out: list[str] = []
         for n in self.nodes:
@@ -1750,7 +1760,13 @@ def architecture_from_config(cfg: Config) -> FolderArchitecture:
                 )
 
     # 3. Populate Rules (Tier 1..5)
+    from_types = {n.id for n in arch.nodes}
     for rule in cfg.rules:
+        there = arch.node_at_path(rule.destination)
+        if there is not None and there.id in from_types:
+            # The folder already takes its types. The rule stays a rule of its own: its words
+            # added here would turn "every video" into "only videos with these words".
+            continue
         arch.ensure_path_chain(
             rule.destination,
             extensions=rule.extensions,
@@ -1823,7 +1839,10 @@ def apply_architecture_to_config(arch: FolderArchitecture, base_cfg: Config) -> 
 
     cfg = copy.deepcopy(base_cfg)
     cfg.architecture = arch.to_dict()
-    cfg.use_type_subfolders = arch.tier_count >= 2
+    # "A folder for each file type" can be switched off in Settings, and no folder edit
+    # switches it on again. Only folders the person made inside another still get their types.
+    types_off = not base_cfg.use_type_subfolders
+    cfg.use_type_subfolders = arch.tier_count >= 2 and not types_off
 
     new_cat_map: dict[str, str] = {}
     # Only create Tier 2 extension subfolders for Tier 2 nodes actually present in the architecture;
@@ -1884,6 +1903,11 @@ def apply_architecture_to_config(arch: FolderArchitecture, base_cfg: Config) -> 
                 )
             )
         elif node.tier == 2 and node.extensions and parent is not None and parent.tier == 1:
+            if types_off and node.is_custom:
+                generated_rules.append(
+                    Rule(id=f"arch-{node.id}", name=rel_path, destination=rel_path, extensions=list(node.extensions), enabled=True)
+                )
+                continue
             # Tier 2 extension-based folder under Tier 1 category
             for ext in node.extensions:
                 parent_cat = new_cat_map.get(ext)
@@ -1915,7 +1939,8 @@ def apply_architecture_to_config(arch: FolderArchitecture, base_cfg: Config) -> 
 
     if new_cat_map:
         cfg.category_map = new_cat_map
-    cfg.type_subfolders = new_type_subs
+    # While that is off, its folders are not on the map. Keep them for when it is on again.
+    cfg.type_subfolders = {**base_cfg.type_subfolders, **new_type_subs} if types_off else new_type_subs
     return cfg
 
 

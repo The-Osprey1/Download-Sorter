@@ -11,7 +11,6 @@ from typing import Any
 from download_sorter import __version__
 from download_sorter.config import load_config
 from download_sorter.db import StateDB
-from download_sorter.fs_ops import undo_batch
 from download_sorter.ipc import DEFAULT_IPC_NAME, send_ipc_command
 from download_sorter.paths import AppPaths
 from download_sorter.router import FileCandidate, candidate_from_path, evaluate
@@ -243,9 +242,15 @@ def main(argv: list[str] | None = None) -> int:
         # Undo works from the history, so only another data folder needs doing here.
         resp = _ask_running_app("undo") if args.data_dir is None else None
         if resp is not None:
+            if resp.get("error"):
+                print(resp["error"])
+                return 1
             print(f"Restored {resp.get('restored', 0)} file(s).")
             return 0
-        res = undo_batch(StateDB(paths.db_file))
+        res = SorterService(paths).undo_last_batch()
+        if res.get("error"):
+            print(res["error"])
+            return 1
         print(f"Restored {res['restored']} file(s).")
         return 0
     if args.folder is not None:
