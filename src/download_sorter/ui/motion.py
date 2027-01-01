@@ -504,6 +504,11 @@ def make_vector_icon(name: str, color_hex: str = "#F3F4F6", size: int = 16) -> Q
         p.drawPath(arc)
         p.setBrush(col)
         p.drawEllipse(QPointF(8.0, 11.6), 0.7, 0.7)
+    elif name == "dots":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        for x in (3.2, 8.0, 12.8):
+            p.drawEllipse(QPointF(x, 8.0), 1.4, 1.4)
     elif name == "plus":
         p.drawLine(QPointF(8.0, 3.0), QPointF(8.0, 13.0))
         p.drawLine(QPointF(3.0, 8.0), QPointF(13.0, 8.0))
